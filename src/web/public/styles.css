@@ -2438,6 +2438,11 @@ html[data-theme="dark"] .row-peek { color: var(--text-2); }
    底 padding 清零、标签底对齐：标签底边即行底，与 row2 卡顶边无缝隙。 */
 #chat-area.work > .wk-topbar {
   margin: 2px 2px 0; padding-bottom: 0; align-items: flex-end;
+  /* 顶栏渐隐带（2026-11-29）：镜像 #composer-mask —— 卡片色（--sunken-bg，模式色钩子）贴顶实心、
+     向下淡出到透明，使标签带与下方内容读作同一张卡的柔边；0 端走 color-mix 保色相（与底栏同法）。 */
+  background: linear-gradient(180deg,
+    var(--sunken-bg) 0,
+    color-mix(in srgb, var(--sunken-bg) 0%, transparent) 38px);
 }
 /* 键盘在场：壳体本身就是可视窗（body 收到键盘上沿），work 下沉区的 grid row2 自然落在窗内，
    光标行由 .cm-scroller 内部滚动可达 —— 这里不需要任何让位。 */
@@ -2493,15 +2498,9 @@ html[data-theme="dark"] .row-peek { color: var(--text-2); }
 #wk-plugins-pane > .mgr-pane.mgr-detail { max-width: 820px; }
 
 /* 下沉区顶栏 tab 条：[聊天] [文件名]。pill 自绘（参考 Prism：透明底 + 描边 active）。
-   顶栏渐隐带（2026-11-29，chat / work 共用）：镜像 #composer-mask 的上下关系——卡片色（--sunken-bg，
-   模式色钩子）贴顶实心、向下 38px 淡出到透明，使顶栏带与下方内容读作同一张卡的柔边；0 端走 color-mix
-   保色相（与底栏同法）。条本身仍是布局行，渐变只是底色，不影响命中与几何。 */
-.wk-topbar {
-  display: none; align-items: center; gap: 6px; padding: 6px 10px 2px; min-width: 0;
-  background: linear-gradient(180deg,
-    var(--sunken-bg) 0,
-    color-mix(in srgb, var(--sunken-bg) 0%, transparent) 38px);
-}
+   顶栏渐隐带只在 work 模式落条上（见 #chat-area.work > .wk-topbar）；chat 模式顶栏条保持透明，
+   渐隐带改落在会话卡顶部（镜像底栏 #composer-mask，见下方 chat 顶栏段）。 */
+.wk-topbar { display: none; align-items: center; gap: 6px; padding: 6px 10px 2px; min-width: 0; }
 #chat-area.work > .wk-topbar { display: flex; }
 /* 侧栏折叠态：汉堡（#menu-btn）浮在标签栏左端，tab 条让出它的位置使其看着就在栏内
    （2026-10-10 用户要求「侧栏关闭后汉堡立即刷新在标签栏」，并要求它与标签等高、透明无边框）。
@@ -2586,6 +2585,18 @@ html[data-theme="dark"] .row-peek { color: var(--text-2); }
 /* work 模式硬隐藏：work 顶栏规则 `#chat-area.work > .wk-topbar{display:flex}` 会连本元素一起命中
    （本元素也带 .wk-topbar），两条 .wk-topbar 会叠在同一 grid 格，chat 条在上层吞掉 work 顶栏点击。 */
 #chat-area.work > .chat-topbar { display: none; }
+/* chat 顶栏渐隐带（2026-11-29）：顶栏条本身不染，渐隐带贴在会话卡顶部——位置口径镜像底栏
+   #composer-mask（实心贴住它保护的栏、渐隐朝内容）：卡色 --sunken-bg 实心 9px、其下 9px 淡出，
+   消息滚到卡顶时自然隐去。参数与 work 的 #session-card::before 同一套；管理/预览卡在场时
+   #session-card 置 hidden，板随之不可见；pointer-events:none 不挡消息交互。 */
+#chat-area:not(.work) > #session-card::before {
+  content: ''; position: absolute; left: 0; right: 0; top: 0; height: 18px;
+  background: linear-gradient(180deg,
+    var(--sunken-bg) 0,
+    var(--sunken-bg) 9px,
+    color-mix(in srgb, var(--sunken-bg) 0%, transparent) 18px);
+  pointer-events: none; z-index: 3;
+}
 #chat-area:not(.work) > .chat-topbar { margin: 2px 2px 0; padding-right: 50px; }
 #chat-area:not(.work).in-session:has(> #session-card:not([hidden])) > .chat-topbar { display: flex; }
 body.token-gate #chat-area > .chat-topbar { display: none; }
