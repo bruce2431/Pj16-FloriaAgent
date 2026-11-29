@@ -238,7 +238,7 @@ API 拒绝时的内存自救，实现 `services/compact/reactiveCompact.ts`，�
   2. **三方合并**：replay 不成立且快照完整 → 把意图应用在 base 上得到 local，再与磁盘合并；结果按磁盘 BOM/EOL 还原（BOM 取磁盘，EOL 走 `writeTextContent(..., endings)`）；
   3. **冲突**：重叠或超限 → 只回工具错误，含归属（`the web editor` / `session <sid>` / `another process`）、重叠行号、远端增删行数；**不写盘**。
 - **settings 文件**：合并/replay 的最终内容仍过 `validateInputForSettingsFileEdit`，非法即失败不写盘。
-- **web 注入**：合并引擎不再有 web 副本（原 `web-src/sidebar/work/work-merge.js` 已删）。`scripts/bundle-web-modules.ts` 以 `TS_PIECES` 占位件读 `src/utils/threeWayMerge.ts` → `Bun.Transpiler` 转译 → 去 `export ` → 首行注入 `/* @module __ts_three_way_merge__ */` marker，满足 `slicePieces`「marker 恰命中 1 次」契约。
+- **web 注入**：合并引擎不再有 web 副本（原 `src/web/client/sidebar/work/work-merge.js` 已删）。`scripts/bundle-web-modules.ts` 以 `TS_PIECES` 占位件读 `src/utils/threeWayMerge.ts` → `Bun.Transpiler` 转译 → 去 `export ` → 首行注入 `/* @module __ts_three_way_merge__ */` marker，满足 `slicePieces`「marker 恰命中 1 次」契约。
 
 **残余竞态（明确边界，非已解决）**：合并只消除本进程的异步交错；「读盘 → 合并 → 写盘」之间不插 `await`，但仍**不能**阻止 web 网关、外部编辑器或另一 CLI 在该亚毫秒窗口内写入，最后写者仍可能覆盖对方。恢复靠写前 `fileHistoryTrackEdit` 备份。不引入文件锁/CAS：Windows 无原生 CAS，外部编辑器不参与锁协议，锁只覆盖 Floria 自家进程，收益不抵失效锁/审批延迟。
 

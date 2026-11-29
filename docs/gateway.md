@@ -422,7 +422,7 @@ work 右栏评论 tab + 选区「添加评论」的存取侧（[web-ui.md](web-u
 
 ## 18. 卡片公开 API 端点（`/gateway/cards`、`/gateway/card-call`，2026-10-11）
 
-agent 驱动浏览器里「在场卡片」的网关侧链路（总设计 → [web-ui.md](web-ui.md) §61）。卡片活在 iframe 里：进程外无法寻址、也没有身份 ⇒ **唯一既能寻址又持有鉴权的一层是宿主总线**（`web-src/engine/card-bus.js`），网关只做「按能力表选设备 + 转发 + 配对」。
+agent 驱动浏览器里「在场卡片」的网关侧链路（总设计 → [web-ui.md](web-ui.md) §61）。卡片活在 iframe 里：进程外无法寻址、也没有身份 ⇒ **唯一既能寻址又持有鉴权的一层是宿主总线**（`src/web/client/engine/card-bus.js`），网关只做「按能力表选设备 + 转发 + 配对」。
 
 - **两张内存表**：`cardHolders: Map<WebSocket,{caps,at}>`（浏览器 `/ws` 上报的能力表，断连即摘）；`pendingCardCalls: Map<callId,{ws,resolve,timer}>`（在途调用，断连/超时收口）。设备提示 `wsDevice`（`/ws?device=`）**仅供展示**，不参与寻址。
 - **WS 上行帧**：`{type:'card-caps', caps:[…]}`（宿主每次表变/`onopen` 上报，整体替换该连接的表；空数组即摘表）；`{type:'card-result', callId, ok, result?, error?}`（在途调用回执）。
