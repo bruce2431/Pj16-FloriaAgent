@@ -1,0 +1,425 @@
+import { randomUUID } from 'node:crypto'
+import { join } from 'node:path'
+import type { WebSocket } from 'ws'
+import { findModelProvider } from '../../utils/credentials/pool.js'
+import {
+  cliClients,
+  cliPids,
+  cliRegisterAt,
+  detachTimers,
+  persistTurnEndAt,
+  persistWebSessions,
+  recordSessionModelLaunch,
+  sessionActivity,
+  sessionDeltaSeq,
+  sessionFilesState,
+  sessionModels,
+  sessionQueues,
+  sessionTasks,
+  sessionUsageState,
+  sockets,
+  sseClients,
+  sweepStaleMaps,
+  turnBeatAt,
+  turnEndAt,
+  webSessions,
+} from '../core/state.js'
+import { isPidAlive, normalizeGatewayTasks } from '../core/utils.js'
+import { applyPendingModelSwitch } from '../domain/models.js'
+import { applySessionTitle } from '../domain/sessions.js'
+import { ensureSseWatches, scheduleSseFlush } from '../domain/sse.js'
+import {
+  cliHelloPids,
+  flushPendingDeliveries,
+  spawningPromises,
+  spawnWebSession,
+  webSessionProjectRoot,
+} from '../domain/webSessions.js'
+import {
+  approvalTrailPush,
+  deliverToSession,
+  pendingApprovalsDrop,
+  pendingApprovalsDropSession,
+  pendingApprovalsSet,
+} from '../domain/wsBridge.js'
+import { broadcast, sendAll, triggerIdleShutdownCheck } from './transport.js'
+import { markAlive } from './wsHeartbeat.js'
+
+export function attachCliSocket(ws: WebSocket, sid: string, root: string): void {
+        markAlive(ws)
+        const prev = cliClients.get(sid)
+        if (prev && prev !== ws) {
+          console.log(`[gateway] /clients 重复注册顶替旧连接 sid=${sid}（高频出现=同会话双进程乒乓）`)
+          try {
+            prev.close()
+          } catch {
+            /* 忽略 */
+          }
+        }
+        cliClients.set(sid, ws)
+        cliRegisterAt.set(sid, Date.now())
+        applyPendingModelSwitch(sid)
+        approvalTrailPush('cli-register', sid)
+        ensureSseWatches(root)
+        flushPendingDeliveries(sid)
+        {
+          const s = `data: ${JSON.stringify({ type: 'session-up', session: sid })}\n\n`
+          sendAll(sseClients, (c) => {
+            c.res.write(s)
+          })
+        }
+        triggerIdleShutdownCheck()
+
+        ws.on('message', (data) => {
+          let m: {
+            type?: string
+            requestId?: string
+            toolName?: string
+            input?: unknown
+            toolUseId?: string
+            description?: string
+            suggestions?: unknown
+            blockedPath?: string
+            response?: unknown
+            items?: unknown
+            tasks?: unknown
+            active?: unknown
+            pid?: unknown
+            seq?: unknown
+            anchorSid?: unknown
+            messages?: unknown
+            toSessionId?: unknown
+            from?: unknown
+            project?: unknown
+            label?: unknown
+            live?: unknown
+            text?: unknown
+            relay?: unknown
+            model?: unknown
+            usage?: unknown
+            context?: unknown
+            files?: unknown
+            changed?: unknown
+          }
+          try {
+            m = JSON.parse(data.toString())
+          } catch {
+            return
+          }
+          if (m.type === 'cli-hello') {
+            sessionDeltaSeq.delete(sid)
+            approvalTrailPush('cli-hello', sid, undefined, m.relay === true ? 'relay-on' : 'relay-off')
+            if (typeof m.pid === 'number' && m.pid > 0) cliPids.set(sid, m.pid)
+            if (typeof m.pid === 'number' && m.pid > 0 && (webSessions.has(sid) || spawningPromises.has(sid))) {
+              const proc = webSessions.get(sid)
+              if (proc && proc.pid !== m.pid) {
+                proc.pid = m.pid
+                persistWebSessions()
+              } else if (!proc) {
+                cliHelloPids.set(sid, m.pid)
+              }
+            }
+            return
+          }
+          if (m.type === 'queue-state') {
+            const items = Array.isArray(m.items)
+              ? (m.items as Array<{ content?: unknown; ts?: unknown; from?: unknown }>)
+                  .filter((it) => it && typeof it === 'object' && typeof it.content === 'string')
+                  .map((it) => {
+                    const f = it.from as { sid?: unknown; title?: unknown } | undefined
+                    const from =
+                      f && typeof f === 'object' && typeof f.title === 'string' && f.title
+                        ? {
+                            title: f.title.slice(0, 200),
+                            ...(typeof f.sid === 'string' && f.sid ? { sid: f.sid.slice(0, 200) } : {}),
+                          }
+                        : undefined
+                    return {
+                      content: (it.content as string).slice(0, 2000),
+                      ts: typeof it.ts === 'number' ? it.ts : Date.now(),
+                      ...(from ? { from } : {}),
+                    }
+                  })
+              : []
+            sessionQueues.set(sid, { items, updatedAt: Date.now() })
+            sweepStaleMaps()
+            const s = `data: ${JSON.stringify({ type: 'queue-state', session: sid, items })}\n\n`
+            sendAll(sseClients, (c) => {
+              c.res.write(s)
+            })
+            return
+          }
+          if (m.type === 'task-state') {
+            const tasks = normalizeGatewayTasks(m.tasks)
+            sessionTasks.set(sid, { tasks, updatedAt: Date.now() })
+            sweepStaleMaps()
+            const s = `data: ${JSON.stringify({ type: 'task-state', session: sid, tasks })}\n\n`
+            sendAll(sseClients, (c) => {
+              c.res.write(s)
+            })
+            return
+          }
+          if (m.type === 'usage-state') {
+            // 2026-11-28：用量/上下文快照（CLI gatewayUsageSnapshot 算，网关不解释字段，只存转发）。
+            const usage = m.usage && typeof m.usage === 'object' ? m.usage : null
+            const context = m.context && typeof m.context === 'object' ? m.context : null
+            sessionUsageState.set(sid, { usage, context, updatedAt: Date.now() })
+            sweepStaleMaps()
+            const s = `data: ${JSON.stringify({ type: 'usage-state', session: sid, usage, context })}\n\n`
+            sendAll(sseClients, (c) => {
+              c.res.write(s)
+            })
+            return
+          }
+          if (m.type === 'files-state') {
+            // 2026-11-28：摘要浮层快照（CLI gatewayFilesSnapshot 算，网关不解释字段，只存转发）。
+            const files = Array.isArray(m.files) ? m.files : []
+            const changed = Array.isArray(m.changed) ? m.changed : []
+            sessionFilesState.set(sid, { files, changed, updatedAt: Date.now() })
+            sweepStaleMaps()
+            const s = `data: ${JSON.stringify({ type: 'files-state', session: sid, files, changed })}\n\n`
+            sendAll(sseClients, (c) => {
+              c.res.write(s)
+            })
+            return
+          }
+          if (m.type === 'spinner-state') {
+            const label = typeof m.label === 'string' ? m.label.slice(0, 60) : ''
+            if (label) {
+              const s = `data: ${JSON.stringify({ type: 'spinner-state', session: sid, label })}\n\n`
+              sendAll(sseClients, (c) => {
+                c.res.write(s)
+              })
+            }
+            return
+          }
+          if (m.type === 'compact-state') {
+            const s = `data: ${JSON.stringify({ type: 'compact-state', session: sid, active: m.active === true })}\n\n`
+            sendAll(sseClients, (c) => {
+              c.res.write(s)
+            })
+            return
+          }
+          if (m.type === 'turn-state') {
+            if (m.live === false) {
+              turnEndAt.set(sid, Date.now())
+              persistTurnEndAt()
+              turnBeatAt.delete(sid)
+            }
+            const s = `data: ${JSON.stringify({ type: 'turn-state', session: sid, live: m.live === true })}\n\n`
+            sendAll(sseClients, (c) => {
+              c.res.write(s)
+            })
+            return
+          }
+          if (m.type === 'turn-beat') {
+            turnBeatAt.set(sid, Date.now())
+            const s = `data: ${JSON.stringify({ type: 'turn-beat', session: sid })}\n\n`
+            sendAll(sseClients, (c) => {
+              c.res.write(s)
+            })
+            return
+          }
+          if (m.type === 'stream-text') {
+            const text = typeof m.text === 'string' ? m.text.slice(0, 65536) : ''
+            const s = `data: ${JSON.stringify({ type: 'stream-text', session: sid, text })}\n\n`
+            sendAll(sseClients, (c) => {
+              c.res.write(s)
+            })
+            return
+          }
+          if (m.type === 'restored') {
+            const text = typeof m.text === 'string' ? m.text : ''
+            const s = `data: ${JSON.stringify({ type: 'restored', session: sid, text })}\n\n`
+            sendAll(sseClients, (c) => {
+              c.res.write(s)
+            })
+            return
+          }
+          if (m.type === 'session-message') {
+            const requestId = typeof m.requestId === 'string' ? m.requestId : ''
+            const toSid = typeof m.toSessionId === 'string' ? m.toSessionId : ''
+            const text = typeof m.text === 'string' ? m.text : ''
+            const reply = (ok: boolean, error?: string): void => {
+              if (!requestId) return
+              try {
+                ws.send(JSON.stringify({ type: 'session-message-result', requestId, ok, ...(error ? { error } : {}) }))
+              } catch {
+                /* 断开忽略 */
+              }
+            }
+            if (!toSid) reply(false, '缺少目标会话标识')
+            else if (!text.trim()) reply(false, '消息内容为空')
+            else if (toSid === sid) reply(false, '目标会话就是本会话，未发送')
+            else {
+              deliverToSession(
+                toSid,
+                { type: 'session-message', text, from: m.from ?? {} },
+                {
+                  staged: () => {},
+                  resuming: () => {},
+                  done: reply,
+                },
+              )
+            }
+            return
+          }
+          if (m.type === 'session-create') {
+            const requestId = typeof m.requestId === 'string' ? m.requestId : ''
+            const project = typeof m.project === 'string' ? m.project.trim() : ''
+            const text = typeof m.text === 'string' ? m.text : ''
+            const modelRaw = typeof m.model === 'string' && m.model.trim() ? m.model.trim() : ''
+            const f = m.from as { sid?: unknown; title?: unknown } | undefined
+            const from: { sid?: string; title?: string } =
+              f && typeof f === 'object' && typeof f.title === 'string' && f.title
+                ? {
+                    title: f.title.slice(0, 200),
+                    ...(typeof f.sid === 'string' && f.sid ? { sid: f.sid.slice(0, 200) } : {}),
+                  }
+                : {}
+            const reply = (ok: boolean, error?: string, newSid?: string): void => {
+              if (!requestId) return
+              try {
+                ws.send(
+                  JSON.stringify({
+                    type: 'session-message-result',
+                    requestId,
+                    ok,
+                    ...(newSid ? { sessionId: newSid } : {}),
+                    ...(error ? { error } : {}),
+                  }),
+                )
+              } catch {
+                /* 断开忽略 */
+              }
+            }
+            if (!project) reply(false, '缺少 project：新建会话必须指定项目')
+            else if (!text.trim()) reply(false, '消息内容为空')
+            else if (modelRaw && !findModelProvider(modelRaw)) {
+              reply(false, `model "${modelRaw}" 不在凭据池任何供应商模型清单中`)
+            } else {
+              const newSid = randomUUID()
+              const createProvider = modelRaw ? findModelProvider(modelRaw) : null
+              if (modelRaw && createProvider) recordSessionModelLaunch(newSid, modelRaw, createProvider)
+              spawnWebSession(
+                undefined,
+                project,
+                newSid,
+                modelRaw ? { model: modelRaw, ...(createProvider ? { provider: createProvider } : {}) } : undefined,
+              )
+                .then(async () => {
+                  const p = join(webSessionProjectRoot(project), '.claude', 'projects', `${newSid}.jsonl`)
+                  try {
+                    const routed = await applySessionTitle(newSid, `${from.title ?? '未命名会话'}拉起的会话`, p)
+                    approvalTrailPush('session-create-named', newSid, undefined, routed ? 'hit' : 'miss')
+                    scheduleSseFlush(root)
+                  } catch (e) {
+                    console.error(`[gateway] session-create: 命名失败 sid=${newSid}`, e)
+                    approvalTrailPush('session-create-rename-fail', newSid, undefined, (e as Error)?.message)
+                  }
+                  deliverToSession(
+                    newSid,
+                    { type: 'session-message', text, from },
+                    {
+                      staged: () => {},
+                      resuming: () => {},
+                      done: (ok, error) => reply(ok, error, ok ? newSid : undefined),
+                    },
+                  )
+                })
+                .catch((e: Error) => {
+                  console.error(`[gateway] session-create: 创建失败 sid=${newSid}`, e)
+                  reply(false, '创建会话失败：' + (e?.message ?? String(e)))
+                })
+            }
+            return
+          }
+          if (m.type === 'session-delta') {
+            const seq = typeof m.seq === 'number' && Number.isInteger(m.seq) && m.seq > 0 ? m.seq : 0
+            if (!seq) return
+            const last = sessionDeltaSeq.get(sid) ?? 0
+            if (seq <= last) return
+            sessionDeltaSeq.set(sid, seq)
+            const anchorSid = typeof m.anchorSid === 'string' ? m.anchorSid : ''
+            if (!anchorSid) return
+            const msgs = Array.isArray(m.messages)
+              ? m.messages.filter((x) => x && typeof x === 'object').slice(0, 220)
+              : []
+            const s = `data: ${JSON.stringify({ type: 'session-delta', session: sid, seq, anchorSid, messages: msgs })}\n\n`
+            sendAll(sseClients, (c) => {
+              c.res.write(s)
+            })
+            return
+          }
+          if (m.type === 'approval-request' && m.requestId) {
+            approvalTrailPush('cli-approval-request', sid, m.requestId, m.toolName)
+            const approvalMsg = {
+              type: 'approval',
+              session_id: sid,
+              requestId: m.requestId,
+              toolName: m.toolName,
+              toolUseId: m.toolUseId,
+              input: m.input,
+              description: m.description,
+              suggestions: m.suggestions,
+              blockedPath: m.blockedPath,
+            }
+            pendingApprovalsSet(sid, m.requestId, approvalMsg)
+            broadcast(approvalMsg)
+            approvalTrailPush('gw-broadcast-approval', sid, m.requestId, `sockets=${sockets.size}`)
+            return
+          }
+          if ((m.type === 'approval-local-resolved' || m.type === 'approval-cancel') && m.requestId) {
+            approvalTrailPush('cli-local-resolved-or-cancel', sid, m.requestId, m.type)
+            pendingApprovalsDrop(m.requestId)
+            broadcast({ type: 'approval-dismiss', session_id: sid, requestId: m.requestId })
+            return
+          }
+          if (m.type === 'approval-processed' && m.requestId) {
+            approvalTrailPush('cli-approval-processed', sid, m.requestId)
+            pendingApprovalsDrop(m.requestId)
+            broadcast({ type: 'approval-confirmed', session_id: sid, requestId: m.requestId })
+            approvalTrailPush('gw-approval-confirmed', sid, m.requestId)
+            return
+          }
+        })
+
+        const detach = () => {
+          if (cliClients.get(sid) === ws) cliClients.delete(sid)
+          sessionQueues.delete(sid)
+          sessionModels.delete(sid)
+          sessionTasks.delete(sid)
+          sessionUsageState.delete(sid)
+          sessionFilesState.delete(sid)
+          const prevDetach = detachTimers.get(sid)
+          if (prevDetach) clearTimeout(prevDetach)
+          detachTimers.set(
+            sid,
+            setTimeout(() => {
+              detachTimers.delete(sid)
+              if (cliClients.has(sid)) return
+              turnBeatAt.delete(sid)
+              sessionActivity.delete(sid)
+              cliPids.delete(sid)
+              pendingApprovalsDropSession(sid)
+              const down = `data: ${JSON.stringify({ type: 'activity', session: sid, state: null })}\n\n`
+              sendAll(sseClients, (c) => {
+                c.res.write(down)
+              })
+              const wp = webSessions.get(sid)
+              if (wp && wp.pid && !isPidAlive(wp.pid)) {
+                webSessions.delete(sid)
+                persistWebSessions()
+                const exited = `data: ${JSON.stringify({ type: 'session-down', session: sid })}\n\n`
+                sendAll(sseClients, (c) => {
+                  c.res.write(exited)
+                })
+              }
+            }, 3000),
+          )
+          triggerIdleShutdownCheck()
+        }
+        ws.on('close', detach)
+        ws.on('error', detach)
+        ws.send(JSON.stringify({ type: 'registered', session: sid }))
+}

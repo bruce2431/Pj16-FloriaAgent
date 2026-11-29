@@ -1,4 +1,4 @@
-// 分层校验器：检查 src/gateway/web-src/**/*.js 的静态 import 依赖图是否违反分层约定。
+// 分层校验器：检查 src/web/client/**/*.js 的静态 import 依赖图是否违反分层约定。
 //
 // 运行（无副作用，只读源码、只打印）：
 //   F:/@WrokSpace/.tools/bun/bun.exe scripts/check-layering.ts          # 只报告，exit 0
@@ -30,7 +30,7 @@ import { readFileSync, readdirSync, statSync } from 'node:fs'
 import { join, relative, resolve, dirname, sep } from 'node:path'
 
 const ROOT = resolve(import.meta.dir, '..')
-const SRC = join(ROOT, 'src/gateway/web-src')
+const SRC = join(ROOT, 'src/web/client')
 const STRICT = process.argv.includes('--strict')
 const GRAPH = process.argv.includes('--graph')
 

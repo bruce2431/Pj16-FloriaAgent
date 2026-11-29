@@ -1,12 +1,12 @@
-// web 前端模块拼接器：src/gateway/web-src/（ESM 模块源码，唯一手改处）→ src/gateway/web/app.js（单 IIFE 产物）。
+// web 前端模块拼接器：src/web/client/（ESM 模块源码）→ src/web/public/app.js（单 IIFE 产物）。
 // 不用 Bun.build：打包器按依赖图重排模块执行序，而本代码顶层执行代码（事件绑定/DOM 初始化）依赖原 IIFE
 // 物理行序（重排 → TDZ 崩溃，2026-09-10 首跑实证）；且原 IIFE 顶部的 `const $`（区间外声明）会被切割丢失。
 // 本拼接器按 PIECES 表的执行序把各切片段拼回单 IIFE——顺序 = 产物物理序，语义保真；
 // 产物与切割前原版的 diff 应仅含：setter 函数行 + MANUAL 改写行（等价性可 diff 验证）。
 // web/app.js 是生成物勿手改；产物文件名/引用不变（?v= cache-bust、sw CORE、gen-web-assets 全链零改动）。
 
-const WEB_SRC = './src/gateway/web-src'
-const OUT = './src/gateway/web/app.js'
+const WEB_SRC = './src/web/client'
+const OUT = './src/web/public/app.js'
 
 // 拼接执行序：自顶向下 = 产物中自上而下的物理顺序。每项 = 一个切片段：
 //   file = 模块路径（'__app__' = 入口 web-src/app.js）；part = 段序号（1 起）。
@@ -48,6 +48,7 @@ const PIECES: { file: string; part: number }[] = [
   { file: 'engine/card-bus.js', part: 1 },
   { file: 'engine/sessions.js', part: 1 },
   { file: 'engine/live.js', part: 1 },
+  { file: 'engine/live-connection.js', part: 1 },
   { file: 'chat/route.js', part: 1 },
   // 消息渲染拆分（2026-10-08 纯搬迁，保原物理序）：原 chat/messages.js 段1 切为 6 件；
   // 原节 2 切为 chat/messages/transient.js（见下方 stage.js 之后）。各件先后 = 原段内物理序。

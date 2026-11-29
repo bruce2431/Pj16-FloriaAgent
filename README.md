@@ -4,7 +4,7 @@
 
 ## 仓库内容
 
-- `src/` — Claude Code 源码（bun + ink + React，入口 `src/entrypoints/cli.tsx`）；web 前端唯一手改处 `src/gateway/web-src/`（模块源码，拼接生成 `src/gateway/web/app.js`），内置网关 `src/gateway/`。
+- `src/` — CLI 与 Web 分别位于 `src/cli/` 和 `src/web/`（进程入口 `src/entrypoints/cli.tsx`）。浏览器应用维护在 `src/web/client/`，拼接生成 `src/web/public/app.js`；`public/` 也存放独立维护的静态资源，`src/web/gateway/` 负责 Web 传输与静态投送。
 - `scripts/` — 构建与维护入口：`build.ts`（构建 + 编译期 feature 裁剪）、`bundle-web-modules.ts`（前端拼接器）、`gen-web-assets.ts`（资产内联）、`check-layering.ts`（web-src 依赖分层校验器）、`init-neuron-project.ts` / `rebuild-neuron-index.ts`（神经元库维护）。
 - `probes/` — 本地探针 `probe-*.ts`（秒级只读验证，`bun probes/probe-X.ts` 直跑；各机制文档均点名对应锚点）。
 - `docs/` — 文档库（索引 `docs/README.md`）：`standards.md`（权威规则）/ `build.md`（构建 + flag 审计）/ `glossary.md`（术语）/ `core.md`（源码核心机制）/ `gateway.md`（网关服务）/ `web-ui.md`（web 链路）。

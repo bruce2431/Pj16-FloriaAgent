@@ -1,0 +1,446 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover, interactive-widget=overlays-content" />
+  <title>floria</title>
+  <meta name="theme-color" content="#ececf1" /><!-- = 底板色（--plane），与页面底色同源；夜晚模式由下方预置脚本改写 -->
+  <!-- 主题预置（2026-10-06 夜晚模式）：必须排在样式表之前——先把 data-theme 落到 <html>，样式表按它
+       解析，首帧即正确、无白/黑闪帧。缺省跟随系统 prefers-color-scheme；手动切换后写
+       localStorage['floria-theme']（'light'|'dark'）覆盖系统。theme-color（=底板色）随之同步，
+       免移动端地址栏与页面底色割裂。（app.js 侧只做切换/图标，不再重复判定首帧。） -->
+  <script>
+    (function () {
+      var t = null;
+      try { t = localStorage.getItem('floria-theme') } catch (e) { /* 存储不可用则按跟随系统 */ }
+      var dark = t === 'dark' || (t !== 'light' && window.matchMedia('(prefers-color-scheme: dark)').matches);
+      if (dark) document.documentElement.setAttribute('data-theme', 'dark');
+      var m = document.querySelector('meta[name="theme-color"]');
+      if (m) m.setAttribute('content', dark ? '#141414' : '#ececf1');
+    })();
+  </script>
+  <link rel="manifest" href="/manifest.json" />
+  <link rel="icon" href="/icon.ico" type="image/x-icon" />
+  <link rel="apple-touch-icon" href="/icon.ico" />
+  <!-- 2026-08-28 资源改绝对路径：SPA 路径路由（/session/<hash> 等）下相对路径会解析到子路径 404 -->
+  <!-- KaTeX 公式样式（2026-10-06）：须排在 /styles.css 之前，本项目的 .math-block/.md-math 覆盖其后 -->
+  <link rel="stylesheet" href="/vendor/katex/katex.min.css?v=473" />
+  <!-- UI 基础包（@floria/web，2026-10-24）：主题令牌 + reset + 统一滚动条。须排在业务样式之前，
+       app.js 之前另加载其 IIFE（window.FloriaWeb）。源 = SubPj1-FloriaWebUI安装包开发/packages/web/。 -->
+  <link rel="stylesheet" href="/webui/floria-web.css?v=13" />
+  <link rel="stylesheet" href="/styles.css?v=742" />
+  <!-- 侧边浏览器（2026-11-22）：纯组件，目录自带样式；只在 chat 模式由宿主挂载。 -->
+  <link rel="stylesheet" href="/browser/SideBrowser/side-browser.css?v=8" />
+</head>
+<body>
+<div id="app">
+
+  <!-- 左侧侧栏（2026-09-25 折叠态改定案）：折叠态宽度归 0（主区满宽），唤出入口 = 内容卡左上角汉堡
+       #menu-btn（点击 = 打开并钉住）；展开态 = panel（280px） -->
+  <div id="sidebar">
+    <aside id="panel">
+      <div class="panel-inner">
+        <div class="panel-header">
+          <!-- 侧栏模式切换（2026-09-25）：floria·chat = 现有侧栏（管理 tabs + 最近列表）；
+               floria·work = Prism 式工作区（项目切换 / 文件·聊天 tab / 文件树 / 工作区卡），
+               主区随之变两栏（编辑区 + 助手）。原 .floria-logo 品牌按钮由本 tab 取代；
+               折叠入口仍是右侧 #panel-collapse（全视口可见），连接状态移到「最近」行。 -->
+          <div class="mode-switch" id="mode-switch">
+            <!-- 唯一一块「空位」（.ms-thumb）：卡面缺掉的一块，**落在非当前模式那侧**；处于的模式那侧
+                 不画任何元素（与背景同色），只翻字色（样式见 styles.css「侧栏 chat / work 双模式」段；
+                 位置由 work.js positionMsThumb() 实测写入） -->
+            <span class="ms-thumb" aria-hidden="true"></span>
+            <button class="ms-btn on" data-sbmode="chat">floria·chat</button>
+            <button class="ms-btn" data-sbmode="work">floria·work</button>
+          </div>
+          <!-- 顶栏三件套（2026-10-08 定案）：🔍搜索 / 🌙日夜 / ⇤折叠 两模式**同一位置、同一形态**
+               （.panel-actions 同一行）；个性化只在第三槽——chat = #panel-collapse（折叠侧栏），
+               work = #wk-view（侧栏收起钮，2026-10-14 待办 5：与 chat 的折叠钮同语义，直管侧栏开合，
+               视图浮层已退役）。显隐由 `#panel.work` 钩子切（见 styles.css），不各写各的选择器。搜索两模式共用 #panel-search → #search-overlay，
+               只是 work 下内容限到当前项目（bubble-search.js renderSearch 按 state.sbMode 分派）。 -->
+          <div class="panel-actions">
+            <button id="panel-search" class="act-btn" title="搜索"></button>
+            <!-- 主题切换（2026-10-06 夜晚模式）：日/月图标由 app.js 按当前 data-theme 注入，点击在
+                 浅/暗间翻转并写 localStorage['floria-theme']（头部预置脚本据此免闪帧）。 -->
+            <button id="panel-theme" class="act-btn" title="切换主题" aria-label="切换深浅色主题"></button>
+            <button id="panel-collapse" class="act-btn" title="折叠侧栏"></button>
+            <button id="wk-view" class="act-btn" title="收起侧栏"></button>
+          </div>
+        </div>
+        <div id="chat-panel">
+        <!-- 管理入口 tabs（第一方会话/插件/预览 + 已启用的应用）：定义单一真源 = web-src/views/registry.js，
+             启动时 renderMgrTabs() 按 CARDS + APP_TABS + EXT 生成（本处不再有死按钮与内联 SVG；图标取 core/icons.js 的 I 表） -->
+        <div class="mgr-tabs" id="mgr-tabs"></div>
+        <div id="recent">
+          <div id="recent-head">
+            <div id="recent-left">
+              <span id="recent-label">最近</span>
+              <!-- 连接状态（原在 Floria 品牌名后，2026-09-25 随模式 tab 顶替品牌行迁来；setConn 链不变） -->
+              <span id="floria-conn"></span>
+            </div>
+            <div id="recent-right">
+              <button id="recent-more" class="rh-btn" title="整理会话">…</button>
+              <button id="recent-write" class="rh-btn" title="新建对话（回到首页）"></button>
+            </div>
+            <div id="organize-pop" class="popup">
+              <div class="org-title">整理会话</div>
+              <div class="org-opts">
+                <button class="org-opt on" data-mode="list"><span>在一个列表中</span><span class="check">✓</span></button>
+                <button class="org-opt" data-mode="project"><span>按项目展开</span><span class="check">✓</span></button>
+              </div>
+            </div>
+          </div>
+          <div class="mode-tabs hidden" id="mode-tabs">
+            <button class="mtab on" data-pt="projects">项目</button>
+            <button class="mtab" data-pt="chats">聊天</button>
+          </div>
+          <div id="recent-body"></div>
+        </div>
+        </div><!-- /#chat-panel -->
+
+        <!-- work 模式侧栏（2026-09-25，参考 Prism）：骨架在此，内容由 web-src/sidebar/work.js 渲染。
+             项目切换下拉 = state.projects（/gateway/sessions 的 groups）；文件树 = /gateway/project 的
+             files；点文件 → 主区 #work-editor 只读打开（/gateway/file）。 -->
+        <div id="work-panel" hidden>
+          <div class="wk-head">
+            <button id="wk-proj-seat" class="wk-proj" title="切换项目" aria-haspopup="menu">
+              <span class="wk-proj-ico"></span><span class="wk-proj-label">选择项目</span><span class="chevron"></span>
+            </button>
+            <div id="wk-proj-pop" class="popup" hidden></div>
+          </div>
+          <div class="wk-tabs">
+            <button class="wk-tab on" data-wktab="files">文件</button>
+            <button class="wk-tab" data-wktab="chat">聊天</button>
+            <!-- 插件入口：与 chat 侧栏的「插件」tab 同位置；内容仍渲在下沉区第三态（#wk-plugins-pane） -->
+            <button class="wk-tab" data-wkplugins>插件</button>
+            <div class="wk-tools">
+              <button id="wk-new" class="wk-ico" title="新建聊天" aria-haspopup="menu"></button>
+              <div id="wk-new-pop" class="popup" hidden>
+                <button class="wkn-row" data-wknew="file">创建文件</button>
+                <button class="wkn-row" data-wknew="dir">创建文件夹</button>
+                <button class="wkn-row" data-wknew="upload-file">上传文件</button>
+                <button class="wkn-row" data-wknew="upload-dir">上传文件夹</button>
+              </div>
+            </div>
+          </div>
+          <div class="wk-body" id="wk-body"></div>
+          <div class="wk-foot" id="wk-foot">
+            <span class="wk-foot-ico"></span>
+            <span class="wk-foot-text" id="wk-foot-text">Floria</span>
+          </div>
+        </div>
+      </div>
+    </aside>
+    <!-- 拖拽调宽把手（2026-09-12）：仅桌面展开态可见（styles.css 门控），拖动改 :root 内联 --panel-w；
+         不持久化——折叠时 JS 移除内联变量，再展开回默认 280px -->
+    <div id="panel-resizer" title="拖拽调整侧栏宽度"></div>
+  </div>
+
+  <!-- 移动端抽屉遮罩（≤720px 侧栏滑入时出现，点空白关闭） -->
+  <div id="scrim"></div>
+
+  <!-- 主聊天区 -->
+  <main id="chat-area">
+    <!-- token 门背景层（2026-08-17 SubPj3 复刻版，严格照抄 SubPj3 demo 的相对位置）：
+         全屏渐变背景 + 居中正方形角色画面（.g-stage）——举白板图铺满 stage + token 表单嵌白板内
+         （#g-card left 26%/top 47%，白板实测 x25-58/y45-72）→ 视频过渡（白板拉伸成输入栏）→
+         趴栏 + 欢迎胶囊（顶部 3.2%）。验证通过（video ended）→ hideGate 进空态（同趴栏，无缝）。
+         仅 body.token-gate 显示；showGate() 去 hidden、hideGate() 恢复。 -->
+    <div id="gate-screen" hidden>
+      <div class="g-stage" id="g-stage">
+        <div class="g-media">
+          <img id="g-token" class="g-ph" src="/gate/state-token.webp?v=2" alt="请求 Token"/>
+          <video id="g-video" class="g-ph" muted playsinline preload="auto">
+            <source src="/gate/transition.webm?v=2" type="video/webm"/>
+            <source src="/gate/transition.mp4?v=2" type="video/mp4"/>
+          </video>
+          <img id="g-new" class="g-ph" src="/gate/state-newchat.webp?v=3" alt="新对话"/>
+        </div>
+        <div class="g-ui">
+          <!-- 阶段1：token 表单嵌角色白板内（无边界纯隐藏胶囊输入栏，回车提交） -->
+          <div id="g-card">
+            <div class="g-bar">
+              <!-- 2026-08-28 设备认证配对：不再输入 token，门显示设备请求码，PC /server auth add 后自动进入 -->
+              <div id="g-pair">
+                <div id="g-pair-code">— — — —</div>
+                <div class="g-pair-hint">PC 端运行 /server auth add &lt;请求码&gt; 完成授权</div>
+              </div>
+            </div>
+          </div>
+          <!-- 阶段2：过渡视频（验证提示已按用户要求移除 2026-08-18） -->
+          <!-- 阶段3：趴栏（欢迎胶囊已按用户要求移除 2026-08-18） -->
+        </div>
+      </div>
+    </div>
+    <!-- 左缘唤出由 app.js 的 document 级监听承担（mousemove clientX ≤ 8 / mouseout 从左缘出窗口），
+         无对应元素——细条 hit-test 会被快速移动整段跳过 -->
+    <button id="menu-btn" title="打开侧栏" aria-label="打开侧栏">
+      <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><path d="M4 6h16M4 12h16M4 18h16"/></svg>
+    </button>
+    <!-- 会话摘要（2026-11-28）：chat 模式右上角圆钮「摘要」+ 浮层卡。数据 = CLI files-state 快照
+         （上下文文件 / 变更文件，网关只传输）；无文件数据整体 hidden，work 模式与 token 门隐藏。
+         行内文件 = 与消息流相同的 md 链接 chip（icon + 文本，点击走 mention-nav）。 -->
+    <div id="summary-root" hidden>
+      <button id="summary-btn" type="button" title="摘要" aria-label="摘要" aria-haspopup="dialog" aria-expanded="false"></button>
+      <div id="summary-pop" role="dialog" aria-label="摘要" hidden></div>
+    </div>
+    <!-- 角色形象：左侧空缺处展示，随 AI 操作切换（读/搜=3、写/编=2、执行/命令=4、其余=1）。
+         仅已开始的对话（#chat-area.in-session）+ 侧栏折叠（#sidebar 无 .open）+ 宽屏时显示，
+         首页新对话不显示；pointer-events:none 不挡交互。
+         2026-08-15 临时隐藏中：styles.css #char display:none（代码保留空跑），删除该行即恢复 -->
+    <!-- 下沉区顶栏（2026-10-06）：work 模式主区顶部的 tab 条（参考 Prism）——[聊天] [文件] [工具栏]。
+         同一时刻只有一个内容在场（聊天 tab / 文件 tab），右栏卡（#work-preview）常驻最右、两态切换。
+         tab 由 sidebar/work.js 的 renderTopbar 动态渲染进 #wk-tb-tabs；**聊天胶囊与文件 pill 各可多枚**
+         （开放集 state.wkChats / state.wkFiles，一路径一枚，命名用项目内相对路径、超宽从左侧截断），
+         点它们 = 直调侧栏那条同一个函数（openWorkFile / 切路由），顶栏不自有链路。末尾胶囊
+         （#wk-tb-tool，与聊天胶囊同 .wk-tb-pill 形）**只做右栏整列开/关**：直调侧栏既有 api
+         setPane('workspace', on)，不另立链路（不在场 = 插件图标 +「工具栏」（点它开栏），在场 = ✕ +
+         「关闭」（点它收栏）；图标/文字由 work.js 的 applyPvTab 写，不在此预置）。右栏显示哪一页归右栏
+         tab 条。grid 放置见 styles.css #chat-area.work。 -->
+    <div class="wk-topbar" id="wk-topbar">
+      <div class="wk-tb-tabs" id="wk-tb-tabs"></div>
+      <button id="wk-tb-tool" class="wk-tb-pill" title="工具栏" aria-label="工具栏"><span class="wk-tb-ico"></span><span class="wk-tb-name">工具栏</span></button>
+    </div>
+    <!-- chat 模式顶栏（2026-11-28）：与 work 顶栏同构（同 .wk-topbar / .wk-tb-pill 几何与左缘让位），
+         只渲当前会话标题一枚只读胶囊（chat/route.js 的 renderChatTopbar，标题源 = 会话列表）。
+         显隐门见 styles.css：chat 模式 + 会话态 + 会话卡在槽内；work 模式与 token 门不出现。 -->
+    <div class="wk-topbar chat-topbar" id="chat-topbar">
+      <div class="wk-tb-tabs" id="chat-tb-tabs"></div>
+    </div>
+
+    <!-- 工作区编辑区（2026-09-25 work 模式）：查看/编辑项目内文件 = 「文件 tab」的内容，与
+         #session-card（聊天 tab 内容）在同一格（下沉区 col1/row2）二选一显示。刻意不用 .view-card 类——
+         它是 work 模式的常驻栏，若带该类会落入 registry 的「槽里同一时刻恰好一张卡」语义。
+         正文由 sidebar/work.js 挂 CodeMirror 6 编辑器（恒可编辑）；#wk-ed-save = 保存态文本。
+         文件名不自占一行（重命名/路径归顶栏文件 pill 与右键菜单）：#wk-ed-head 只在有保存态时显示。 -->
+    <section id="work-editor">
+      <div class="wk-ed-head" id="wk-ed-head" hidden>
+        <span id="wk-ed-save" class="wk-ed-save"></span>
+      </div>
+      <!-- 外部改动非模态提示（三方合并重叠 / 文件被外部删除且本地有未保存内容）：默认隐藏 -->
+      <div id="wk-ed-remote" class="wk-ed-remote" hidden>
+        <span class="wk-ed-remote-txt"></span>
+        <button type="button" id="wk-ed-remote-save" class="wk-ed-remote-btn">保留我的版本</button>
+        <button type="button" id="wk-ed-remote-load" class="wk-ed-remote-btn">载入磁盘版本</button>
+      </div>
+      <div class="wk-ed-body" id="wk-ed-body"></div>
+    </section>
+
+    <!-- 插件页（work 下沉区第三态，2026-11-07 用户定案）：与 #work-editor / #session-card 同一格三选一
+         （.wk-show-plugins）。入口 = 下沉区顶栏 tab 条末枚固定「插件」页签（renderTopbar 渲染），
+         内容由 sidebar/work/work-plugins.js 用 @floria/web 的 mgr 组件族渲染；管理项目自己的插件/技能/应用。 -->
+    <section id="wk-plugins-pane"></section>
+
+    <!-- 分界条（2026-09-27）：work 下沉区 ↔ 预览列的拖拽调宽条（参考 Pj18 preview 的 #divider）。
+         只剩一条（预览在最右），显隐由 work.js 的 applyPanes 按「预览在场且已展开」判定。 -->
+    <div class="work-gutter"></div>
+
+    <!-- work 右栏卡（2026-09-26 第三栏；2026-10-07 参考 Prism 定两态，与下沉区同属 #chat-area 三列）：
+         两维一次写，唯一写口 = work.js setPvPane(on, page)：on = 这一列在不在场（入口 = 顶栏「工具栏」
+         胶囊 #wk-tb-tool → 侧栏 api setPane('workspace', on)）；'' 页 = 预览态（挂 #wk-pv-body，内容由
+         mountPreview 渲，与「项目」视图卡同一份三级链）/ 工具 id = 工具态（#wk-pv-tabs 顶 tab 条 +
+         该工具 pane）。tab 由 work-tools.js 注册表渲染（首枚恒为「预览」页签 → 回预览态，其后 = 注册序，
+         外部模块可 registerWkTool 追加）；tab 条随栏在场常驻；pane 互斥显隐归 applyPvTab。
+         内置工具 = 评论（pane #wk-cmt，views/cards/comment/comment-card.js 注册 + feature/comment 渲）。
+         同 #work-editor，不用 .view-card —— 它是 work 模式常驻栏，不是槽位卡。 -->
+    <section id="work-preview">
+      <div class="wk-pv-tabs" id="wk-pv-tabs" hidden></div>
+      <div class="wk-pv-body" id="wk-pv-body"></div>
+      <div class="wk-cmt" id="wk-cmt" hidden></div>
+    </section>
+
+    <!-- 会话卡（视图注册表 tab:false 一条，视图卡化 2026-09-23）：#char / #chat-scroll / #empty-hint
+         承载模块级 const 引用的单例 DOM（messagesEl / inputWrap / charEl），不能随卡销毁重建
+         → 常驻此处，离开会话视图只切 hidden。槽里同一时刻恰好一张卡：管理/预览卡由注册表按需创建。 -->
+    <section id="session-card" class="view-card session">
+      <!-- 悬浮卡高度把手（只在悬浮态露出）：左上角，只改高度——宽恒由锚栏宽给定 -->
+      <div class="wk-assist-grip" id="wk-assist-grip" title="拖动调整高度"></div>
+      <!-- 收敛态 = 一条输入栏（不是胶囊按钮）：点它弹回悬浮卡。同一张助手卡的第三种形态，无第二套发送链 -->
+      <button class="wk-assist-pill" id="wk-assist-pill" title="展开助手">
+        <span class="wap-ph">随便提问</span>
+        <!-- 箭头图标由 work.js mountWork 注入 I.dshSend（与正常底栏发送钮同源），勿在此内联自绘 -->
+        <span class="wap-arrow"></span>
+      </button>
+      <img id="char" src="/char/1.jpg" alt="AI 形象" draggable="false" />
+      <div id="chat-scroll"><div id="messages"></div></div>
+      <!-- composer 遮罩（2026-10-03 移植 dsh ConversationRoot .composerSeat 渐隐带）：会话态贴底栏
+           区域做全卡宽「透明→底色」渐隐——chat 消息流在底栏上方 36px 内淡出、其下实心遮住滚过的
+           消息（底栏两侧与下方）。高度 = 底栏高（--bar-h，core/viewport.js settle 实测）+ 22px 底距
+           + 36px 渐隐带，故多行/接管卡长高时渐隐带随底栏上沿同步上移。z-index 3：盖住消息流
+           （含 sticky 头 z1），低于 #input-wrap（z5）与 #char（z4）；pointer-events:none 不挡交互。 -->
+      <div id="composer-mask" aria-hidden="true"></div>
+      <!-- 空态（token 门验证后）：与 SubPj3 阶段3 一致——居中正方形趴栏图铺满；
+           输入栏（#input-wrap）在 stage 内真相对定位（SubPj3 同款：台面中心锚 76.75%），
+           任意窗口大小都贴图走不偏移；app.js 按界面在 stage（空态）↔ 会话卡（会话 docked）间移动挂载 -->
+      <div id="empty-hint">
+        <div class="g-stage">
+          <div class="g-media">
+            <img class="g-ph empty-ico" src="/gate/state-newchat.webp?v=3" alt="Floria" />
+          </div>
+          <div id="input-wrap">
+            <!-- 输入栏（2026-08-21 dsh InputBar 完全移植：照抄 deepseek-harness InputBar.module.css .card 布局——
+                 textarea(#input) 顶部 + 底部 .row 工具行[左 .tools = .add(+命令) + .modes（只读无权限数据→空） +
+                 右 .trailing = .trigger 模型·推理座 + .primary 发送]。
+                 2026-08-21 用户纠正：完全移植源码，不再自作主张加 upload/think/mic 胶囊） -->
+            <div id="input-bar">
+              <!-- CM6 底栏接管（2026-10-14 #17 B 口径，真所见即所得）：挂载点由 inputbar/composer-cm.js
+                   建 EditorView（work 编辑区同款 live preview，输入即渲染）。doc 单真源 = CM State，
+                   序列化令牌原文直接进 doc、chip 是其原子装饰视图（逻辑在 inputbar/composer-cm.js）。
+                   附件胶囊行（#img-pills）2026-10-16 待办 6 还原：pending* 内部态的可见回显（缩略图/文件卡 + ×
+                   移除），不替代正文 md 引用（引用仍是唯一内容真相，胶囊只镜像待发附件）。 -->
+              <div id="img-pills" hidden></div>
+              <div id="cm-host"></div>
+              <div class="row">
+                <div class="tools">
+                  <input id="img-file" type="file" accept="image/png,image/jpeg,image/webp,image/gif" multiple hidden />
+                  <!-- 文件上传（2026-10-24）：+ 浮窗「上传文件」行触发；POST /gateway/file-cache 落盘配置根 file-cache/（按会话） -->
+                  <input id="file-upload" type="file" multiple hidden />
+                  <button id="cmd-btn" class="add" title="命令" aria-label="命令" aria-haspopup="listbox"></button>
+                  <!-- 项目选择器（2026-09-02）：空态=右侧切换目标项目（=侧栏项目「+」同链路 state.newProject，
+                       首条消息按它落项目）；会话态=工作文件夹标识保留显示但锁定只读（.locked 白底无箭头，
+                       #chat-area.in-session 门控；管理/预览态挂载点不在会话卡内自动隐藏） -->
+                  <div id="proj-root" class="proj-root">
+                    <button id="proj-seat" class="proj-seat" title="目标项目" aria-label="目标项目" aria-haspopup="menu">
+                      <span class="projIco"></span><span class="projLabel">全局</span><span class="chevron"></span>
+                    </button>
+                    <div id="proj-pop" hidden></div>
+                  </div>
+                  <div class="modes"></div>
+                </div>
+                <div class="trailing">
+                  <!-- 模型·推理座（dsh ModelSelect .root：.trigger chip + .menu 定位上下文） -->
+                  <div id="model-root" class="model-root">
+                    <button id="model-seat" class="trigger" title="模型与推理等级" aria-label="模型与推理等级" aria-haspopup="menu">
+                      <span class="triggerLabel"></span>
+                      <span class="triggerEffort"></span>
+                      <span class="chevron"></span>
+                    </button>
+                    <!-- 模型·推理等级弹窗（dsh ModelSelect .menu）：root→Model/Effort 两级 drill -->
+                    <div id="model-pop" hidden></div>
+                  </div>
+                  <button id="send-btn" class="primary" title="只读查看 · 无法发送" aria-label="发送"></button>
+                </div>
+              </div>
+              <!-- composer takeover（2026-10-24 用户定案：底栏不再变形）：审批/提问卡是浮在输入栏
+                   上方的独立图层（absolute bottom:100%，覆盖消息流、不推聊天区），从底栏背后上滑出/
+                   下滑回；输入栏本体保持原样（可输入、草稿不受影响） -->
+              <div id="composer-takeover" hidden></div>
+              <!-- 底栏任务浮窗（2026-09-10；2026-10-04 改 dsh 任务栏形态）：CLI TodoV2 清单（源码 useTasksV2
+                   单源出口 → task-state 链）在底栏上的生长式浮窗。输入栏（#input-bar）的子元素、贴其上沿定位
+                   （bottom:100%）：收敛态 = 一条完整头部条（#task-lip，与面板同族白卡：列表图标 + 「任务」 +
+                   计数 + chevron），点击上展 .td-panel（同一头部顶置 + 圆点状态行列表；宽=输入栏宽−48px 居中、
+                   底边与输入栏上沿留 --td-gap=10px 间距、最高 min(40vh,460px,var(--bar-room,460px)) 内部滚动），
+                   再点头部向下收敛。
+                   无清单整窗 hidden；审批/提问浮层在场 → .blocked 收敛且禁点（#input-bar.tk-open 隐藏其头部条）。 -->
+              <div id="task-dock" hidden>
+                <button id="task-lip" class="td-lip" type="button" aria-expanded="false" aria-controls="task-panel" title="展开任务清单"></button>
+                <div id="task-panel" class="td-panel" role="region" aria-label="任务清单"></div>
+              </div>
+            </div>
+            <!-- 输入卡下方读数条（dsh InputBar .dock）：会话用量胶囊 + 上下文环，居中排在输入卡
+                 下方而非卡内工具行。数据来自 CLI usage-state 快照（网关 /gateway/session 附带 +
+                 SSE 实时推送）；两个读数都 hidden 时整条不占位（:has 收起），会话态预留一行防跳动。 -->
+            <div id="composer-dock" class="composer-dock">
+              <!-- 会话 token 用量（dsh UsagePill）：图标 + 「N tok · 缓存命中 x%」，点击展开明细
+                   （缓存命中/未缓存输入/缓存读取/缓存写入/输出）。无 token 活动时 hidden。 -->
+              <div id="usage-meter" class="usage-meter" hidden>
+                <button id="usage-btn" class="usage-trigger" type="button" title="会话 token 用量" aria-label="会话 token 用量" aria-haspopup="dialog" aria-expanded="false"></button>
+                <div id="usage-panel" class="usage-panel" role="dialog" aria-label="会话 token 用量" hidden></div>
+              </div>
+              <!-- 上下文占用（dsh ContextMeter）：环形小圆 + 百分比，点击展开 breakdown 面板。
+                   无数据（无 usage / 无模型窗口）时 hidden。 -->
+              <div id="ctx-meter" class="ctx-meter" hidden>
+                <button id="ctx-btn" class="ctx-trigger" type="button" title="上下文已用" aria-label="上下文已用" aria-haspopup="dialog" aria-expanded="false"></button>
+                <div id="ctx-panel" class="ctx-panel" role="dialog" aria-label="上下文已用" hidden></div>
+              </div>
+            </div>
+            <!-- 命令菜单（dsh PopupSelectView shell：.search + .status + .viewport[.row .label/.detail/.check]）：
+                 既是 + 工具栏也是 @ 提及的唯一弹窗（2026-10-25 定案），@ 模式只是同一弹窗的搜索态 -->
+            <div id="cmd-pop" hidden></div>
+            <!-- 文件变更胶囊已移除（2026-08-26 任务 C）：实时变更改在处理折叠内内联展示，不再悬浮输入栏上方 -->
+          </div>
+        </div>
+      </div>
+      <!-- 侧边浏览器宿主（2026-11-22，仅 chat 模式）：满高覆盖层，收敛态完全隐藏；
+           展开/关闭由 cardBus 命令与 @ 提及派发驱动（feature/side-browser/side-browser-host.js）。 -->
+      <div id="side-browser" hidden></div>
+    </section>
+  </main>
+
+  <!-- 搜索覆盖层 -->
+  <div id="search-overlay">
+    <div id="search-box">
+      <div class="s-top">
+        <span class="s-title">搜索</span>
+        <button id="search-close" title="关闭">✕</button>
+      </div>
+      <div class="search-row"><span id="s-mag"></span><input id="search-input" placeholder="搜索全部对话…"></div>
+      <div id="search-results"></div>
+    </div>
+  </div>
+  
+  <!-- 风险确认门（dsh RiskConfirmation + Modal：全屏遮罩 + 居中对话框） -->
+  <div id="risk-modal" hidden></div>
+  <!-- 会话重命名弹窗（2026-08-24 侧栏行操作 · DSH rename dialog 移植：mask + dialog + input + 确认） -->
+  <div id="rename-modal" hidden>
+    <div class="mask"></div>
+    <div class="dialog" role="dialog" aria-modal="true" aria-label="重命名会话">
+      <div class="header">
+        <h2 class="title">重命名会话</h2>
+        <button type="button" class="close" aria-label="关闭"><svg viewBox="0 0 16 16" fill="currentColor"><path d="M14.1168 13.197L13.197 14.1167L1.8833 2.80303L2.80309 1.88324L14.1168 13.197Z"/><path d="M13.197 1.88326L14.1168 2.80305L2.80309 14.1168L1.8833 13.197L13.197 1.88326Z"/></svg></button>
+      </div>
+      <div class="body">
+        <input id="rename-input" class="rename-input" type="text" placeholder="输入新标题" maxlength="200" autocomplete="off"/>
+        <div id="rename-error" class="rename-error" role="alert" hidden></div>
+      </div>
+      <div class="footer">
+        <button type="button" class="button outline" id="rename-cancel">取消</button>
+        <button type="button" class="button primary" id="rename-ok">重命名</button>
+      </div>
+    </div>
+  </div>
+  <!-- 大文件下载确认弹窗（work 文件行「下载」；复用 #rename-modal 的 mask/dialog/header/body/footer 骨架） -->
+  <div id="dl-modal" hidden>
+    <div class="mask"></div>
+    <div class="dialog" role="dialog" aria-modal="true" aria-label="确认下载">
+      <div class="header">
+        <h2 class="title">下载大文件</h2>
+        <button type="button" class="close" aria-label="关闭"><svg viewBox="0 0 16 16" fill="currentColor"><path d="M14.1168 13.197L13.197 14.1167L1.8833 2.80303L2.80309 1.88324L14.1168 13.197Z"/><path d="M13.197 1.88326L14.1168 2.80305L2.80309 14.1168L1.8833 13.197L13.197 1.88326Z"/></svg></button>
+      </div>
+      <div class="body">
+        <div id="dl-modal-text"></div>
+      </div>
+      <div class="footer">
+        <button type="button" class="button outline" id="dl-cancel">取消</button>
+        <button type="button" class="button primary" id="dl-ok">仍要下载</button>
+      </div>
+    </div>
+  </div>
+</div>
+
+<!-- 聊天气泡弹层（最近会话；原开启入口 rail-bubble 已随折叠带撤除，现无开启点——待定夺） -->
+<div id="bubble-pop" class="popup"></div>
+
+<div id="drop-overlay" hidden><div class="drop-hint">松开以上传图片 / 文件</div></div>
+<div id="toast" class="toast" hidden></div>
+<!-- KaTeX（2026-10-06）：全局 katex（UMD），须在 app.js 之前加载——core/markdown.js 的公式预扫描
+     直接调 katex.renderToString；缺失时该模块跳过公式渲染（$…$ 原样显示），故脚本顺序是硬约束。 -->
+<script src="/vendor/katex/katex.min.js?v=473"></script>
+<!-- CM6 编辑层（2026-10-24）：@floria/cm6 包自带的全局 IIFE（CM6 依赖全内联，挂 window.FloriaCM6），
+     底栏与 work 编辑区共用。须在 app.js 之前加载；公式渲染调全局 katex，故排在 KaTeX 之后。 -->
+<script src="/cm6/floria-cm6.iife.js?v=41"></script>
+<!-- 解压组件（2026-10-24）：xlsx/docx 预览（web-src/sidebar/work/work-doc.js）用 fflate.unzipSync
+     解 OOXML 包；须在 app.js 之前挂到 window.fflate。 -->
+<script src="/vendor/fflate.js?v=1"></script>
+<!-- UI 基础包 IIFE（2026-10-24）：挂 window.FloriaWeb（I / esc / fromHtml / VERSION），
+     核心图标表改为转调本全局；fileIcon 改由 /cm6 包的 dsh 图标族提供。须在 app.js 之前加载，缺包时模块直接抛错。 -->
+<script src="/webui/floria-web.iife.js?v=12"></script>
+<!-- 离线演示模式（2026-11-13）：?demo=1 时用静态数据渲染真实界面，不连网关；须在 app.js 之前
+     装好 fetch/EventSource 垫片，供预览卡 iframe 内嵌（.claude/preview/floria-map）。 -->
+<script src="/demo-data.js?v=4"></script>
+<script src="/demo-mode.js?v=1"></script>
+<!-- 侧边浏览器纯组件（2026-11-22）：挂 window.UIDesignSideBrowser；须在 app.js 之前加载（宿主启动即挂载）。 -->
+<script src="/browser/SideBrowser/side-browser.js?v=7"></script>
+<script src="/app.js?v=766"></script>
+</body>
+</html>

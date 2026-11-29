@@ -37,9 +37,9 @@
 
 ### 1.4 前端内嵌打包（改 web 前端必读）
 
-- **内嵌**：`scripts/gen-web-assets.ts` 在 build.ts 每次构建前自动把 `src/gateway/web/` 递归 base64 内联进 exe。
-- **两层投送**：运行时投送点 `src/gateway/webAssets.ts` 优先读 dev 磁盘 web 目录（exe 邻接或 cwd），否则用内嵌资源 ⇒ **dev 改前端刷新即生效；部署 exe 走内嵌层，前端改动必须重新构建。**
-- **第三方库**：拼接器不解析 npm，第三方预打包成全局 IIFE 放进 `src/gateway/web/`（先例 KaTeX、CM6）；**生成器手动跑、不接进 build.ts ⇒ 常规构建不联网。**
+- **内嵌**：`scripts/gen-web-assets.ts` 在 build.ts 每次构建前自动把 `src/web/public/` 递归 base64 内联进 exe。
+- **两层投送**：运行时投送点 `src/web/gateway/webAssets.ts` 优先读 dev 磁盘 web 目录（exe 邻接或 cwd），否则用内嵌资源 ⇒ **dev 改前端刷新即生效；部署 exe 走内嵌层，前端改动必须重新构建。**
+- **第三方库**：拼接器不解析 npm，第三方预打包成全局 IIFE 放进 `src/web/public/`（先例 KaTeX、CM6）；**生成器手动跑、不接进 build.ts ⇒ 常规构建不联网。**
 
 前端手改处、cache-busting、sw.js、CM6 包与上游补丁 → [web-ui.md](web-ui.md)。
 
