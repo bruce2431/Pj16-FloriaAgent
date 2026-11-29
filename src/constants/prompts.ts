@@ -3,7 +3,8 @@ import { type as osType, version as osVersion, release as osRelease } from 'os'
 import { env } from '../utils/env.js'
 import { getIsGit } from '../utils/git.js'
 import { getCwd } from '../utils/cwd.js'
-import { getIsNonInteractiveSession } from '../bootstrap/state.js'
+import { join } from 'path'
+import { getIsNonInteractiveSession, getOriginalCwd } from '../bootstrap/state.js'
 import { getCurrentWorktreeSession } from '../utils/worktree.js'
 import { getSessionStartDate } from './common.js'
 import { getInitialSettings } from '../utils/settings/settings.js'
@@ -39,10 +40,6 @@ import {
   EXPLORE_AGENT_MIN_QUERIES,
 } from 'src/tools/AgentTool/built-in/exploreAgent.js'
 import { areExplorePlanAgentsEnabled } from 'src/tools/AgentTool/builtInAgents.js'
-import {
-  isScratchpadEnabled,
-  getScratchpadDir,
-} from '../utils/permissions/filesystem.js'
 import { isEnvTruthy } from '../utils/envUtils.js'
 import { isReplModeEnabled } from '../tools/REPLTool/constants.js'
 import { feature } from 'bun:bundle'
@@ -475,7 +472,7 @@ ${CYBER_RISK_INSTRUCTION}`,
       isMcpInstructionsDeltaEnabled()
         ? null
         : getMcpInstructionsSection(mcpClients),
-      getScratchpadInstructions(),
+      getProjectTempInstructions(),
       getFunctionResultClearingSection(model),
       SUMMARIZE_TOOL_RESULTS_SECTION,
       getProactiveSection(),
@@ -515,7 +512,7 @@ ${CYBER_RISK_INSTRUCTION}`,
           : getMcpInstructionsSection(mcpClients),
       'MCP servers connect/disconnect between turns',
     ),
-    systemPromptSection('scratchpad', () => getScratchpadInstructions()),
+    systemPromptSection('project_temp', () => getProjectTempInstructions()),
     systemPromptSection('frc', () => getFunctionResultClearingSection(model)),
     systemPromptSection(
       'summarize_tool_results',
@@ -782,20 +779,18 @@ export async function enhanceSystemPromptWithEnvDetails(
 }
 
 /**
- * Returns instructions for using the scratchpad directory if enabled.
- * The scratchpad is a per-session directory where Claude can write temporary files.
+ * Returns instructions for using the project temp directory
+ * (`<originalCwd>/.claude/temp`) — the workspace convention for all temporary
+ * outputs. Writes there are allowed by checkEditableInternalPath without a
+ * permission prompt, which is why it replaces the system temp dir here.
  */
-export function getScratchpadInstructions(): string | null {
-  if (!isScratchpadEnabled()) {
-    return null
-  }
+export function getProjectTempInstructions(): string {
+  const tempDir = join(getOriginalCwd(), '.claude', 'temp')
 
-  const scratchpadDir = getScratchpadDir()
+  return `# Project Temp Directory
 
-  return `# Scratchpad Directory
-
-IMPORTANT: Always use this scratchpad directory for temporary files instead of \`/tmp\` or other system temp directories:
-\`${scratchpadDir}\`
+IMPORTANT: Use the project temp directory for temporary files instead of \`/tmp\` or other system temp directories:
+\`${tempDir}\`
 
 Use this directory for ALL temporary file needs:
 - Storing intermediate results or data during multi-step tasks
@@ -806,7 +801,7 @@ Use this directory for ALL temporary file needs:
 
 Only use \`/tmp\` if the user explicitly requests it.
 
-The scratchpad directory is session-specific, isolated from the user's project, and can be used freely without permission prompts.`
+Files under this directory can be written without permission prompts.`
 }
 
 function getFunctionResultClearingSection(model: string): string | null {
