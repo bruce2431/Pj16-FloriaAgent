@@ -1,13 +1,12 @@
 # Floria
 
-便携版 Claude Code fork 的**源码构建区 + 权威标准**所在仓库（原 `Pj16-CodeAgent构建/_agent-src/`，现为独立 git 仓库根，远程 `bruce2431/Pj16-FloriaAgent`）。
+便携版 Claude Code fork 的**源码构建区**所在仓库（独立 git 仓库根，远程 `bruce2431/Pj16-FloriaAgent`）。
 
 ## 仓库内容
 
 - `src/` — CLI 与 Web 分别位于 `src/cli/` 和 `src/web/`（进程入口 `src/entrypoints/cli.tsx`）。浏览器应用维护在 `src/web/client/`，拼接生成 `src/web/public/app.js`；`public/` 也存放独立维护的静态资源，`src/web/gateway/` 负责 Web 传输与静态投送。
-- `scripts/` — 构建与维护入口：`build.ts`（构建 + 编译期 feature 裁剪）、`bundle-web-modules.ts`（前端拼接器）、`gen-web-assets.ts`（资产内联）、`check-layering.ts`（web-src 依赖分层校验器）、`init-neuron-project.ts` / `rebuild-neuron-index.ts`（神经元库维护）。
-- `probes/` — 本地探针 `probe-*.ts`（秒级只读验证，`bun probes/probe-X.ts` 直跑；各机制文档均点名对应锚点）。
-- `docs/` — 文档库（索引 `docs/README.md`）：`standards.md`（权威规则）/ `build.md`（构建 + flag 审计）/ `glossary.md`（术语）/ `core.md`（源码核心机制）/ `gateway.md`（网关服务）/ `web-ui.md`（web 链路）。
+- `scripts/` — 构建与维护入口：`build.ts`（构建 + 编译期 feature 裁剪）、`bundle-web-modules.ts`（前端拼接器）、`gen-web-assets.ts`（资产内联）、`check-layering.ts`（`src/web/client/` 依赖分层校验器）、`init-neuron-project.ts` / `rebuild-neuron-index.ts`（神经元库维护）。
+- `probes/` — 本地探针 `probe-*.ts`（秒级只读验证，`bun probes/probe-X.ts` 直跑）。
 - `assets/` — 构建资源；`package.json` / `bun.lock` / `tsconfig.json` / `env.d.ts` — 构建环境。
 - `temp/` — 临时产物落点（不入库）。
 
@@ -31,16 +30,15 @@
 - **会话间协作**：发现走只读 `SessionSearch`（当前项目最近 10 个会话、按标题子串匹配 → 回 sid），发送走 `session_send`（`to` 只认 sid 整串精确，无授权门，可带 `new_session` 拉起新会话；跨项目 sid 由用户 `[@会话:标题|sid]` 令牌或 `new_session` 回执提供）；接收侧与本地 user 消息同构落盘、同路入队，气泡外带一行来源灰字。
 - **项目个性化预览（多卡片）**：项目产物（架构图/可视化页）落 `<项目>/.claude/preview/`，由网关静态托管，web 项目预览页内直接查看；`preview.json` 可申报外部卡片（`cards`）与浮窗动作（`quoteActions`），preview 目录下的 `<id>/card.json` 则把预览拆成**多张独立卡**（各自 `title`/`entry`/`order`/`default`，宿主顶栏一卡一枚 tab，卡间经 `floria-wk-card-switch` 跳转）；无卡表项目沿用单页，传统 `index.html` 单页同样作为一枚应用纳入管理。**卡级服务器**：每卡可在 `card.json` 声明自己的 `backend`（进程键 `label::<id>`，`/gateway/backend?card=` 拉起，`/backend/<label>/<首段>/` 反代），打开工具栏即按**已启用卡**逐张预热；启用态载体 = 卡目录 `.disabled`（传统页 = preview 根 `.disabled`），停用卡不出页签、不预热也不拉起。**改动自动刷新**：网关 `fs.watch` 监听 preview 目录，250ms 去抖经 SSE 广播 `preview-changed`——单卡文件改动只重载该卡帧；`card.json` 变更/增删文件则重拉卡表重挂全部帧。卡片 `icon` 支持图标表键或卡页目录内相对图片（`logo.svg` 等）。预览页可向「+」浮窗与 `@` 搜索**注册可提及元素**（`preview.json`/`card.json` 的 `elements[]`，按来源一分区一入口；全局卡可用 `elementsScope` 选择性暴露给指定项目）。
 - **插件 / 技能 / 应用启停**：管理页（chat 侧栏插件 tab；work 侧栏「插件」第三态，内容仍在下沉区）对已安装插件、技能与预览应用提供真开关，状态 = 目录内 `.disabled`——加载侧整条跳过、watcher 热生效，不写 settings.json 也不改 plugin.json/SKILL.md；work 插件页复用 `@floria/web` 的 `mgr` 组件族，只列项目已安装个人项。网关启动时自动拉起全局根中已启用的服务器；应用与外部卡启用后即在后台常驻预载（隐藏待命），切换只做显隐、不重载 iframe；work 右侧工具栏的开合状态只在同一网关进程运行期内保持（重启后默认折叠）。
-- **WebSearch 本地多后端**：纯客户端四后端（searxng / brave / tavily / exa），密钥走凭据池 `webSearch` 段（Anthropic server-tool 链已退役）。
+- **WebSearch 本地多后端**：纯客户端五后端（searxng / brave / tavily / exa / deepseek），密钥走凭据池 `webSearch` 段。
 - **神经元知识库（NEURON_RAG，默认关，显式 `--feature=NEURON_RAG` 开启）**：BGE 本地嵌入 + `recall`/`remember` 内置工具 + leiden 社群认知形成链，全链 TS 化进 exe，无 python 子进程；全项目 `Neuron-PjN` 三层库 + 认知管线（mem→cog→社群命名）。
-- **web 前端分层治理**：`web-src/` 模块源码经拼接器生成单文件 `web/app.js`；`scripts/check-layering.ts` 校验依赖方向（core/engine/feature 分层），`--strict` 只对真违规非零。
+- **web 前端分层治理**：`src/web/client/` 模块源码经拼接器生成单文件 `src/web/public/app.js`；`scripts/check-layering.ts` 校验依赖方向（core/engine/feature 分层），`--strict` 只对真违规非零。
 
 ## 构建与部署
 
 - 命令（在本仓库根目录执行）：`bun install` / `bun run dev`（源码直跑）/ `bun run build:dev`（dev 构建，默认含内置网关，构建与发布统一用本命令）/ `bun run compile`（正式编译 `dist/cli-<ts>.exe`）。
 - 产物：dev 构建直出**项目根**（`Pj16-CodeAgent构建/`）`cli-dev-<YYYYMMDDHHMMSS>[-<flag>].exe`，正式编译出 `dist/cli-<YYYYMMDDHHMMSS>.exe`。**带时间戳是强制规范，不允许覆盖**（不设固定名副本）。
 - 部署：构建完成即已在项目根，直接用带时间戳的产物 exe 启动，**重启会话/网关进程才生效**（web 前端资源内嵌进 exe，换 exe 即换前端）。
-- codegraph 索引：`src/.codegraph/`（相对路径存储），MCP 查询带 `projectPath=Pj16-CodeAgent构建/Floria/src`。
 
 ## 版本控制（git）
 
