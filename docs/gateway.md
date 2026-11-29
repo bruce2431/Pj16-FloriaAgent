@@ -34,7 +34,7 @@
 
 **gateway/token 稳定密钥**：token 改「读盘-or-创建」（`startLocalGateway` 与 `/server on` spawn 链同序：显式覆盖 > 读盘 > 随机），仅 `/server off` 清盘后轮换；落盘时机在 **listen 成功回调**（否则多进程抢起网关时 bind 失败者会覆盖盘上胜者 token → 全部 CLI `/clients` 注册 401：侧栏无状态 / web 误 spawn resume / 消息悬空 / session-delta 断流）。**不变量**：「盘上 token/port 恒描述现网关，只有端口持有者可发布」。CLI 侧 `gatewayClient` 每轮探测重读盘上 token（3s TTL），对齐后 ≤10s 自动重连，无需重启进程。
 
-**前端资源投送（`webAssets.ts`）**：网关静态前端（index.html / app.js / sw.js / webui / cm6 / vendor / gate / char）的唯一读取口。解析顺序 = **dev 磁盘优先**（`<exe 目录>/Floria/src/gateway/web`、`<cwd>/src/gateway/web`、`<cwd>/Floria/src/gateway/web`，命中含 index.html 者）→ **exe 内嵌**（`web-assets.generated.ts`，build 时生成）。磁盘层按 mtime+size 失效缓存：重新生成 `web/` 后下一个请求即取新内容，**不必重建 exe、不必重启网关**（改 web-src 仍须 bundle-web 生成 app.js）。`/gateway/health` 返回 `web`（版本戳：磁盘 mtime 组合或内嵌长度）与 `webSource`（disk/embedded）供诊断与前端比对。内嵌路径用于拷贝部署（目标机无 `src/gateway/web`）。
+**前端资源投送（`webAssets.ts`）**：网关静态前端（index.html / app.js / sw.js / webui / cm6 / vendor / gate / char）的唯一读取口。解析顺序 = **dev 磁盘优先**（`<exe 目录>/Floria/src/web/public`、`<cwd>/src/web/public`、`<cwd>/Floria/src/web/public`，命中含 index.html 者）→ **exe 内嵌**（`web-assets.generated.ts`，build 时生成）。磁盘层按 mtime+size 失效缓存：重新生成 `public/` 后下一个请求即取新内容，**不必重建 exe、不必重启网关**（改 `client/` 仍须 bundle-web 生成 app.js）。`/gateway/health` 返回 `web`（版本戳：磁盘 mtime 组合或内嵌长度）与 `webSource`（disk/embedded）供诊断与前端比对。内嵌路径用于拷贝部署（目标机无 `src/web/public`）。
 
 **单实例仲裁（网关锁）**：Windows 上 Bun 的监听不排他——两个 `--gateway` 抢同一端口时双方都可能 bind 成功（日志同一秒内 EADDRINUSE 与「监听成功」并存），后绑定者接管全部连接、先绑定者成为影子（`bpSessions` 等内存票证为空 → 既有页面 `/backend` 全 401，影子空闲退场还会清掉 live 网关的 token/port）。因此启动序为：探测 `currentPort` 与盘上 port 上的 `/gateway/health` → 抢占 `.claude/gateway/gateway.lock`（JSON `{pid,createdAt}`，`wx` 排他创建）→ 再探一次（兼容不持锁的旧 exe 网关）→ 才 bind。失去仲裁者**不 bind、不写 token/port**，`--gateway` 进程以 0 退出（进程内调用抛错）。锁随 `stopLocalGateway` 在 `server.close()` 之后释放；硬杀遗留的锁按 pid 存活判定清理，持有者存活但超宽限期（15s）仍无网关应答时视为僵死锁（复用 pid / 卡死）。**不变量**：同一便携根同时至多一个进程监听并发布 token/port。
 
@@ -353,7 +353,7 @@ CLI（`src/utils/gatewayClient.ts`）主动上报的会话态信号经 `/clients
 
 ## 14. 神经元可视化数据端点（`/gateway/neurons[/graph]`，只读）
 
-web「神经」视图（[web-ui.md](web-ui.md) §26；2026-10-10 起为工作区根应用卡）的两个只读数据源，实现于 `src/gateway/neuronViz.ts`，`localGateway.ts` 注册在 `/gateway/models` 之后，token/cookie 鉴权同其它 `/gateway/*`。
+web「神经」视图（[web-ui.md](web-ui.md) §26；2026-10-10 起为工作区根应用卡）的两个只读数据源，实现于 `src/web/neuronViz.ts`，`src/web/localGateway.ts` 注册在 `/gateway/models` 之后，token/cookie 鉴权同其它 `/gateway/*`。
 
 | 端点 | 返回 | 说明 |
 |---|---|---|
