@@ -432,6 +432,23 @@ function isScratchpadPath(absolutePath: string): boolean {
   )
 }
 
+// Check if file is within the project's own `<originalCwd>/.claude/temp/`
+// directory — the designated drop point for agent scratch outputs. Treated as
+// an internal workspace like the scratchpad: writable without a prompt.
+function isProjectClaudeTempPath(inputPath: string): boolean {
+  const tempDir = normalize(join(getOriginalCwd(), '.claude', 'temp'))
+  // SECURITY: every resolved form (lexical path + symlink chain) must stay
+  // inside the temp dir, so a symlink planted under .claude/temp pointing
+  // elsewhere cannot borrow the carve-out. Normalization blocks `..` escapes.
+  const tempDirLower = normalizeCaseForComparison(tempDir)
+  const forms = getPathsForPermissionCheck(inputPath)
+  if (forms.length === 0) return false
+  return forms.every(p => {
+    const cmp = normalizeCaseForComparison(normalize(p))
+    return cmp === tempDirLower || cmp.startsWith(tempDirLower + sep)
+  })
+}
+
 /**
  * Check if a file path is dangerous to auto-edit without explicit permission.
  * This includes:
@@ -1566,6 +1583,18 @@ export function checkEditableInternalPath(
       decisionReason: {
         type: 'other',
         reason: 'Scratchpad files for current session are allowed for writing',
+      },
+    }
+  }
+
+  // Project temp directory (`<originalCwd>/.claude/temp/`) — agent scratch output
+  if (isProjectClaudeTempPath(normalizedPath)) {
+    return {
+      behavior: 'allow',
+      updatedInput: input,
+      decisionReason: {
+        type: 'other',
+        reason: 'Project temp files are allowed for writing',
       },
     }
   }
