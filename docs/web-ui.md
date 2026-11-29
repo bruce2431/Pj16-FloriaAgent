@@ -699,7 +699,7 @@ AppState store 是 React Provider 内 `useState` 创建**非模块单例**，Rea
 - **resolver 注册**（`chat/messages.js`）：一次性 `setImageSrcResolver((code) => ...)`——取当前会话自带 `projectLabel`（项目会话=项目名，全局根会话=`全局根 · 散装对话`；不按 `projectScope` 筛），拼 `/gateway/file?label=&path=.claude/images/<code>`（复用读端点，见 gateway.md §16）。
 - **CLI 渲染**（`utils/markdown.ts` `formatToken` `case 'image'`）：同一白名单命中 → `createHyperlink(pathToFileURL(join(getCwd(), '.claude', 'images', code)).href, '.claude/images/' + code)`（OSC 8 支持端可点），否则回退 `token.href`。
 - **样式**：`styles.css` `.msg .blocks .md-img`（`max-width: min(100%, 480px)` + 圆角 + `cursor: zoom-in`，lightbox 委托沿用 `.msg-img`）。
-- **权限豁免**：`utils/permissions/filesystem.ts` 的 `.claude/` 子目录豁免表（`worktrees`/`preview`/`neturon`/`images`/`temp`/`skills`/`plugins`）——`images` 使 Write 落 `.claude/images/` 不被拦，`temp` 同理豁免 `.claude/temp/`（项目临时/产出暂存），`skills`/`plugins` 让扩展源编辑回归普通规则判定。
+- **权限豁免**：`utils/permissions/filesystem.ts` 的 `.claude/` 子目录豁免表（`worktrees`/`preview`/`neturon`/`images`/`temp`/`skills`/`plugins`）——`.claude/images/`、`.claude/temp/` 不在危险目录守卫内，写入回归普通规则判定；`.claude/temp/**` 另由 `checkEditableInternalPath`（`isProjectClaudeTempPath`）按内部工作区直接放行，与 scratchpad 同类（`..` 与符号链接逃逸仍拦）；`skills`/`plugins` 让扩展源编辑回归普通规则判定。
 - **边界**：会话未找到（无 `projectLabel`）resolver 返 null → 不渲染、留原文；单图受 `/gateway/file` 4 MB 上限约束。
 - **cache-bust**：`web/sw.js` `CACHE` 与 `web/index.html` 两处 `?v=` 同值。
 - **探针锚点**：`probes/probe-md-image.ts`（纯函数：注入 resolver 断言合法代号出 `<img>`、非法/无 resolver 保留原文、XSS 类代号不注入）。
