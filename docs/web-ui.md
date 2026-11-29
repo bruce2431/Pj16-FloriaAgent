@@ -226,7 +226,7 @@ AppState store 是 React Provider 内 `useState` 创建**非模块单例**，Rea
 
 **链路（CLI 单源 → 网关镜像 → SSE/首载 → web 渲染）**：
 - CLI 出口：`useTasksV2.#notify()`（`#fetch` 与隐藏计时器两条路径唯一汇合点）→ `#report()` → `gatewayClient.notifyTaskState(this.getSnapshot() ?? [])`。**载荷去重**在 `notifyTaskState` 内做（`lastTaskStateJSON` 比较）；`sock.on('open')` 补发当前清单。
-- 网关（`src/gateway/localGateway.ts`）：`normalizeGatewayTasks` 是**形状边界唯一处**——非对象/缺 `id`/缺 `subject` 项丢弃；未知 `status` → `'pending'`；`subject` 截 500；`blockedBy` 只留字符串；非字符串 `owner`/`activeForm` 落 `undefined`；长文本不透传。存 `sessionTasks` Map（**无时间 TTL**——有 TTL 会与「载荷不变不发」的去重矛盾；生命周期=上报 upsert + `detach()` 清 + 重连 open 补发），`/gateway/session.tasks` 首载 + SSE `{type:'task-state', session, tasks}` 直带全量快照。
+- 网关（`src/web/localGateway.ts`，路由实现已拆入 `src/web/gateway/`）：`normalizeGatewayTasks` 是**形状边界唯一处**——非对象/缺 `id`/缺 `subject` 项丢弃；未知 `status` → `'pending'`；`subject` 截 500；`blockedBy` 只留字符串；非字符串 `owner`/`activeForm` 落 `undefined`；长文本不透传。存 `sessionTasks` Map（**无时间 TTL**——有 TTL 会与「载荷不变不发」的去重矛盾；生命周期=上报 upsert + `detach()` 清 + 重连 open 补发），`/gateway/session.tasks` 首载 + SSE `{type:'task-state', session, tasks}` 直带全量快照。
 - web（`engine/live.js` SSE 分支 + `engine/sessions.js`/`chat/route.js` 首载三入口）写 `live.tasks` 后调 `renderTaskDock()`；切会话/回首页槽位清空同清单同步。
 
 **单源不变量**：web 渲染的清单 = CLI `getSnapshot()` 同一份语义（hidden/空 → `[]` → 浮窗整体不出现），**web 无任何状态推导、无形状兜底分支**。
@@ -1041,7 +1041,7 @@ AppState store 是 React Provider 内 `useState` 创建**非模块单例**，Rea
 
 **不变量**：`findProjects(root)` 的 label 空间**跨 scope 不重叠**——`scope==='project'` 的各项目 + `scope==='global'` 的工作区根（label「全局根 · 散装对话」）共处一张表且互不重名。因此**凡按 label 定位一律 `g.label === X` 即够**，不再硬判 `g.scope === 'project'`；工作区根 = 一个可被服务路由/写链直接命中的「特殊项目」，**不再是第三态**。
 
-- 后端 `src/gateway/localGateway.ts`（本轮获许可）：`webSessionProjectRoot`、`GET /gateway/project`、写链 `POST /gateway/file/{rename,move,write,create,delete}` 的 `find` 条件统一由 `g.scope==='project' && g.label===X` 收为 `g.label===X`。`/gateway/project` 响应 `scope` 改为回传 `pProj.scope`，会话过滤按 `s.projectScope === pProj.scope`（项目 → 'project'，工作区根 → 'global'）。
+- 后端 `src/web/localGateway.ts`：`webSessionProjectRoot`、`GET /gateway/project`、写链 `POST /gateway/file/{rename,move,write,create,delete}` 的 `find` 条件统一由 `g.scope==='project' && g.label===X` 收为 `g.label===X`。`/gateway/project` 响应 `scope` 改为回传 `pProj.scope`，会话过滤按 `s.projectScope === pProj.scope`（项目 → 'project'，工作区根 → 'global'）。
 - `.pdf` MIME 补入 `MIME` 表（`'.pdf': 'application/pdf'`）——PDF 预览不再走「未知类型」分支。
 - 前端：`state.wkTab` 收敛为 `'files' | 'chat'`（撤 `'ws'`）；`sidebar/work-context.js` `kind = projectKey ? 'project' : 'workspace'`（工作区根有 label ⇒ project 语境）；`sidebar/work/work-files.js` 项目列表放开到 `scope==='project' || scope==='global'`；`sidebar/work/work-mount.js` 撤 `__ws__` 行与 `enterWsView()`，每行统一 `selectProject(label)`；`.js` 撤 `wkWsPath/wkWsEntries/wkWsErr/loadWsDir`。
 
