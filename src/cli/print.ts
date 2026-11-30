@@ -161,7 +161,11 @@ import {
   DEFAULT_OUTPUT_STYLE_NAME,
   getAllOutputStyles,
 } from 'src/constants/outputStyles.js'
-import { TEAMMATE_MESSAGE_TAG, TICK_TAG } from 'src/constants/xml.js'
+import {
+  TEAMMATE_INJECTED_ORIGIN,
+  TEAMMATE_MESSAGE_TAG,
+  TICK_TAG,
+} from 'src/constants/xml.js'
 import {
   getSettings_DEPRECATED,
   getSettingsWithSources,
@@ -2616,6 +2620,9 @@ function runHeadlessStreaming(
               mode: 'prompt',
               value: formatted,
               uuid: randomUUID(),
+              origin: {
+                kind: TEAMMATE_INJECTED_ORIGIN,
+              } as unknown as QueuedCommand['origin'],
             })
             void run()
             return // run() will come back here after processing

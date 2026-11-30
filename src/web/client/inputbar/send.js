@@ -11,7 +11,7 @@ import { sessionCwd, setSessionCwd } from '../engine/sessions.js'
 import { renderTransient, turnLive, setBtnMode } from './approval.js'
 import { pendingImages, pendingFiles, clearPendingImages, clearPendingFiles } from './images.js'
 import { serializeInput, closeMentionPop } from './mention.js'
-import { webCreating, firstSendHash, newWebSession } from '../sidebar/recent.js'
+import { webCreating, firstSendHash, newWebSession, getNewSessionAgentTeams, setNewSessionAgentTeams } from '../sidebar/recent.js'
 import { getNewSessionModel, setNewSessionModel, getNewSessionProvider, setNewSessionProvider } from './model-select.js'
 /* @module inputbar/send.js */
   async function gwSend() {
@@ -55,6 +55,9 @@ import { getNewSessionModel, setNewSessionModel, getNewSessionProvider, setNewSe
       const prevProvider = getNewSessionProvider()
       setNewSessionModel('')
       setNewSessionProvider('')
+      // Team 模式开关同样一次性：消费即清（新建下一次默认关），失败随回滚还原。
+      const prevAgentTeams = getNewSessionAgentTeams()
+      setNewSessionAgentTeams(false)
       // 丝滑过渡（2026-08-30）：不等 wsession 返回（spawn CLI 窗口+注册常 >1s，期间空态冻结
       // 是「不丝滑」根源）——发送瞬间即进会话视觉：输入栏 FLIP 沉底 + 趴栏淡出 + 首条消息
       // 乐观上屏（气泡+正在处理折叠）。pre 标记 + hash 暂空：renderSession 创建中不洗
@@ -67,7 +70,7 @@ import { getNewSessionModel, setNewSessionModel, getNewSessionProvider, setNewSe
       addUser(text, imgs, files)
       composerSetText('')
       syncGwSend()
-      const d = await newWebSession(tgt || undefined, prevModel || undefined, prevProvider || undefined)
+      const d = await newWebSession(tgt || undefined, prevModel || undefined, prevProvider || undefined, prevAgentTeams)
       if (!d || !d.hash) {
         setFirstSendHash('') // 事务终止：创建失败，乐观 DOM 随下方空态回滚一并清空
         setPendingUserMsgs(pendingUserMsgs.filter((p) => p.hash)) // 丢弃无归属（hash=''）的乐观项
@@ -79,6 +82,7 @@ import { getNewSessionModel, setNewSessionModel, getNewSessionProvider, setNewSe
         state.newProject = prevNew
         setNewSessionModel(prevModel)
         setNewSessionProvider(prevProvider)
+        setNewSessionAgentTeams(prevAgentTeams)
         composerFocus()
         return true
       }

@@ -192,6 +192,12 @@ import { cmtRangesFor } from '../../feature/comment/comment-data.js'
     renderEdBody()
   }
 
+  // ensureWork 重入判定：编辑器已承载当前 (项目, 文件) → 无需再走 renderEditor（避免重挂/重测量）。
+  // 首次进入、切项目/切文件、清空后重开均不匹配 → 照常渲染。
+  function wkEdMountMatches() {
+    return !!state.workFile && wkEdFile === state.workFile && wkEdProj === state.workProj
+  }
+
   function wkEdReset() {
     wkLiveReset()
     wkEdFile = ''
@@ -230,9 +236,12 @@ import { cmtRangesFor } from '../../feature/comment/comment-data.js'
     // 可编辑文本（含 md）：常驻 CodeMirror 6 编辑器。把 host 挂回 body 并测量（body 可能被别的渲染重建过
     // 子节点）；仅当 readFile 置了 wkEdPendingDoc（新文件）才换文档 + 热换语言，否则保留编辑器现状
     // （重渲不得用陈旧基线覆盖用户未保存的编辑）。
+    const fresh = wkEdPendingDoc !== null
+    // 非 fresh 重渲（ensureWork 重入等）：先记当前滚动位置——attach 若把 host 摘下重插，.cm-scroller 的
+    // scrollTop 会被夹回 0，重挂后下一帧按原值写回（fresh 换文档走下方 wkEdRestoreScroll，同文件切回不丢位置）。
+    const keepTop = fresh ? 0 : ((wkEdScroller() || {}).scrollTop || 0)
     wkEditor.attach(body)
     wkEdPrefsBind()
-    const fresh = wkEdPendingDoc !== null
     if (fresh) {
       wkEdSetLang(state.workFile)
       wkEdSetDoc(wkEdPendingDoc)
@@ -243,6 +252,10 @@ import { cmtRangesFor } from '../../feature/comment/comment-data.js'
     wkEdApplyErrMarks(wkEdErrMarkStore.path === state.workFile ? wkEdErrMarkStore.marks : []) // 编译报错标记
     wkEdState()
     if (fresh) wkEdRestoreScroll() // 换文件重载 → 写回该文件上次的滚动位置（同文件切回不丢位置）
+    else if (keepTop) requestAnimationFrame(() => {
+      const el = wkEdScroller()
+      if (el && el.isConnected) el.scrollTop = keepTop
+    })
   }
 
   let wkEdProj = '' // 当前编辑内容所属项目（缓存键第二维；与 wkEdFile 配对，切项目即失效）

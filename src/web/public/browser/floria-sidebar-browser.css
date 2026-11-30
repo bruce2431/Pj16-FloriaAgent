@@ -78,13 +78,17 @@
   border-bottom: 0.5px solid var(--hairline-2);
 }
 
+/* 定宽标签放不下时横向滚动，不再裁掉后面的标签 */
 .dsb-stripTabs {
   display: flex;
   flex: 0 1 auto;
   align-items: flex-end;
   min-width: 0;
-  overflow: hidden;
+  overflow-x: auto;
+  overflow-y: hidden;
+  scrollbar-width: none;
 }
+.dsb-stripTabs::-webkit-scrollbar { display: none; width: 0; height: 0; }
 
 .dsb-slot {
   position: relative;
@@ -104,17 +108,19 @@
   transform: translate(-50%, -50%);
 }
 
+/* 标签宽 = 7 个字符的正文 + 图标/关闭钮固定占位（10 左内距 + 14 图标 + 6 缝 + 26 右让位）。
+   右让位 26px 供关闭钮（20px + 右距 4 + 2 缝）常驻，标题文字不再压到 × 下。 */
 .dsb-tab {
   position: relative;
   display: flex;
-  flex: 0 1 auto;
+  flex: 0 0 auto;
   align-items: center;
   gap: 6px;
   box-sizing: border-box;
-  min-width: 80px;
-  max-width: 170px;
+  width: calc(7em + 56px);
+  max-width: none;
   height: 28px;
-  padding: 0 10px;
+  padding: 0 26px 0 10px;
   color: var(--text-2);
   font-size: 13px;
   line-height: 20px;

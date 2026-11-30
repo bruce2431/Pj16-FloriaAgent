@@ -16,6 +16,7 @@ import {
   LOCAL_COMMAND_STDERR_TAG,
   LOCAL_COMMAND_STDOUT_TAG,
   TASK_NOTIFICATION_TAG,
+  TEAMMATE_INJECTED_ORIGIN,
 } from '../constants/xml.js'
 import {
   INTERRUPT_MESSAGE,
@@ -192,6 +193,106 @@ function stripSessionPrompt(prompt: SessionPromptValue): {
   return { prompt: next, source: px.source }
 }
 
+/** 组员消息包装（组队模式）：`<teammate-message teammate_id="x" color="…" summary="…">正文</teammate-message>` */
+const TEAMMATE_MESSAGE_RE = /<teammate-message\b([^>]*)>([\s\S]*?)<\/teammate-message>/g
+/** 工具错误包装：tool_result 文本以 `<tool_use_error>…</tool_use_error>` 落盘 */
+const TOOL_USE_ERROR_RE = /<tool_use_error>([\s\S]*?)<\/tool_use_error>/g
+
+function xmlAttr(attrs: string, name: string): string {
+  const m = new RegExp(`(?:^|\\s)${name}="([^"]*)"`).exec(attrs)
+  return m ? m[1] : ''
+}
+
+/**
+ * 工具错误剥壳（2026-11-30）：tool_result 文本以 `<tool_use_error>…</tool_use_error>` 落盘，
+ * 原样下发 web 会显示成标签（用户实测「会话消息大多带有 html」）。组员回信包装不在此处理——
+ * 它在 user 分支拆成独立消息、来源走 fromSession（与跨会话来件同一展示位）。
+ */
+function stripToolErrorWrapper(text: string): string {
+  if (!text || !text.includes('<tool_use_error>')) return text
+  return text.replace(TOOL_USE_ERROR_RE, (_all, body: string) => body.trim())
+}
+
+type TeammatePart =
+  | { kind: 'teammate'; name: string; summary?: string; body: string }
+  /** 协议回执（空闲/退出/关闭批准）→ 居中系统提示行；不是对话消息 */
+  | { kind: 'control'; name: string; text: string }
+
+/** 组员协议回执类型（非对话内容，展示为系统消息）。 */
+const TEAMMATE_CONTROL_TYPES = new Set(['idle_notification', 'teammate_terminated', 'shutdown_approved', 'shutdown_request', 'teammate_shutdown'])
+
+/** 协议回执 → 一行系统提示文案；无法识别的回执返回 null（不上屏）。 */
+function teammateControlText(name: string, body: string): string | null {
+  const t = body.trim()
+  if (!t.startsWith('{')) return name === 'system' ? '组员事件' : null
+  let o: { type?: unknown; from?: unknown; message?: unknown }
+  try {
+    o = JSON.parse(t) as typeof o
+  } catch {
+    return name === 'system' ? '组员事件' : null
+  }
+  const whoOf = (v: unknown): string => {
+    if (typeof v !== 'string' || !v) return name === 'system' ? '组员' : name
+    // teammate_terminated 的 message 形如 "auditor-c has shut down."
+    const m = /^(\S+)/.exec(v)
+    return m ? m[1] : v
+  }
+  switch (o.type) {
+    case 'idle_notification': {
+      const who = whoOf(o.from)
+      // from 可能是组员名；缺失时用包装属性名
+      return `组员 ${who === '组员' ? name : who} 空闲`
+    }
+    case 'teammate_terminated': {
+      const who = whoOf(o.message)
+      return `组员 ${who === '组员' ? name : who} 已退出`
+    }
+    case 'shutdown_approved': {
+      const who = whoOf(o.from)
+      return `组员 ${who === '组员' ? name : who} 已同意关闭`
+    }
+    case 'shutdown_request': {
+      const who = whoOf(o.from)
+      return `已请求组员 ${who === '组员' ? name : who} 关闭`
+    }
+    case 'teammate_shutdown': {
+      const who = whoOf(o.from)
+      return `组员 ${who === '组员' ? name : who} 关闭中`
+    }
+    default:
+      return null
+  }
+}
+
+/**
+ * 组员回信拆分（组队模式）：一条 user 文本里可能含一个或多个 `<teammate-message>` 包装。
+ * 每个包装 = 组员独立发出的一条消息 → 各自成一条 DisplayMessage（带 fromSession 来源行），
+ * 包装外的普通文本按原顺序留在原消息里。不是一条消息时不合并渲染成一大段。
+ */
+function splitTeammateText(text: string): Array<string | TeammatePart> | null {
+  if (!text.includes('<teammate-message')) return null
+  const parts: Array<string | TeammatePart> = []
+  let last = 0
+  TEAMMATE_MESSAGE_RE.lastIndex = 0
+  let m: RegExpExecArray | null
+  while ((m = TEAMMATE_MESSAGE_RE.exec(text))) {
+    const before = text.slice(last, m.index).trim()
+    if (before) parts.push(before)
+    const attrs = m[1]
+    const name = xmlAttr(attrs, 'teammate_id') || xmlAttr(attrs, 'from') || '组员'
+    const summary = xmlAttr(attrs, 'summary')
+    const body = m[2].trim()
+    const control = teammateControlText(name, body)
+    if (control) parts.push({ kind: 'control', name, text: control })
+    else parts.push({ kind: 'teammate', name, ...(summary ? { summary } : {}), body })
+    last = m.index + m[0].length
+  }
+  const after = text.slice(last).trim()
+  if (after) parts.push(after)
+  // 全部为协议回执时返回空数组（调用方 continue，不上屏也不漏包装标签）
+  return parts
+}
+
 /**
  * 用户中断标记（`[Request interrupted by user]` / `… for tool use`）。转录持久化为普通 user
  * text 块（无 isMeta 字段），CLI 由 UserTextMessage → InterruptedByUser 徽标渲染；导出侧转为
@@ -274,7 +375,7 @@ function toDisplayBlock(
 ): DisplayBlock | null {
   switch (b?.type) {
     case 'text':
-      return { kind: 'text', text: b.text || '' }
+      return { kind: 'text', text: stripToolErrorWrapper(b.text || '') }
     case 'thinking':
       return { kind: 'thinking', text: (b.thinking ?? b.text) || '' }
     case 'redacted_thinking':
@@ -283,8 +384,9 @@ function toDisplayBlock(
       return { kind: 'tool_use', name: b.name || 'tool', input: b.input }
     case 'tool_result': {
       const t = b.content
-      const txt =
+      const rawTxt =
         typeof t === 'string' ? t : Array.isArray(t) ? t.map((x) => (x && typeof x === 'object' && 'text' in x ? String(x.text) : '')).join(' ') : ''
+      const txt = stripToolErrorWrapper(rawTxt)
       const block: DisplayBlock = { kind: 'tool_result', text: txt }
       // 文件变更（Edit/Write）：源码侧解析真实增删行数 → 结构化 fileChange，
       // 遥测端「N 个文件已更改」卡片直接消费字段，不再从文本正则反解。
@@ -556,6 +658,17 @@ export function filterConversationForDisplay(
         closeTurnUsage()
         turnHasStart = true
       }
+      // 只有「系统投递的组员消息」才允许按 `<teammate-message>` 包装切分：显式 origin 标记
+      // （新记录），或历史记录兜底（组员投递记录带 slug 且无 permissionMode；人发记录恒带
+      // permissionMode）。用户自己键入/粘贴的包装文本一律按普通消息原样渲染，绝不切分。
+      const rawMsg = msg as {
+        origin?: { kind?: string }
+        slug?: string
+        permissionMode?: string
+      }
+      const injectedTeammate =
+        rawMsg.origin?.kind === TEAMMATE_INJECTED_ORIGIN ||
+        (rawMsg.permissionMode === undefined && typeof rawMsg.slug === 'string')
       const blocks: DisplayBlock[] = []
       let imgIdx = 0
       // 跨会话消息（2026-09-15 会话间协作）：user 记录里正文同样带包装（落盘即包装文本），
@@ -568,6 +681,48 @@ export function filterConversationForDisplay(
           if (px) {
             fromSession = px.source
             db.text = px.body
+          }
+        }
+        // 组员回信（组队模式）：每个 `<teammate-message>` 是组员独立发出的一条消息 → 各自成
+        // 一条 DisplayMessage，来源走 fromSession（与跨会话来件同一展示位，气泡外灰字行）；
+        // 包装外的普通文本留在本消息，绝不把多条回信合并成一大段。
+        if (
+          injectedTeammate &&
+          db?.kind === 'text' &&
+          db.text &&
+          db.text.includes('<teammate-message')
+        ) {
+          const parts = splitTeammateText(db.text)
+          if (parts) {
+            for (const p of parts) {
+              if (typeof p === 'string') {
+                if (p) blocks.push({ kind: 'text', text: p })
+                continue
+              }
+              if (p.kind === 'control') {
+                // 协议回执 → 居中灰字系统提示（同「后台任务完成」形态），不当对话气泡渲染
+                pushSystemHint(p.text, timestamp, msg.uuid)
+                continue
+              }
+              if (blocks.length) {
+                out.push({
+                  role: 'user',
+                  blocks: blocks.slice(),
+                  timestamp,
+                  uuid: msg.uuid,
+                  ...(fromSession ? { fromSession } : {}),
+                })
+                blocks.length = 0
+              }
+              out.push({
+                role: 'user',
+                blocks: [{ kind: 'text', text: p.body }],
+                timestamp,
+                uuid: msg.uuid,
+                fromSession: { title: p.name, kind: 'teammate' },
+              })
+            }
+            continue
           }
         }
         // 指令输入的 user XML echo 形态（2026-08-27 定案转居中提示行；原为静默剔除）：

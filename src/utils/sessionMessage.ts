@@ -17,7 +17,12 @@
 export const SESSION_MESSAGE_TAG = 'session-message'
 
 /** 来源会话标识。sid 可选：人手打 `[会话:标题]`（无 sid）时只有标题，前端 chip 输出恒带 sid。 */
-export type SessionSource = { sid?: string; title: string }
+export type SessionSource = {
+  sid?: string
+  title: string
+  /** teammate = 组队模式组员回信（同一展示位，前缀用「组员」）；缺省 = 会话间投递 */
+  kind?: 'teammate'
+}
 
 /** 属性值转义（会话标题可能含引号/尖括号，未转义会破坏标签结构） */
 function escAttr(s: string): string {

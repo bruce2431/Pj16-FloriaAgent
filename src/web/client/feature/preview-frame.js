@@ -310,8 +310,9 @@ import { navigate } from '../chat/route.js'
       const cur = pvPool(body).get(key)
       if (cur) {
         // 池内已有这张卡：只切显隐，**不重载**（页码/滚动/展开项原样保留 = 切换瞬时）。
-        // 异 src（后端直连 → 代理 / 就绪升级）才换 src 纠正，那是真换文档。
-        if (cur.el.getAttribute('src') !== src) {
+        // 异 src（后端直连 → 代理 / 就绪升级）才换 src 纠正，那是真换文档。比较前剥掉 _r
+        // 缓存戳（reloadPreviewFrame 刚加上的）——同一文档不因时间戳差异被二次导航。
+        if ((cur.el.getAttribute('src') || '').replace(/([?&])_r=[^&]*/g, '') !== src) {
           // 真换文档：旧文档的申报与总线状态一并作废（缓存清空 + loaded 复位，
           // 交接数据必须等新文档 load 再发），否则切显隐那刻会把上一份文档的工具表恢复出来。
           clearRailExt()

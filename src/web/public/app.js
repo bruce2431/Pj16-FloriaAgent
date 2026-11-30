@@ -1686,6 +1686,9 @@ function setSessionCwd(v) { sessionCwd = v }
   // 预览卡文件变化（网关 preview-changed 事件）→ feature 层（preview-frame.js）自行注册处理：
   // engine 不 import feature，处理函数由 feature 模块加载时经 setPreviewChangedHook 注入。
   let onPreviewChanged = () => {}
+  // 资产版本漂移强刷抑制：sidebar 层注入（work 编辑区打开文档/有未保存改动 ⇒ true）。
+  // true 时 checkAssetFresh 只 toast 不强刷，避免打断正在编辑的正文。
+  let assetBusy = () => false
 
   // ---------- 实时同步（阶段1：SSE 监听 jsonl 变化，自动刷新会话/列表）----------
   // 兼容：刷新只替换 messagesEl 内层，折叠开合（含网关实时折叠）与滚动位置尽量保留；
@@ -1705,7 +1708,7 @@ function setSessionCwd(v) { sessionCwd = v }
       if (bootSwVer == null) { bootSwVer = m[1]; return }
       if (m[1] === bootSwVer) return
       bootSwVer = m[1]
-      if (serializeInput().trim()) { toast('前端有新版本，请手动刷新页面'); return }
+      if (serializeInput().trim() || assetBusy()) { toast('前端有新版本，请手动刷新页面'); return }
       toast('前端已更新，正在刷新…')
       setTimeout(() => location.reload(), 800)
     } catch { /* 离线等瞬时失败忽略，下次 hello 再对 */ }
@@ -1794,7 +1797,7 @@ function setSessionCwd(v) { sessionCwd = v }
       else if (ev.type === 'files-state') {
         // 2026-11-28 摘要浮层实时链（CLI 算、网关只转发）：上下文文件/变更文件变化即时重渲，仅当前会话采纳。
         if (live.curUuid && ev.session === live.curUuid) {
-          liveUiPort.renderSummary({ files: ev.files, changed: ev.changed, subagents: ev.subagents })
+          liveUiPort.renderSummary({ files: ev.files, changed: ev.changed, subagents: ev.subagents, teammates: ev.teammates })
         }
       }
       else if (ev.type === 'session-delta') {
@@ -2470,6 +2473,7 @@ function setSessionCwd(v) { sessionCwd = v }
 function setLiveModelHook(fn) { onSessionModel = fn }
 function setLiveEffortHook(fn) { onSessionEffort = fn }
 function setPreviewChangedHook(fn) { onPreviewChanged = typeof fn === 'function' ? fn : () => {} }
+function setAssetFreshBusyHook(fn) { assetBusy = typeof fn === 'function' ? fn : () => false }
 function setLivePorts(p) { liveMsgPort = p.msg; liveUiPort = p.ui; liveStagePort = p.stage; liveStatePort = p.state }
 
   // The generation guard discards callbacks from replaced connections.
@@ -3564,7 +3568,10 @@ function setLastNavHash(v) { lastNavHash = v }
   function whoHtml(m) {
     const f = m && m.fromSession
     if (!f || !f.title) return ''
-    return `<div class="who">来自 会话：${esc(String(f.title))}</div>`
+    // kind='teammate' = 组队模式组员回信（投影层拆成独立消息、来源字段同跨会话来件），
+    // 同一展示位只换前缀；缺省仍为「会话」。
+    const kind = f.kind === 'teammate' ? '组员' : '会话'
+    return `<div class="who">来自 ${kind}：${esc(String(f.title))}</div>`
   }
 
   function isRealUser(m) {
@@ -4237,8 +4244,8 @@ function setLastNavHash(v) { lastNavHash = v }
     return '<div class="summary-group-title">' + title + '</div>' + rows.join('')
   }
 
-  // 子代理清单（2026-11-30）：行 = 类型 + 描述 + 状态，点击在侧边浏览器打开只读转录。
-  const AGENT_STATUS = { running: '运行中', completed: '已完成', failed: '失败', killed: '已停止', unknown: '状态未知' }
+  // 子代理 / 组员清单（2026-11-30）：行 = 类型 + 描述 + 状态，点击在侧边浏览器打开只读转录。
+  const AGENT_STATUS = { running: '运行中', idle: '空闲', completed: '已完成', failed: '失败', killed: '已停止', unknown: '状态未知' }
   function escHtml(s) {
     return String(s == null ? '' : s).replace(/[&<>"']/g, (c) => ({
       '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;',
@@ -4257,6 +4264,23 @@ function setLastNavHash(v) { lastNavHash = v }
     )
   }
 
+  // 组员行（2026-11-30）：颜色点 + 名称 + 代理类型 + 状态，点击同子代理打开只读转录。
+  // agentId 形如 name@team；颜色只接受 #hex（防注入）。
+  const TEAM_COLOR_RE = /^#[0-9a-fA-F]{3,8}$/
+  function teammateRowHtml(t) {
+    const status = AGENT_STATUS[t.status] || t.status || ''
+    const color = typeof t.color === 'string' && TEAM_COLOR_RE.test(t.color) ? t.color : ''
+    return (
+      '<button type="button" class="summary-row summary-agent summary-teammate" data-agent="' + escHtml(t.agentId) + '"' +
+      ' data-status="' + escHtml(t.status || '') + '" data-running="' + (t.running === true ? '1' : '0') + '">' +
+      (color ? '<span class="summary-team-dot" style="background:' + color + '"></span>' : '') +
+      '<span class="summary-agent-desc summary-team-name">' + escHtml(t.name || t.agentId) + '</span>' +
+      '<span class="summary-agent-type">' + escHtml(t.agentType || 'teammate') + '</span>' +
+      '<span class="summary-agent-status ' + escHtml(t.status || '') + '">' + escHtml(status) + '</span>' +
+      '</button>'
+    )
+  }
+
   // 侧边聊天分组（用户定案：渲染代码保留、暂不启用 → 不产出任何 DOM）。
   const SIDE_CHAT_ENABLED = false
   function sideChatGroupHtml() {
@@ -4270,7 +4294,10 @@ function setLastNavHash(v) { lastNavHash = v }
     const subagents = fs && Array.isArray(fs.subagents)
       ? fs.subagents.filter((a) => a && typeof a.agentId === 'string' && a.agentId)
       : []
-    if (!files.length && !changed.length && !subagents.length) {
+    const teammates = fs && Array.isArray(fs.teammates)
+      ? fs.teammates.filter((t) => t && typeof t.agentId === 'string' && t.agentId)
+      : []
+    if (!files.length && !changed.length && !subagents.length && !teammates.length) {
       summaryRoot.hidden = true
       summaryPop.hidden = true
       summaryPop.innerHTML = ''
@@ -4281,6 +4308,7 @@ function setLastNavHash(v) { lastNavHash = v }
     summaryPop.innerHTML =
       groupHtml('上下文文件', files.map(fileRowHtml)) +
       groupHtml('变更文件', changed.map(changedRowHtml)) +
+      groupHtml('组员', teammates.map(teammateRowHtml)) +
       groupHtml('子代理', subagents.map(subagentRowHtml)) +
       sideChatGroupHtml()
   }
@@ -4860,6 +4888,21 @@ function setLastNavHash(v) { lastNavHash = v }
   // 2026-08-24 防双 spawn：web 会话创建中标志（POST /gateway/wsession 等 CLI 注册最长 20s），
   // 创建期间 gwSend 空态分支再次发送直接忽略，杜绝「每发一条新建一个会话」。
   let webCreating = false
+  // Team 模式待定槽（2026-11-30）：首页开关，只作用于本次新建会话——随 wsession body.agentTeams
+  // 下发，网关仅在 true 时给子进程 argv 加 --agent-teams；消费即清（下次新建默认关）。
+  let newSessionAgentTeams = false
+  function getNewSessionAgentTeams() { return newSessionAgentTeams }
+  function setNewSessionAgentTeams(v) { newSessionAgentTeams = v === true; renderTeamToggle() }
+  function renderTeamToggle() {
+    const el = $('team-toggle')
+    if (!el) return
+    el.classList.toggle('on', newSessionAgentTeams)
+    el.setAttribute('aria-pressed', newSessionAgentTeams ? 'true' : 'false')
+  }
+  $('team-toggle')?.addEventListener('click', () => {
+    setNewSessionAgentTeams(!newSessionAgentTeams)
+  })
+  renderTeamToggle()
   // 首条消息事务（2026-09-06 根治三态）：值=进行中事务的会话 hash，''=无事务。语义唯一——
   // 「该会话首条乐观 DOM（气泡+proc 折叠）是权威」：renderSession/refreshSession 空 fetch 不洗盘、
   // queue-dock 不渲染（注入中消息不降级「排队中」形态）、真实数据落盘即收口销毁（渲染权威接管）。
@@ -4869,7 +4912,7 @@ function setLastNavHash(v) { lastNavHash = v }
   // 分层治理 4C（2026-10-10）：engine/live.js 的读取口（写侧仍是尾部 setFirstSendHash）——每次现读，
   // 调用方严禁缓存返回值。
   function getFirstSendHash() { return firstSendHash }
-  async function newWebSession(projectLabel, model, provider) {
+  async function newWebSession(projectLabel, model, provider, agentTeams) {
     if (needToken()) return toast('请先完成 token 验证')
     if (webCreating) return null
     webCreating = true
@@ -4882,6 +4925,8 @@ function setLastNavHash(v) { lastNavHash = v }
       if (model) body.model = model
       // 同 ID 多供应商：随模型下发所选供应商 Key，网关 spawn 时注入 FLORIA_SESSION_PROVIDER 精确路由
       if (model && provider) body.provider = provider
+      // Team 模式：仅 true 才带字段（网关判 parsed.agentTeams === true 才注入 CLAUDE_CODE_EXPERIMENTAL_AGENT_TEAMS=1）。
+      if (agentTeams === true) body.agentTeams = true
       const res = await fetch(apiUrl('/gateway/wsession'), { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body) })
       const d = await res.json()
       if (!d.hash || !d.id) throw new Error(d.error || 'bad response')
@@ -6526,8 +6571,9 @@ function setFirstSendHash(v) { firstSendHash = v }
       const cur = pvPool(body).get(key)
       if (cur) {
         // 池内已有这张卡：只切显隐，**不重载**（页码/滚动/展开项原样保留 = 切换瞬时）。
-        // 异 src（后端直连 → 代理 / 就绪升级）才换 src 纠正，那是真换文档。
-        if (cur.el.getAttribute('src') !== src) {
+        // 异 src（后端直连 → 代理 / 就绪升级）才换 src 纠正，那是真换文档。比较前剥掉 _r
+        // 缓存戳（reloadPreviewFrame 刚加上的）——同一文档不因时间戳差异被二次导航。
+        if ((cur.el.getAttribute('src') || '').replace(/([?&])_r=[^&]*/g, '') !== src) {
           // 真换文档：旧文档的申报与总线状态一并作废（缓存清空 + loaded 复位，
           // 交接数据必须等新文档 load 再发），否则切显隐那刻会把上一份文档的工具表恢复出来。
           clearRailExt()
@@ -8595,7 +8641,9 @@ function setFirstSendHash(v) { firstSendHash = v }
   async function ensureWork() {
     renderWorkChrome()
     renderWorkBody()
-    renderEditor()
+    // 重入（每次 WS 重连后 hideGate 都会走到这里）零操作：编辑器已承载当前文件则跳过，
+    // 不重挂 host（否则 .cm-scroller scrollTop 归零）、不重测量。
+    if (!wkEdMountMatches()) renderEditor()
     await ensureProjectList()
     renderWorkChrome()
     if (state.workProj && !wkTree && !wkLoading && !wkErr) await loadProjectTree(state.workProj)
@@ -9044,6 +9092,10 @@ function setFirstSendHash(v) { firstSendHash = v }
       addImageUrls: (u, t, wf) => addImageUrls(u, t, wf),
     },
   })
+
+  // 资产版本漂移不强刷（engine/live.js checkAssetFresh）：编辑区有打开文档或未保存改动 ⇒ 只 toast，
+  // 不 location.reload()，避免打断正在编辑的正文。
+  setAssetFreshBusyHook(() => !!(state.workFile || wkEdDirty))
 
   // 当前正文真源文本 = 编辑器文档（无编辑器则回退基线）。
   function wkEdDocText() {
@@ -12324,6 +12376,12 @@ function wkMerge3(base, local, remote) {
     renderEdBody()
   }
 
+  // ensureWork 重入判定：编辑器已承载当前 (项目, 文件) → 无需再走 renderEditor（避免重挂/重测量）。
+  // 首次进入、切项目/切文件、清空后重开均不匹配 → 照常渲染。
+  function wkEdMountMatches() {
+    return !!state.workFile && wkEdFile === state.workFile && wkEdProj === state.workProj
+  }
+
   function wkEdReset() {
     wkLiveReset()
     wkEdFile = ''
@@ -12362,9 +12420,12 @@ function wkMerge3(base, local, remote) {
     // 可编辑文本（含 md）：常驻 CodeMirror 6 编辑器。把 host 挂回 body 并测量（body 可能被别的渲染重建过
     // 子节点）；仅当 readFile 置了 wkEdPendingDoc（新文件）才换文档 + 热换语言，否则保留编辑器现状
     // （重渲不得用陈旧基线覆盖用户未保存的编辑）。
+    const fresh = wkEdPendingDoc !== null
+    // 非 fresh 重渲（ensureWork 重入等）：先记当前滚动位置——attach 若把 host 摘下重插，.cm-scroller 的
+    // scrollTop 会被夹回 0，重挂后下一帧按原值写回（fresh 换文档走下方 wkEdRestoreScroll，同文件切回不丢位置）。
+    const keepTop = fresh ? 0 : ((wkEdScroller() || {}).scrollTop || 0)
     wkEditor.attach(body)
     wkEdPrefsBind()
-    const fresh = wkEdPendingDoc !== null
     if (fresh) {
       wkEdSetLang(state.workFile)
       wkEdSetDoc(wkEdPendingDoc)
@@ -12375,6 +12436,10 @@ function wkMerge3(base, local, remote) {
     wkEdApplyErrMarks(wkEdErrMarkStore.path === state.workFile ? wkEdErrMarkStore.marks : []) // 编译报错标记
     wkEdState()
     if (fresh) wkEdRestoreScroll() // 换文件重载 → 写回该文件上次的滚动位置（同文件切回不丢位置）
+    else if (keepTop) requestAnimationFrame(() => {
+      const el = wkEdScroller()
+      if (el && el.isConnected) el.scrollTop = keepTop
+    })
   }
 
   let wkEdProj = '' // 当前编辑内容所属项目（缓存键第二维；与 wkEdFile 配对，切项目即失效）
@@ -18744,6 +18809,9 @@ async function addImageUrls(urls, target, filePath) {
       const prevProvider = getNewSessionProvider()
       setNewSessionModel('')
       setNewSessionProvider('')
+      // Team 模式开关同样一次性：消费即清（新建下一次默认关），失败随回滚还原。
+      const prevAgentTeams = getNewSessionAgentTeams()
+      setNewSessionAgentTeams(false)
       // 丝滑过渡（2026-08-30）：不等 wsession 返回（spawn CLI 窗口+注册常 >1s，期间空态冻结
       // 是「不丝滑」根源）——发送瞬间即进会话视觉：输入栏 FLIP 沉底 + 趴栏淡出 + 首条消息
       // 乐观上屏（气泡+正在处理折叠）。pre 标记 + hash 暂空：renderSession 创建中不洗
@@ -18756,7 +18824,7 @@ async function addImageUrls(urls, target, filePath) {
       addUser(text, imgs, files)
       composerSetText('')
       syncGwSend()
-      const d = await newWebSession(tgt || undefined, prevModel || undefined, prevProvider || undefined)
+      const d = await newWebSession(tgt || undefined, prevModel || undefined, prevProvider || undefined, prevAgentTeams)
       if (!d || !d.hash) {
         setFirstSendHash('') // 事务终止：创建失败，乐观 DOM 随下方空态回滚一并清空
         setPendingUserMsgs(pendingUserMsgs.filter((p) => p.hash)) // 丢弃无归属（hash=''）的乐观项
@@ -18768,6 +18836,7 @@ async function addImageUrls(urls, target, filePath) {
         state.newProject = prevNew
         setNewSessionModel(prevModel)
         setNewSessionProvider(prevProvider)
+        setNewSessionAgentTeams(prevAgentTeams)
         composerFocus()
         return true
       }

@@ -381,7 +381,9 @@ import { cmtRender } from '../../feature/comment/comment-panel.js'
   async function ensureWork() {
     renderWorkChrome()
     renderWorkBody()
-    renderEditor()
+    // 重入（每次 WS 重连后 hideGate 都会走到这里）零操作：编辑器已承载当前文件则跳过，
+    // 不重挂 host（否则 .cm-scroller scrollTop 归零）、不重测量。
+    if (!wkEdMountMatches()) renderEditor()
     await ensureProjectList()
     renderWorkChrome()
     if (state.workProj && !wkTree && !wkLoading && !wkErr) await loadProjectTree(state.workProj)

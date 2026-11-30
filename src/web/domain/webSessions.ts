@@ -75,7 +75,7 @@ export function spawnWebSession(
   resume: string | undefined,
   project: string | undefined,
   sidForNew?: string,
-  opts?: { model?: string; provider?: string },
+  opts?: { model?: string; provider?: string; agentTeams?: boolean },
 ): Promise<string> {
   if (gwState.ejecting) return Promise.reject(new Error('网关正在安全卸载'))
   if (resume && webSessions.has(resume)) {
@@ -124,6 +124,9 @@ export function spawnWebSession(
     const childEnv: NodeJS.ProcessEnv = { ...process.env, FLOIRA_GATEWAY: gwUrl, FLORIA_IN_WT: '1' }
     delete childEnv.FLORIA_SESSION_PROVIDER
     if (launchProvider) childEnv.FLORIA_SESSION_PROVIDER = launchProvider
+    // Team 模式：外部构建的 --agent-teams 仅 ant 构建注册（外部传会 unknown option 退出），
+    // isAgentSwarmsEnabled 的对外入口 = 该环境变量；仅显式 true 时注入。
+    if (opts?.agentTeams === true) childEnv.CLAUDE_CODE_EXPERIMENTAL_AGENT_TEAMS = '1'
     let child: ChildProcess
     try {
       child = spawn('wt.exe', ['-w', 'last', 'nt', '-d', cwd, exe, ...args], {

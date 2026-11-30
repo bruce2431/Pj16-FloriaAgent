@@ -575,6 +575,21 @@ import { renderList, renderProject } from './mgr.js'
   // 2026-08-24 防双 spawn：web 会话创建中标志（POST /gateway/wsession 等 CLI 注册最长 20s），
   // 创建期间 gwSend 空态分支再次发送直接忽略，杜绝「每发一条新建一个会话」。
   let webCreating = false
+  // Team 模式待定槽（2026-11-30）：首页开关，只作用于本次新建会话——随 wsession body.agentTeams
+  // 下发，网关仅在 true 时给子进程 argv 加 --agent-teams；消费即清（下次新建默认关）。
+  let newSessionAgentTeams = false
+  function getNewSessionAgentTeams() { return newSessionAgentTeams }
+  function setNewSessionAgentTeams(v) { newSessionAgentTeams = v === true; renderTeamToggle() }
+  function renderTeamToggle() {
+    const el = $('team-toggle')
+    if (!el) return
+    el.classList.toggle('on', newSessionAgentTeams)
+    el.setAttribute('aria-pressed', newSessionAgentTeams ? 'true' : 'false')
+  }
+  $('team-toggle')?.addEventListener('click', () => {
+    setNewSessionAgentTeams(!newSessionAgentTeams)
+  })
+  renderTeamToggle()
   // 首条消息事务（2026-09-06 根治三态）：值=进行中事务的会话 hash，''=无事务。语义唯一——
   // 「该会话首条乐观 DOM（气泡+proc 折叠）是权威」：renderSession/refreshSession 空 fetch 不洗盘、
   // queue-dock 不渲染（注入中消息不降级「排队中」形态）、真实数据落盘即收口销毁（渲染权威接管）。
@@ -584,7 +599,7 @@ import { renderList, renderProject } from './mgr.js'
   // 分层治理 4C（2026-10-10）：engine/live.js 的读取口（写侧仍是尾部 setFirstSendHash）——每次现读，
   // 调用方严禁缓存返回值。
   function getFirstSendHash() { return firstSendHash }
-  async function newWebSession(projectLabel, model, provider) {
+  async function newWebSession(projectLabel, model, provider, agentTeams) {
     if (needToken()) return toast('请先完成 token 验证')
     if (webCreating) return null
     webCreating = true
@@ -597,6 +612,8 @@ import { renderList, renderProject } from './mgr.js'
       if (model) body.model = model
       // 同 ID 多供应商：随模型下发所选供应商 Key，网关 spawn 时注入 FLORIA_SESSION_PROVIDER 精确路由
       if (model && provider) body.provider = provider
+      // Team 模式：仅 true 才带字段（网关判 parsed.agentTeams === true 才注入 CLAUDE_CODE_EXPERIMENTAL_AGENT_TEAMS=1）。
+      if (agentTeams === true) body.agentTeams = true
       const res = await fetch(apiUrl('/gateway/wsession'), { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body) })
       const d = await res.json()
       if (!d.hash || !d.id) throw new Error(d.error || 'bad response')
@@ -712,6 +729,8 @@ export {
   expandClear,
   expandStart,
   firstSendHash,
+  getNewSessionAgentTeams,
+  setNewSessionAgentTeams,
   isPinned,
   itemHtml,
   mouseXY,

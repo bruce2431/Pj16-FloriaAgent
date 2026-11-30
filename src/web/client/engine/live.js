@@ -29,6 +29,9 @@ import { toast } from '../core/util.js'
   // 预览卡文件变化（网关 preview-changed 事件）→ feature 层（preview-frame.js）自行注册处理：
   // engine 不 import feature，处理函数由 feature 模块加载时经 setPreviewChangedHook 注入。
   let onPreviewChanged = () => {}
+  // 资产版本漂移强刷抑制：sidebar 层注入（work 编辑区打开文档/有未保存改动 ⇒ true）。
+  // true 时 checkAssetFresh 只 toast 不强刷，避免打断正在编辑的正文。
+  let assetBusy = () => false
 
   // ---------- 实时同步（阶段1：SSE 监听 jsonl 变化，自动刷新会话/列表）----------
   // 兼容：刷新只替换 messagesEl 内层，折叠开合（含网关实时折叠）与滚动位置尽量保留；
@@ -48,7 +51,7 @@ import { toast } from '../core/util.js'
       if (bootSwVer == null) { bootSwVer = m[1]; return }
       if (m[1] === bootSwVer) return
       bootSwVer = m[1]
-      if (serializeInput().trim()) { toast('前端有新版本，请手动刷新页面'); return }
+      if (serializeInput().trim() || assetBusy()) { toast('前端有新版本，请手动刷新页面'); return }
       toast('前端已更新，正在刷新…')
       setTimeout(() => location.reload(), 800)
     } catch { /* 离线等瞬时失败忽略，下次 hello 再对 */ }
@@ -137,7 +140,7 @@ import { toast } from '../core/util.js'
       else if (ev.type === 'files-state') {
         // 2026-11-28 摘要浮层实时链（CLI 算、网关只转发）：上下文文件/变更文件变化即时重渲，仅当前会话采纳。
         if (live.curUuid && ev.session === live.curUuid) {
-          liveUiPort.renderSummary({ files: ev.files, changed: ev.changed, subagents: ev.subagents })
+          liveUiPort.renderSummary({ files: ev.files, changed: ev.changed, subagents: ev.subagents, teammates: ev.teammates })
         }
       }
       else if (ev.type === 'session-delta') {
@@ -815,6 +818,8 @@ export function setLiveModelHook(fn) { onSessionModel = fn }
 export function setLiveEffortHook(fn) { onSessionEffort = fn }
 // 预览卡文件变化处理器注入（feature/preview-frame.js 模块加载时调用；engine 不 import feature）
 export function setPreviewChangedHook(fn) { onPreviewChanged = typeof fn === 'function' ? fn : () => {} }
+// 资产强刷抑制钩子注入（sidebar/work 层调用；未注入时恒 false）
+export function setAssetFreshBusyHook(fn) { assetBusy = typeof fn === 'function' ? fn : () => false }
 // 分层治理 4C（2026-10-10）：feature 端口注入（app 启动序列调用一次，须先于 initLive）。
 export function setLivePorts(p) { liveMsgPort = p.msg; liveUiPort = p.ui; liveStagePort = p.stage; liveStatePort = p.state }
 

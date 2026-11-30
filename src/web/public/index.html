@@ -28,9 +28,9 @@
   <!-- UI 基础包（@floria/web，2026-10-24）：主题令牌 + reset + 统一滚动条。须排在业务样式之前，
        app.js 之前另加载其 IIFE（window.FloriaWeb）。源 = SubPj1-FloriaWebUI安装包开发/packages/web/。 -->
   <link rel="stylesheet" href="/webui/floria-web.css?v=13" />
-  <link rel="stylesheet" href="/styles.css?v=750" />
+  <link rel="stylesheet" href="/styles.css?v=751" />
   <!-- 侧边浏览器（GUI 形态）：右列抽屉样式，对照 SubPj6-FloriaGUI；只在 chat 模式由宿主挂载。 -->
-  <link rel="stylesheet" href="/browser/floria-sidebar-browser.css?v=1" />
+  <link rel="stylesheet" href="/browser/floria-sidebar-browser.css?v=2" />
 </head>
 <body>
 <div id="app">
@@ -177,13 +177,6 @@
     <button id="menu-btn" title="打开侧栏" aria-label="打开侧栏">
       <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><path d="M4 6h16M4 12h16M4 18h16"/></svg>
     </button>
-    <!-- 会话摘要（2026-11-28）：chat 模式右上角圆钮「摘要」+ 浮层卡。数据 = CLI files-state 快照
-         （上下文文件 / 变更文件，网关只传输）；无文件数据整体 hidden，work 模式与 token 门隐藏。
-         行内文件 = 与消息流相同的 md 链接 chip（icon + 文本，点击走 mention-nav）。 -->
-    <div id="summary-root" hidden>
-      <button id="summary-btn" type="button" title="摘要" aria-label="摘要" aria-haspopup="dialog" aria-expanded="false"></button>
-      <div id="summary-pop" role="dialog" aria-label="摘要" hidden></div>
-    </div>
     <!-- 角色形象：左侧空缺处展示，随 AI 操作切换（读/搜=3、写/编=2、执行/命令=4、其余=1）。
          仅已开始的对话（#chat-area.in-session）+ 侧栏折叠（#sidebar 无 .open）+ 宽屏时显示，
          首页新对话不显示；pointer-events:none 不挡交互。
@@ -202,10 +195,18 @@
       <button id="wk-tb-tool" class="wk-tb-pill" title="工具栏" aria-label="工具栏"><span class="wk-tb-ico"></span><span class="wk-tb-name">工具栏</span></button>
     </div>
     <!-- chat 模式顶栏（2026-11-28）：与 work 顶栏同构（同 .wk-topbar / .wk-tb-pill 几何与左缘让位），
-         只渲当前会话标题一枚只读胶囊（chat/route.js 的 renderChatTopbar，标题源 = 会话列表）。
+         左侧渲当前会话标题一枚只读胶囊（chat/route.js 的 renderChatTopbar，标题源 = 会话列表），
+         右端固定会话摘要圆钮（#summary-root，本顶栏的 flex 尾项，随顶栏同排）。
          显隐门见 styles.css：chat 模式 + 会话态 + 会话卡在槽内；work 模式与 token 门不出现。 -->
     <div class="wk-topbar chat-topbar" id="chat-topbar">
       <div class="wk-tb-tabs" id="chat-tb-tabs"></div>
+      <!-- 会话摘要（2026-11-28）：顶栏右端固定圆钮「摘要」+ 浮层卡。数据 = CLI files-state 快照
+           （上下文文件 / 变更文件，网关只传输）；无文件数据整体 hidden，work 模式与 token 门隐藏。
+           行内文件 = 与消息流相同的 md 链接 chip（icon + 文本，点击走 mention-nav）。 -->
+      <div id="summary-root" hidden>
+        <button id="summary-btn" type="button" title="摘要" aria-label="摘要" aria-haspopup="dialog" aria-expanded="false"></button>
+        <div id="summary-pop" role="dialog" aria-label="摘要" hidden></div>
+      </div>
     </div>
 
     <!-- 工作区编辑区（2026-09-25 work 模式）：查看/编辑项目内文件 = 「文件 tab」的内容，与
@@ -307,6 +308,10 @@
                     </button>
                     <div id="proj-pop" hidden></div>
                   </div>
+                  <!-- Team 模式开关（2026-11-30）：仅初始界面（#empty-hint）显示，开启后新建会话
+                       随 /gateway/wsession 带 agentTeams=true，网关给 CLI 子进程注入
+                       CLAUDE_CODE_EXPERIMENTAL_AGENT_TEAMS=1。 -->
+                  <button id="team-toggle" type="button" title="启用 Team 模式" aria-label="启用 Team 模式" aria-pressed="false">启用 Team 模式</button>
                   <div class="modes"></div>
                 </div>
                 <div class="trailing">

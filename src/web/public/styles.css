@@ -1295,6 +1295,19 @@ body.kb-open #input-wrap { transition: none; }
 #proj-seat.locked .chevron { display: none; }
 #proj-seat .projIco { display: inline-flex; flex: none; color: var(--ink-3); }
 #proj-seat .projIco svg { width: 14px; height: 14px; display: block; }
+/* ===== Team 模式开关 #team-toggle（2026-11-30）：初始界面工具行 chip，与会话态无关 =====
+   仅 #empty-hint（空态新建会话）显示；进会话后 input-wrap 挂到 #chat-area，节点自然不在 empty-hint 内。
+   off = 常态墨色；on = .on 加深底色 + aria-pressed=true（文字与可读性同 proj-seat 同族）。 */
+#team-toggle {
+  display: none; align-items: center;
+  height: 28px; padding: 0 10px;
+  border: none; border-radius: 999px; background: var(--bg); color: var(--ink-3);
+  font-size: 13px; font-weight: 500; line-height: 20px; cursor: pointer; white-space: nowrap;
+}
+#empty-hint #team-toggle { display: inline-flex; }
+#team-toggle:hover { background: var(--hover); }
+#team-toggle.on { background: var(--hover); color: var(--ink); box-shadow: inset 0 0 0 1px var(--ink-4); }
+#team-toggle.on:hover { background: var(--selected, var(--hover)); }
 /* 标签截断：240px 上限（防超长项目名）+ min-width:0 打通 row→tools→proj-root→proj-seat
    收缩链（flex 默认 min-width:auto 挡收缩，手机窄卡里 chip 撑爆工具行、trailing 被挤换行），
    放得下显全称、放不下省略号 */
@@ -1938,11 +1951,12 @@ html[data-theme="dark"] .folder-head { color: var(--text-2); }
 #sidebar.open ~ #chat-area #menu-btn { display: none; }
 
 /* ---------- 会话摘要浮层 #summary-root（2026-11-28）----------
-   chat 模式内容卡右上角圆钮「摘要」+ 下方浮层卡；数据 = CLI files-state 快照（上下文文件 /
-   变更文件）。无数据时根元素 hidden（summary.js 统一切换）；work 模式与 token 门恒隐藏。
+   chat 顶栏右端的固定圆钮「摘要」+ 下方浮层卡（作为 #chat-topbar 的 flex 尾项随顶栏同排，
+   不再是槽级绝对定位浮层）；数据 = CLI files-state 快照（上下文文件 / 变更文件）。
+   无数据时根元素 hidden（summary.js 统一切换）；work 模式与 token 门恒隐藏。
    浮层行 = md 文件链接 chip（.mention-chip，icon + 文本），行尾列变更行数（.chg-add/.chg-del
    复用 @floria/web delivery 同款配色）。 */
-#summary-root { position: absolute; top: 10px; right: 12px; z-index: 15; }
+#summary-root { position: relative; flex: none; z-index: 15; }
 #summary-root[hidden] { display: none; }
 #chat-area.work #summary-root,
 body.token-gate #summary-root { display: none; }
@@ -1985,6 +1999,13 @@ body.token-gate #summary-root { display: none; }
 #summary-pop .summary-agent-status { margin-left: auto; flex: none; font-size: 11px; color: var(--ink-4); }
 #summary-pop .summary-agent-status.running { color: var(--accent, #3b82f6); }
 #summary-pop .summary-agent-status.failed { color: var(--danger, #dc2626); }
+/* 组员颜色点（2026-11-30）：成员身份色，与类型名同一行首 */
+#summary-pop .summary-team-dot {
+  flex: none; width: 8px; height: 8px; border-radius: 50%; background: var(--ink-4);
+}
+/* 组员行与子代理行视觉区分：名称在前加粗，左缘身份色条 */
+#summary-pop .summary-teammate .summary-team-name { font-weight: 600; }
+#summary-pop .summary-teammate { border-left: 2px solid var(--hover); padding-left: 6px; }
 
 /* 左缘唤出无对应元素（2026-09-25）：判据「指针到达窗口左缘」由 app.js 的 document 级监听承担
    （mousemove clientX ≤ 8 / mouseout 从左缘出窗口），守卫（折叠态 / 非手机 / 非 token 门）与之同处。
@@ -2600,7 +2621,7 @@ html[data-theme="dark"] .row-peek { color: var(--text-2); }
    显隐门三合一：chat 模式（非 .work）+ 会话态（.in-session，含「加载中/不存在」分支）+ 会话卡在槽内
    （:has 排除管理/预览卡在场——那两张卡会把 #session-card 置 hidden，顶栏随之消失）；
    token 门全屏浮层期间不出现（body.token-gate）。
-   右 50px 为右上角摘要圆钮（#summary-root，top 10 / right 12 / 30px）让位；侧栏折叠态与 work 同款
+   摘要圆钮（#summary-root，30px）是本条 flex 尾项、恒贴顶栏右缘；侧栏折叠态与 work 同款
    让出汉堡位（46px = 10 左距 + 30 钮宽 + 6 缝），汉堡一并收敛成条内透明钮。 */
 /* work 模式硬隐藏：work 顶栏规则 `#chat-area.work > .wk-topbar{display:flex}` 会连本元素一起命中
    （本元素也带 .wk-topbar），两条 .wk-topbar 会叠在同一 grid 格，chat 条在上层吞掉 work 顶栏点击。 */
@@ -2617,7 +2638,10 @@ html[data-theme="dark"] .row-peek { color: var(--text-2); }
     color-mix(in srgb, var(--sunken-bg) 0%, transparent) 18px);
   pointer-events: none; z-index: 3;
 }
-#chat-area:not(.work) > .chat-topbar { margin: 2px 2px 0; padding-right: 50px; }
+#chat-area:not(.work) > .chat-topbar { margin: 2px 2px 0; }
+/* 侧边浏览器展开：顶栏与会话卡同幅右缩（--dsb-width + 6px = 面板宽 + 右缘 2px + 4px 缝），
+   摘要钮作为条尾随顶栏退到浏览器左缘外，不再压住浏览器条右端的收起钮。 */
+#chat-area.has-browser:not(.work) > .chat-topbar { margin-right: calc(var(--dsb-width, 460px) + 6px); }
 #chat-area:not(.work).in-session:has(> #session-card:not([hidden])) > .chat-topbar { display: flex; }
 body.token-gate #chat-area > .chat-topbar { display: none; }
 /* 标题胶囊 = 纯文字：无边框、无底色（2026-11-28 用户定案），也不参与 hover 高亮。 */

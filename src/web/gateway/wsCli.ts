@@ -181,13 +181,30 @@ export function attachCliSocket(ws: WebSocket, sid: string, root: string): void 
           }
           if (m.type === 'files-state') {
             // 2026-11-28：摘要浮层快照（CLI gatewayFilesSnapshot 算，网关不解释字段，只存转发）。
-            // 2026-11-30：subagents 为子代理清单（agentId/type/description/status），转录另行按需拉取。
+            // 2026-11-30：subagents 为子代理清单，teammates 为组员清单（agentId/name/type/status），转录另行按需拉取。
             const files = Array.isArray(m.files) ? m.files : []
             const changed = Array.isArray(m.changed) ? m.changed : []
-            const subagents = Array.isArray(m.subagents) ? m.subagents : []
-            sessionFilesState.set(sid, { files, changed, subagents, updatedAt: Date.now() })
+            const teammates = Array.isArray(m.teammates) ? m.teammates : []
+            // 组员转录以子代理 sidechain 文件落盘（meta.agentType = 组员名、description 空），
+            // 网关按组员名剔除，避免同一组员在「子代理」组重复出现（与 CLI 侧过滤同口径）。
+            const teammateNames = new Set(
+              teammates
+                .map((t) => (t && typeof t === 'object' ? (t as { name?: unknown }).name : undefined))
+                .filter((n): n is string => typeof n === 'string' && !!n),
+            )
+            const rawSubagents = Array.isArray(m.subagents) ? m.subagents : []
+            const subagents = rawSubagents.filter((a) => {
+              if (!a || typeof a !== 'object') return true
+              const { agentType, description } = a as { agentType?: unknown; description?: unknown }
+              return !(
+                typeof agentType === 'string' &&
+                teammateNames.has(agentType) &&
+                (description === '' || description === undefined)
+              )
+            })
+            sessionFilesState.set(sid, { files, changed, subagents, teammates, updatedAt: Date.now() })
             sweepStaleMaps()
-            const s = `data: ${JSON.stringify({ type: 'files-state', session: sid, files, changed, subagents })}\n\n`
+            const s = `data: ${JSON.stringify({ type: 'files-state', session: sid, files, changed, subagents, teammates })}\n\n`
             sendAll(sseClients, (c) => {
               c.res.write(s)
             })

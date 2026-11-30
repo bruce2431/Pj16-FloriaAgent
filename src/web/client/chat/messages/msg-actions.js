@@ -216,7 +216,10 @@ import { ICON_COPY, writeClipboard } from './usage.js'
   function whoHtml(m) {
     const f = m && m.fromSession
     if (!f || !f.title) return ''
-    return `<div class="who">来自 会话：${esc(String(f.title))}</div>`
+    // kind='teammate' = 组队模式组员回信（投影层拆成独立消息、来源字段同跨会话来件），
+    // 同一展示位只换前缀；缺省仍为「会话」。
+    const kind = f.kind === 'teammate' ? '组员' : '会话'
+    return `<div class="who">来自 ${kind}：${esc(String(f.title))}</div>`
   }
 
   function isRealUser(m) {

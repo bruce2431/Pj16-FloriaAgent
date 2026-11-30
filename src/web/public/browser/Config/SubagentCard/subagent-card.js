@@ -92,6 +92,7 @@
       if (state.loading) { text = '读取中'; cls += ' running' }
       else if (state.error) { text = '不可用' }
       else if (state.status === 'running') { text = '运行中'; cls += ' running' }
+      else if (state.status === 'idle') { text = '空闲' }
       else if (state.status === 'failed') { text = '失败'; cls += ' failed' }
       else if (state.status === 'killed') { text = '已停止' }
       else if (state.status === 'completed') { text = '已完成' }

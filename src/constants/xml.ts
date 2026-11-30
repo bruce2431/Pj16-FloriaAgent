@@ -51,6 +51,10 @@ export const REMOTE_REVIEW_PROGRESS_TAG = 'remote-review-progress'
 // XML tag name for teammate messages (swarm inter-agent communication)
 export const TEAMMATE_MESSAGE_TAG = 'teammate-message'
 
+// UserMessage.origin.kind stamped on system-delivered teammate messages.
+// 人发消息（含粘贴的包装文本）恒无此标记 → 展示层据此决定是否切分成多气泡。
+export const TEAMMATE_INJECTED_ORIGIN = 'teammate-injected'
+
 // XML tag name for external channel messages
 export const CHANNEL_MESSAGE_TAG = 'channel-message'
 export const CHANNEL_TAG = 'channel'

@@ -4665,6 +4665,8 @@ type LiteMetadata = {
   isSidechain: boolean
   projectPath?: string
   teamName?: string
+  /** 组员会话（同一记录同时带 teamName 与 agentName）；主会话 teamName 单独出现，不置此标 */
+  isTeammateSession?: boolean
   customTitle?: string
   summary?: string
   tag?: string
@@ -4835,6 +4837,10 @@ async function readLiteMetadata(
   const projectPath = extractJsonStringField(head, 'cwd')
   const teamName = extractJsonStringField(head, 'teamName')
   const agentSetting = extractJsonStringField(head, 'agentSetting')
+  // 组员身份 = 同一条记录兼带 teamName 与 agentName；主会话（组长）只有 teamName，
+  // agentName 仅出现在独立的 agent-name 记录里，不能据此判定（否则组长会话从 /resume 消失）。
+  const isTeammateSession =
+    !!teamName && head.split('\n').some((line) => line.includes('"teamName"') && line.includes('"agentName"'))
 
   // Prefer the last-prompt tail entry — captured by extractFirstPrompt at
   // write time (filtered, authoritative) and shows what the user was most
@@ -4903,6 +4909,7 @@ async function readLiteMetadata(
     isSidechain,
     projectPath,
     teamName,
+    isTeammateSession,
     customTitle,
     summary,
     tag,
@@ -5141,6 +5148,7 @@ async function enrichLog(
     gitBranch: meta.gitBranch,
     isSidechain: meta.isSidechain,
     teamName: meta.teamName,
+    isTeammate: meta.isTeammateSession,
     customTitle: meta.customTitle,
     summary: meta.summary,
     tag: meta.tag,
@@ -5165,9 +5173,11 @@ async function enrichLog(
     )
     return null
   }
-  if (enriched.teamName) {
+  // 只剔除组员会话：组长会话同样带 teamName，按 teamName 一刀切会让开启组队模式的主会话
+  // 从 /resume 消失（2026-11-30 实证：全局根 组队测试 会话不可见）。
+  if (enriched.isTeammate) {
     logForDebugging(
-      `Session ${log.sessionId} filtered from /resume: teamName=${enriched.teamName}`,
+      `Session ${log.sessionId} filtered from /resume: teammate of team=${enriched.teamName}`,
     )
     return null
   }

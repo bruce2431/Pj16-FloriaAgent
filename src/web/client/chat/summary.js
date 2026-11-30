@@ -62,8 +62,8 @@ import { mdInlineText } from '../core/markdown.js'
     return '<div class="summary-group-title">' + title + '</div>' + rows.join('')
   }
 
-  // 子代理清单（2026-11-30）：行 = 类型 + 描述 + 状态，点击在侧边浏览器打开只读转录。
-  const AGENT_STATUS = { running: '运行中', completed: '已完成', failed: '失败', killed: '已停止', unknown: '状态未知' }
+  // 子代理 / 组员清单（2026-11-30）：行 = 类型 + 描述 + 状态，点击在侧边浏览器打开只读转录。
+  const AGENT_STATUS = { running: '运行中', idle: '空闲', completed: '已完成', failed: '失败', killed: '已停止', unknown: '状态未知' }
   function escHtml(s) {
     return String(s == null ? '' : s).replace(/[&<>"']/g, (c) => ({
       '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;',
@@ -82,6 +82,23 @@ import { mdInlineText } from '../core/markdown.js'
     )
   }
 
+  // 组员行（2026-11-30）：颜色点 + 名称 + 代理类型 + 状态，点击同子代理打开只读转录。
+  // agentId 形如 name@team；颜色只接受 #hex（防注入）。
+  const TEAM_COLOR_RE = /^#[0-9a-fA-F]{3,8}$/
+  function teammateRowHtml(t) {
+    const status = AGENT_STATUS[t.status] || t.status || ''
+    const color = typeof t.color === 'string' && TEAM_COLOR_RE.test(t.color) ? t.color : ''
+    return (
+      '<button type="button" class="summary-row summary-agent summary-teammate" data-agent="' + escHtml(t.agentId) + '"' +
+      ' data-status="' + escHtml(t.status || '') + '" data-running="' + (t.running === true ? '1' : '0') + '">' +
+      (color ? '<span class="summary-team-dot" style="background:' + color + '"></span>' : '') +
+      '<span class="summary-agent-desc summary-team-name">' + escHtml(t.name || t.agentId) + '</span>' +
+      '<span class="summary-agent-type">' + escHtml(t.agentType || 'teammate') + '</span>' +
+      '<span class="summary-agent-status ' + escHtml(t.status || '') + '">' + escHtml(status) + '</span>' +
+      '</button>'
+    )
+  }
+
   // 侧边聊天分组（用户定案：渲染代码保留、暂不启用 → 不产出任何 DOM）。
   const SIDE_CHAT_ENABLED = false
   function sideChatGroupHtml() {
@@ -95,7 +112,10 @@ import { mdInlineText } from '../core/markdown.js'
     const subagents = fs && Array.isArray(fs.subagents)
       ? fs.subagents.filter((a) => a && typeof a.agentId === 'string' && a.agentId)
       : []
-    if (!files.length && !changed.length && !subagents.length) {
+    const teammates = fs && Array.isArray(fs.teammates)
+      ? fs.teammates.filter((t) => t && typeof t.agentId === 'string' && t.agentId)
+      : []
+    if (!files.length && !changed.length && !subagents.length && !teammates.length) {
       summaryRoot.hidden = true
       summaryPop.hidden = true
       summaryPop.innerHTML = ''
@@ -106,6 +126,7 @@ import { mdInlineText } from '../core/markdown.js'
     summaryPop.innerHTML =
       groupHtml('上下文文件', files.map(fileRowHtml)) +
       groupHtml('变更文件', changed.map(changedRowHtml)) +
+      groupHtml('组员', teammates.map(teammateRowHtml)) +
       groupHtml('子代理', subagents.map(subagentRowHtml)) +
       sideChatGroupHtml()
   }

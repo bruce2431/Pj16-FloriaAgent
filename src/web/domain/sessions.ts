@@ -48,13 +48,23 @@ function extractStartAt(head: string): number | undefined {
   return undefined
 }
 
+/** 组员转录判定：存在同时带 teamName 与 agentName 的记录（主会话无此组合）。 */
+function hasTeammateIdentity(head: string): boolean {
+  for (const line of head.split('\n')) {
+    if (line.includes('"teamName"') && line.includes('"agentName"')) return true
+  }
+  return false
+}
+
 async function parseMeta(file: string): Promise<SessionCore | { sidechain: true } | null> {
   const lite = await readSessionLite(file)
   if (!lite) return null
   const { head, tail, mtime } = lite
   if (head.includes('"isSidechain":true') || head.includes('"isSidechain": true')) return { sidechain: true }
-  const teamName = extractJsonStringField(head, 'teamName')
-  if (teamName) return { sidechain: true }
+  // 组员会话过滤：主会话（leader）的消息同样带 teamName，不能仅凭 teamName 判为 sidechain。
+  // 组员转录的同一记录同时带 teamName 与 agentName；主会话只有 teamName（agentName 仅出现在
+  // 独立的 agent-name 记录里，不与 teamName 同行）。
+  if (hasTeammateIdentity(head)) return { sidechain: true }
   const messageCount = countUserAssistant(head) + (tail === head ? 0 : countUserAssistant(tail))
   const uuid = basename(file).replace(/\.jsonl$/, '')
   const info = parseSessionInfoFromLite(uuid, lite)

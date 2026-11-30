@@ -2,7 +2,10 @@ import { randomUUID } from 'crypto'
 import { useCallback, useEffect, useRef } from 'react'
 import { useInterval } from 'usehooks-ts'
 import type { ToolUseConfirm } from '../components/permissions/PermissionRequest.js'
-import { TEAMMATE_MESSAGE_TAG } from '../constants/xml.js'
+import {
+  TEAMMATE_INJECTED_ORIGIN,
+  TEAMMATE_MESSAGE_TAG,
+} from '../constants/xml.js'
 import { useTerminalNotification } from '../ink/useTerminalNotification.js'
 import { sendNotification } from '../services/notifier.js'
 import {
@@ -112,7 +115,10 @@ type Props = {
   focusedInputDialog: string | undefined
   // Returns true if submission succeeded, false if rejected (e.g., query already running)
   // Dead code elimination: parameter named onSubmitMessage to avoid "teammate" string in external builds
-  onSubmitMessage: (formatted: string) => boolean
+  onSubmitMessage: (
+    formatted: string,
+    options?: { origin?: { kind: typeof TEAMMATE_INJECTED_ORIGIN } },
+  ) => boolean
 }
 
 /**
@@ -843,7 +849,9 @@ export function useInboxPoller({
     if (!isLoading && !focusedInputDialog) {
       // IDLE: Submit as new turn immediately
       logForDebugging(`[InboxPoller] Session idle, submitting immediately`)
-      const submitted = onSubmitTeammateMessage(formatted)
+      const submitted = onSubmitTeammateMessage(formatted, {
+        origin: { kind: TEAMMATE_INJECTED_ORIGIN },
+      })
       if (!submitted) {
         // Submission rejected (query already running), queue for later
         logForDebugging(
@@ -924,7 +932,9 @@ export function useInboxPoller({
       .join('\n\n')
 
     // Try to submit - only clear messages if successful
-    const submitted = onSubmitTeammateMessage(formatted)
+    const submitted = onSubmitTeammateMessage(formatted, {
+      origin: { kind: TEAMMATE_INJECTED_ORIGIN },
+    })
     if (submitted) {
       // Clear the specific messages we just submitted by their IDs
       const submittedIds = new Set(pendingMessages.map(m => m.id))

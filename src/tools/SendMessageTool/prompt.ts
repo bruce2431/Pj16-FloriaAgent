@@ -16,7 +16,7 @@ Use \`ListPeers\` to discover sessions, then send by sid:
 {"new_session": true, "project": "<project label>", "message": "first task for the new session"}
 \`\`\`
 
-\`new_session\` spawns a brand-new session in \`project\` (optional \`model\`) and delivers \`message\` as its first prompt; the result carries the new sid. Omit \`to\` in that form. Cross-session messages must be plain text. **To reply to an incoming message, copy its \`from\` sid as your \`to\`.**`
+\`new_session\` spawns a brand-new session in \`project\` (optional \`model\`) and delivers \`message\` as its first prompt; the result carries the new sid. Omit \`to\` in that form. Cross-session messages must be plain text. An incoming message is wrapped as \`<session-message from="会话：<title>" sid="<sid>">body</session-message>\`; the \`from\` attribute only carries the sender title. **To reply, copy that \`sid\` attribute as your \`to\`.**`
     : ''
   const udsRow = feature('UDS_INBOX')
     ? `\n| \`"uds:/path/to.sock"\` | Local Floria session's socket (same machine; use \`ListPeers\`) |
@@ -48,7 +48,7 @@ Send a message to another agent.
 | \`"researcher"\` | Teammate by name |
 | \`"*"\` | Broadcast to all teammates — expensive (linear in team size), use only when everyone genuinely needs it |${sessionRow}${udsRow}
 
-Your plain text output is NOT visible to other agents — to communicate, you MUST call this tool. Messages from teammates are delivered automatically; you don't check an inbox. Refer to teammates by name, never by UUID. When relaying, don't quote the original — it's already rendered to the user.${sessionSection}${udsSection}
+Your plain text output is NOT visible to other agents — to communicate, you MUST call this tool. Messages from teammates are delivered automatically; you don't check an inbox. When messaging a teammate, refer to it by name; cross-session addressing is the opposite — the \`to\` is always the session sid. When relaying, don't quote the original — it's already rendered to the user.${sessionSection}${udsSection}
 
 ## Protocol responses (legacy)
 

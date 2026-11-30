@@ -1,5 +1,6 @@
 // 编辑区 CodeMirror 引擎适配层：CM6 能力全在 @floria/cm6 包（window.FloriaCM6.createWorkEditor），
 // 本件只保留宿主状态（文件/脏态/保存基线/评论面板）并把包实例包装成既有 wkEd* 符号，供 work-editor.js 等调用。
+import { setAssetFreshBusyHook } from '../../engine/live.js'
 /* @module sidebar/work/work-cm.js */
   // ---------- 编辑区宿主状态（主区左栏） ----------
   // 所有可编辑文本文件（markdown 与代码/纯文本一视同仁）都是常驻 CodeMirror 6 编辑器：整篇恒可编辑，
@@ -60,6 +61,10 @@
       addImageUrls: (u, t, wf) => addImageUrls(u, t, wf),
     },
   })
+
+  // 资产版本漂移不强刷（engine/live.js checkAssetFresh）：编辑区有打开文档或未保存改动 ⇒ 只 toast，
+  // 不 location.reload()，避免打断正在编辑的正文。
+  setAssetFreshBusyHook(() => !!(state.workFile || wkEdDirty))
 
   // 当前正文真源文本 = 编辑器文档（无编辑器则回退基线）。
   function wkEdDocText() {

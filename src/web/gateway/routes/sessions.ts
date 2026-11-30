@@ -86,8 +86,15 @@ export async function handleSessionRoutes(ctx: RouteContext): Promise<boolean> {
         launchModel = m
       }
       const sid = resume ?? randomUUID()
+      // Team 模式（2026-11-30）：严格布尔门，仅 agentTeams === true 时给子进程注入 Teams 环境变量。
+      const agentTeams = parsed.agentTeams === true
       if (launchModel) recordSessionModelLaunch(sid, launchModel, launchProvider)
-      spawnWebSession(resume, project, sid, launchModel ? { model: launchModel, provider: launchProvider } : undefined).catch((e) => {
+      spawnWebSession(
+        resume,
+        project,
+        sid,
+        launchModel || agentTeams ? { model: launchModel, provider: launchProvider, agentTeams } : undefined,
+      ).catch((e) => {
         console.error(`[gateway] wsession: 后台启动失败 sid=${sid}`, e)
         pendingDeliveries.delete(sid)
         const s = `data: ${JSON.stringify({ type: 'ws-failed', session: sid, error: e?.message ?? String(e) })}\n\n`
@@ -159,7 +166,8 @@ export async function handleSessionRoutes(ctx: RouteContext): Promise<boolean> {
   if (req.method === 'GET' && url.pathname === '/gateway/subagent') {
     const sid = (url.searchParams.get('session') || '').trim()
     const agentId = (url.searchParams.get('agent') || '').trim()
-    if (!sid || !/^[A-Za-z0-9_-]{1,100}$/.test(agentId)) {
+    // 组员 agentId 形如 name@team，放行 @（仍禁路径分隔符）。
+    if (!sid || !/^[A-Za-z0-9_@.-]{1,120}$/.test(agentId)) {
       sendJson(res, 400, { error: 'session 与合法的 agent 必填' })
       return true
     }
@@ -201,14 +209,24 @@ export async function handleSessionRoutes(ctx: RouteContext): Promise<boolean> {
     // 元数据：CLI 从 .meta.json 读 agentType/description；status 以该会话最新 files-state 为准，
     // 找不到该条（如清单已滚动）回落 unknown，不臆断为 completed。
     const fsState = sessionFilesState.get(sid)
-    const meta = (Array.isArray(fsState?.subagents) ? fsState.subagents : []).find(
-      (a): a is { agentId?: unknown; agentType?: unknown; description?: unknown; status?: unknown } =>
-        !!a && typeof a === 'object' && (a as { agentId?: unknown }).agentId === agentId,
+    type AgentMeta = { agentId?: unknown; agentType?: unknown; description?: unknown; status?: unknown; name?: unknown }
+    const metaList = [
+      ...(Array.isArray(fsState?.subagents) ? fsState.subagents : []),
+      ...(Array.isArray(fsState?.teammates) ? fsState.teammates : []),
+    ]
+    const meta = metaList.find(
+      (a): a is AgentMeta => !!a && typeof a === 'object' && (a as AgentMeta).agentId === agentId,
     )
     const status = typeof meta?.status === 'string' && meta.status ? meta.status : 'unknown'
     const agentType =
       reply.agentType || (typeof meta?.agentType === 'string' && meta.agentType ? meta.agentType : 'general-purpose')
-    const description = reply.description || (typeof meta?.description === 'string' ? meta.description : '')
+    const description =
+      reply.description ||
+      (typeof meta?.description === 'string' && meta.description
+        ? meta.description
+        : typeof meta?.name === 'string'
+          ? meta.name
+          : '')
     sendJson(res, 200, {
       agentId: reply.agentId || agentId,
       agentType,
@@ -250,7 +268,7 @@ export async function handleSessionRoutes(ctx: RouteContext): Promise<boolean> {
       data.context = us?.context ?? null
       // 2026-11-28 摘要浮层：CLI files-state 快照原样附带（无活动 CLI → 空）。
       const fs = sessionFilesState.get(uuid)
-      data.filesState = fs ? { files: fs.files, changed: fs.changed, subagents: fs.subagents } : null
+      data.filesState = fs ? { files: fs.files, changed: fs.changed, subagents: fs.subagents, teammates: fs.teammates } : null
       sendJson(res, 200, data)
     } catch (e) {
       sendError(res, e)
