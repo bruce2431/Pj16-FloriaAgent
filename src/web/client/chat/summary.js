@@ -1,7 +1,10 @@
 // 会话摘要浮层（2026-11-28）：chat 模式右上角圆钮「摘要」+ 弹出卡片。
-// 数据 = CLI files-state 快照（上下文文件 / 变更文件；网关只做传输，见 gatewayFilesSnapshot.ts）。
-// 有文件数据才出现；work 模式与 token 门隐藏（CSS 门）。行内文件 = 消息流同款 md 链接 chip
+// 数据 = CLI files-state 快照（上下文文件 / 变更文件 / 子代理清单；网关只做传输，见 gatewayFilesSnapshot.ts）。
+// 有数据才出现；work 模式与 token 门隐藏（CSS 门）。行内文件 = 消息流同款 md 链接 chip
 // （图标 + 文本，点击走 feature/mention-nav 的既有派发），不另写一套渲染。
+// 子代理行点击 → 侧边浏览器内部页 subagent（只读转录，主对话不变）。
+import { cardBus } from '../engine/card-bus.js'
+import { state } from '../engine/state.js'
 import { I } from '../core/icons.js'
 import { mdInlineText } from '../core/markdown.js'
 /* @module chat/summary.js */
@@ -59,17 +62,40 @@ import { mdInlineText } from '../core/markdown.js'
     return '<div class="summary-group-title">' + title + '</div>' + rows.join('')
   }
 
+  // 子代理清单（2026-11-30）：行 = 类型 + 描述 + 状态，点击在侧边浏览器打开只读转录。
+  const AGENT_STATUS = { running: '运行中', completed: '已完成', failed: '失败', killed: '已停止', unknown: '状态未知' }
+  function escHtml(s) {
+    return String(s == null ? '' : s).replace(/[&<>"']/g, (c) => ({
+      '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;',
+    })[c])
+  }
+  function subagentRowHtml(a) {
+    const status = AGENT_STATUS[a.status] || a.status || ''
+    const desc = a.description || a.agentId
+    return (
+      '<button type="button" class="summary-row summary-agent" data-agent="' + escHtml(a.agentId) + '"' +
+      ' data-status="' + escHtml(a.status || '') + '" data-running="' + (a.running === true ? '1' : '0') + '">' +
+      '<span class="summary-agent-type">' + escHtml(a.agentType || 'general-purpose') + '</span>' +
+      '<span class="summary-agent-desc">' + escHtml(desc) + '</span>' +
+      '<span class="summary-agent-status ' + escHtml(a.status || '') + '">' + escHtml(status) + '</span>' +
+      '</button>'
+    )
+  }
+
   // 侧边聊天分组（用户定案：渲染代码保留、暂不启用 → 不产出任何 DOM）。
   const SIDE_CHAT_ENABLED = false
   function sideChatGroupHtml() {
     return SIDE_CHAT_ENABLED ? groupHtml('侧边聊天', []) : ''
   }
 
-  // 快照整份替换：null / 两列表皆空 → 圆钮与浮层整体隐藏。
+  // 快照整份替换：null / 全部分组皆空 → 圆钮与浮层整体隐藏。
   function renderSummary(fs) {
     const files = fs && Array.isArray(fs.files) ? fs.files.filter((p) => typeof p === 'string' && p) : []
     const changed = fs && Array.isArray(fs.changed) ? fs.changed.filter((c) => c && typeof c.path === 'string' && c.path) : []
-    if (!files.length && !changed.length) {
+    const subagents = fs && Array.isArray(fs.subagents)
+      ? fs.subagents.filter((a) => a && typeof a.agentId === 'string' && a.agentId)
+      : []
+    if (!files.length && !changed.length && !subagents.length) {
       summaryRoot.hidden = true
       summaryPop.hidden = true
       summaryPop.innerHTML = ''
@@ -80,7 +106,22 @@ import { mdInlineText } from '../core/markdown.js'
     summaryPop.innerHTML =
       groupHtml('上下文文件', files.map(fileRowHtml)) +
       groupHtml('变更文件', changed.map(changedRowHtml)) +
+      groupHtml('子代理', subagents.map(subagentRowHtml)) +
       sideChatGroupHtml()
   }
+
+  summaryPop.addEventListener('click', (e) => {
+    const row = e.target && e.target.closest ? e.target.closest('[data-agent]') : null
+    if (!row) return
+    const agentId = row.getAttribute('data-agent')
+    if (!agentId) return
+    const session = state.currentHash || ''
+    const status = row.getAttribute('data-status') || ''
+    closeSummary()
+    cardBus.callCard({ instanceId: 'floria-side-browser' }, 'page', {
+      id: 'subagent',
+      payload: { agentId, session, status },
+    }).catch(() => { /* 卡不在场时静默（开合按钮自可重开） */ })
+  })
 
 export { renderSummary }

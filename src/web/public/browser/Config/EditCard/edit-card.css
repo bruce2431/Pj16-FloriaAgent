@@ -30,14 +30,16 @@
 [data-theme="dark"] .ec-root,
 .dark .ec-root,
 .bench-dark .ec-root {
-  --ec-bg: #1f242d;
-  --ec-plane: #171b22;
-  --ec-field: #262d38;
-  --ec-text: #e6ebf2;
-  --ec-text-2: #a6b0bd;
-  --ec-text-3: #78828f;
-  --ec-border: #303845;
-  --ec-hover: rgba(255, 255, 255, .07);
+  /* 基础色跟随宿主令牌（暗色时由宿主注入 --chat-bg/--text … 的实际值）；
+     独立打开时回落到与 Floria 暗色一致的默认值。只固定 diff 专用色。 */
+  --ec-bg: var(--chat-bg, #1e1e1e);
+  --ec-plane: var(--plane, #141414);
+  --ec-field: var(--field-2, #262626);
+  --ec-text: var(--text, #dadada);
+  --ec-text-2: var(--text-2, #b3b3b3);
+  --ec-text-3: var(--text-3, #7a7a7a);
+  --ec-border: var(--border-soft, #2a2a2a);
+  --ec-hover: var(--hover, rgba(255, 255, 255, .07));
   --ec-add-bg: rgba(46, 160, 67, .15);
   --ec-add-gutter: rgba(46, 160, 67, .28);
   --ec-add-marker: #3fb950;

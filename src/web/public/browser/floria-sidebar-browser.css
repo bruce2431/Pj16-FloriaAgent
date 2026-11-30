@@ -1,0 +1,390 @@
+/* 侧边浏览器（GUI 形态）：结构与配色对照 SubPj6-FloriaGUI/src/renderer/js/side-browser/styles.css
+   （dsh ui-sidebar-browser 移植）。类名 dsb- 与宿主页无冲突；令牌直接用 Floria 主题变量。
+   几何：贴 #chat-area 右缘的独立列（默认 460px、左缘拖宽、最小 320px），展开时会话卡右缩让位；
+   tab 条 38px（10px 顶距 + 28px chip，chip 80~170px、圆角 6、字 13，相邻 chip 间 10px 发丝槽），
+   其下是工具栏（后退/前进/刷新 + 地址框 + 系统浏览器打开）与 iframe 正文。 */
+
+#side-browser.dsb-host {
+  position: absolute;
+  top: 2px;
+  right: 2px;
+  bottom: 2px;
+  left: auto;
+  z-index: 7;
+  display: flex;
+  width: 460px;
+  max-width: calc(100% - 40px);
+  overflow: hidden;
+  pointer-events: auto;
+  background: var(--bg);
+  border: 1px solid var(--hairline-2);
+  border-radius: var(--radius);
+}
+#side-browser.dsb-host[hidden] { display: none !important; }
+
+/* 展开态：会话卡让出右侧列（面板宽 + 右缘 2px + 4px 缝）；插件管理卡在场时浏览器不显示也不缩卡。 */
+#chat-area.has-browser:not(:has(#plugins-card:not([hidden]))) > #session-card {
+  margin-right: calc(var(--dsb-width, 460px) + 6px);
+  transition: margin-right 0.2s cubic-bezier(0.22, 0.61, 0.36, 1);
+}
+#chat-area.dsb-resizing > #session-card { transition: none; }
+#chat-area.dsb-resizing,
+#chat-area.dsb-resizing * { cursor: col-resize !important; user-select: none !important; }
+
+#chat-area:has(#plugins-card:not([hidden])) > #side-browser.dsb-host { display: none !important; }
+
+.dsb-pane {
+  position: relative;
+  display: flex;
+  flex: 1 1 auto;
+  flex-direction: column;
+  min-width: 0;
+  min-height: 0;
+  height: 100%;
+}
+
+/* 左缘拖宽把手 */
+.dsb-divider {
+  position: absolute;
+  top: 0;
+  bottom: 0;
+  left: 0;
+  z-index: 8;
+  width: 6px;
+  cursor: col-resize;
+}
+.dsb-divider::after {
+  content: '';
+  position: absolute;
+  top: 0;
+  bottom: 0;
+  left: 0;
+  width: 1px;
+  background: transparent;
+  transition: background 0.15s ease;
+}
+.dsb-divider:hover::after { background: var(--blue); }
+
+/* ===== tab 条 ===== */
+.dsb-tabStrip {
+  display: flex;
+  flex: 0 0 auto;
+  gap: 0;
+  align-items: flex-end;
+  box-sizing: border-box;
+  height: 38px;
+  padding: 10px 8px 0 10px;
+  background: var(--bg);
+  border-bottom: 0.5px solid var(--hairline-2);
+}
+
+.dsb-stripTabs {
+  display: flex;
+  flex: 0 1 auto;
+  align-items: flex-end;
+  min-width: 0;
+  overflow: hidden;
+}
+
+.dsb-slot {
+  position: relative;
+  flex: none;
+  align-self: center;
+  width: 10px;
+  height: 20px;
+}
+.dsb-slot::before {
+  content: '';
+  position: absolute;
+  top: 50%;
+  left: 50%;
+  width: 1px;
+  height: 14px;
+  background: var(--hairline-2);
+  transform: translate(-50%, -50%);
+}
+
+.dsb-tab {
+  position: relative;
+  display: flex;
+  flex: 0 1 auto;
+  align-items: center;
+  gap: 6px;
+  box-sizing: border-box;
+  min-width: 80px;
+  max-width: 170px;
+  height: 28px;
+  padding: 0 10px;
+  color: var(--text-2);
+  font-size: 13px;
+  line-height: 20px;
+  background: transparent;
+  border-radius: 6px;
+  outline: none;
+  cursor: default;
+  user-select: none;
+}
+.dsb-tab:hover { color: var(--text); background: var(--hover); }
+.dsb-tab.dsb-tabActive { color: var(--text); background: var(--active); }
+
+.dsb-tabTitle {
+  display: flex;
+  flex: 1 1 auto;
+  gap: 6px;
+  align-items: center;
+  min-width: 0;
+}
+.dsb-tabTitle svg { flex: none; opacity: 0.7; }
+.dsb-tabText {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.dsb-tabClose {
+  position: absolute;
+  top: 4px;
+  right: 4px;
+  display: grid;
+  width: 20px;
+  height: 20px;
+  padding: 0;
+  color: var(--text-3);
+  background: transparent;
+  border: 0;
+  border-radius: 4px;
+  place-items: center;
+  visibility: hidden;
+  opacity: 0;
+  cursor: pointer;
+}
+.dsb-tab:hover .dsb-tabClose,
+.dsb-tab.dsb-tabActive .dsb-tabClose { visibility: visible; opacity: 1; }
+.dsb-tabClose:hover { color: var(--text); background: var(--field-3); }
+
+.dsb-addTab {
+  display: grid;
+  flex: none;
+  width: 28px;
+  height: 28px;
+  margin-left: 6px;
+  padding: 0;
+  color: var(--text-2);
+  background: transparent;
+  border: 0;
+  border-radius: 6px;
+  place-items: center;
+  cursor: pointer;
+}
+.dsb-addTab:hover { color: var(--text); background: var(--hover); }
+
+.dsb-stripFill { flex: 1 1 auto; min-width: 0; }
+.dsb-stripChrome { display: flex; flex: none; gap: 2px; align-items: center; }
+
+.dsb-iconButton {
+  display: grid;
+  width: 28px;
+  height: 28px;
+  padding: 0;
+  color: var(--text-2);
+  background: transparent;
+  border: 0;
+  border-radius: 6px;
+  place-items: center;
+  cursor: pointer;
+}
+.dsb-iconButton:hover { color: var(--text); background: var(--hover); }
+
+/* ===== tab 正文 ===== */
+.dsb-root {
+  --dsb-label-primary: var(--text);
+  --dsb-label-secondary: var(--text-2);
+  --dsb-label-tertiary: var(--text-3);
+  --dsb-label-quaternary: color-mix(in srgb, var(--text-3) 60%, transparent);
+  --dsb-bg-base: var(--bg);
+  --dsb-bg-layer-1: var(--field-2);
+  --dsb-bg-layer-2: var(--field-3);
+  --dsb-border-l2: var(--border);
+  --dsb-border-l3: var(--hairline-2);
+  --dsb-hover: var(--hover);
+  --dsb-focus: var(--blue);
+  --dsb-error: #e05252;
+  --dsb-radius-sm: 6px;
+
+  display: flex;
+  flex: 1 1 auto;
+  flex-direction: column;
+  height: 100%;
+  min-height: 0;
+  color: var(--dsb-label-primary);
+  background: var(--dsb-bg-base);
+}
+
+.dsb-toolbar {
+  display: flex;
+  flex: 0 0 auto;
+  gap: 4px;
+  align-items: center;
+  box-sizing: border-box;
+  height: 38px;
+  padding: 5px 6px;
+  border-bottom: 0.5px solid var(--dsb-border-l3);
+}
+
+.dsb-tool {
+  display: inline-flex;
+  flex: 0 0 auto;
+  align-items: center;
+  justify-content: center;
+  width: 28px;
+  height: 28px;
+  padding: 0;
+  color: var(--dsb-label-secondary);
+  background: transparent;
+  border: 0;
+  border-radius: var(--dsb-radius-sm);
+  cursor: pointer;
+}
+.dsb-tool svg { display: block; }
+@media (hover: hover) {
+  .dsb-tool:hover:not(:disabled) {
+    color: var(--dsb-label-primary);
+    background: var(--dsb-hover);
+  }
+}
+.dsb-tool:disabled { color: var(--dsb-label-quaternary); cursor: default; }
+
+.dsb-addressBox {
+  position: relative;
+  flex: 1 1 auto;
+  min-width: 0;
+}
+.dsb-address {
+  width: 100%;
+  height: 28px;
+  box-sizing: border-box;
+  padding: 0 34px 0 9px;
+  color: var(--dsb-label-primary);
+  font: inherit;
+  font-size: 12px;
+  background: var(--dsb-bg-layer-1);
+  border: 0.5px solid var(--dsb-border-l2);
+  border-radius: var(--dsb-radius-sm);
+}
+.dsb-addressGo {
+  position: absolute;
+  top: 0;
+  right: 0;
+  visibility: hidden;
+  opacity: 0;
+}
+.dsb-addressBox:focus-within .dsb-addressGo { visibility: visible; opacity: 1; }
+.dsb-addressUnknown {
+  color: var(--dsb-label-tertiary);
+  background: var(--dsb-bg-layer-2);
+}
+.dsb-addressUnknown:focus {
+  color: var(--dsb-label-primary);
+  background: var(--dsb-bg-layer-1);
+}
+.dsb-addressChanged {
+  position: absolute;
+  top: 6px;
+  right: 8px;
+  padding-left: 8px;
+  color: var(--dsb-label-tertiary);
+  font-size: 11px;
+  line-height: 16px;
+  pointer-events: none;
+  background: var(--dsb-bg-layer-2);
+}
+.dsb-addressChanged[hidden] { display: none; }
+.dsb-addressBox:focus-within .dsb-addressChanged { visibility: hidden; opacity: 0; }
+.dsb-address:focus { outline: 1px solid var(--dsb-focus); outline-offset: -1px; }
+
+.dsb-content {
+  position: relative;
+  display: flex;
+  flex: 1 1 auto;
+  min-width: 0;
+  min-height: 0;
+}
+
+.dsb-tabHostBody {
+  position: relative;
+  display: flex;
+  flex: 1 1 auto;
+  min-height: 0;
+}
+
+.dsb-tabCell {
+  position: relative;
+  display: flex;
+  flex: 1 1 auto;
+  min-width: 0;
+  min-height: 0;
+}
+.dsb-tabCell[hidden] { display: none; }
+
+.dsb-frame {
+  display: flex;
+  flex: 1 1 auto;
+  width: 100%;
+  min-height: 0;
+  border: 0;
+  background: var(--dsb-bg-base);
+}
+
+.dsb-placeholder {
+  position: absolute;
+  inset: 0;
+  display: flex;
+  pointer-events: none;
+}
+.dsb-placeholder[hidden] { display: none; }
+
+.dsb-start {
+  display: flex;
+  flex: 1 1 auto;
+  align-items: center;
+  justify-content: center;
+  min-height: 0;
+  padding: 24px;
+  color: var(--dsb-label-tertiary);
+  font-size: 13px;
+  text-align: center;
+}
+
+.dsb-failure {
+  flex: 0 0 auto;
+  padding: 6px 12px;
+  color: var(--dsb-error);
+  font-size: 11px;
+  background: color-mix(in srgb, var(--dsb-error) 8%, transparent);
+}
+.dsb-failure[hidden] { display: none; }
+
+/* 输入栏开合按钮：同 #cmd-btn.add 的 28px 圆钮，展开态取 active 底。 */
+#browser-btn.add {
+  display: grid;
+  place-items: center;
+  flex: none;
+  width: 28px;
+  height: 28px;
+  padding: 0;
+  border: 0;
+  border-radius: 999px;
+  background: var(--field-3);
+  color: var(--ink);
+  cursor: pointer;
+}
+#browser-btn.add:hover:not(:disabled) { background: var(--hover); }
+#browser-btn.add.on { background: var(--active); color: var(--text); }
+#browser-btn.add svg { width: 16px; height: 16px; display: block; }
+
+/* 窄屏：面板改为覆盖右缘，不再压缩会话卡。 */
+@media (max-width: 720px) {
+  #chat-area.has-browser > #session-card { margin-right: 0; }
+  #side-browser.dsb-host { max-width: calc(100% - 8px); }
+}

@@ -1,0 +1,171 @@
+/* 子代理会话 · 只读转录页（2026-11-30）
+   形态仿 Floria chat 消息流：用户气泡靠右、助手/工具靠左、系统提示居中；配色走同一组令牌。 */
+
+.sc-root {
+  --sc-bg: var(--chat-bg, #fff);
+  --sc-ink: var(--ink, #1f2329);
+  --sc-ink-2: var(--ink-2, #3f4650);
+  --sc-ink-4: var(--ink-4, #8a919c);
+  --sc-hairline: var(--hairline-2, rgba(0, 0, 0, 0.08));
+  --sc-hover: var(--hover, rgba(0, 0, 0, 0.05));
+  --sc-card: var(--card-bg, #f6f7f9);
+  --sc-accent: var(--accent, #3b82f6);
+  --sc-danger: var(--danger, #dc2626);
+  --sc-mono: var(--mono, ui-monospace, SFMono-Regular, Menlo, Consolas, monospace);
+  box-sizing: border-box;
+  display: flex;
+  flex-direction: column;
+  height: 100%;
+  font-family: var(--sans, -apple-system, BlinkMacSystemFont, "Segoe UI", "PingFang SC", "Microsoft YaHei", sans-serif);
+  font-size: 13px;
+  line-height: 20px;
+  color: var(--sc-ink-2);
+  background: var(--sc-bg);
+}
+
+html[data-theme="dark"] .sc-root {
+  /* 跟随宿主令牌；独立打开时回落 Floria 暗色值。 */
+  --sc-bg: var(--chat-bg, #1e1e1e);
+  --sc-ink: var(--ink, #dadada);
+  --sc-ink-2: var(--ink-2, #b3b3b3);
+  --sc-ink-4: var(--ink-4, #6f6f6f);
+  --sc-hairline: var(--hairline-2, rgba(255, 255, 255, 0.1));
+  --sc-hover: var(--hover, rgba(255, 255, 255, 0.06));
+  --sc-card: var(--field-2, #262626);
+}
+
+.sc-bar {
+  flex: none;
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 8px 12px;
+  border-bottom: 1px solid var(--sc-hairline);
+}
+.sc-title {
+  font-size: 13px;
+  font-weight: 600;
+  color: var(--sc-ink);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+.sc-spacer { flex: 1; }
+.sc-pill {
+  flex: none;
+  font-size: 11px;
+  line-height: 16px;
+  padding: 1px 7px;
+  border-radius: 999px;
+  color: var(--sc-ink-4);
+  background: var(--sc-hover);
+}
+.sc-pill.running { color: var(--sc-accent); }
+.sc-pill.failed { color: var(--sc-danger); }
+.sc-pill[hidden] { display: none; }
+.sc-refresh {
+  flex: none;
+  border: 1px solid var(--sc-hairline);
+  background: transparent;
+  color: var(--sc-ink-2);
+  font: inherit;
+  font-size: 12px;
+  line-height: 18px;
+  padding: 2px 10px;
+  border-radius: 6px;
+  cursor: pointer;
+}
+.sc-refresh:hover { background: var(--sc-hover); }
+.sc-refresh:disabled { opacity: 0.5; cursor: default; }
+
+.sc-stream {
+  flex: 1;
+  min-height: 0;
+  overflow-y: auto;
+  padding: 12px;
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+}
+
+.sc-msg { display: flex; }
+.sc-msg.sc-user { justify-content: flex-end; }
+.sc-body {
+  max-width: 88%;
+  min-width: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+.sc-msg.sc-user .sc-body {
+  max-width: 82%;
+  padding: 7px 11px;
+  border-radius: 12px;
+  background: var(--sc-card);
+}
+.sc-tool-msg .sc-body { max-width: 100%; }
+
+.sc-text {
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+  color: var(--sc-ink-2);
+}
+.sc-user .sc-text { color: var(--sc-ink); }
+
+.sc-think, .sc-tool, .sc-result {
+  border: 1px solid var(--sc-hairline);
+  border-radius: 8px;
+  padding: 4px 8px;
+  background: transparent;
+}
+.sc-think summary, .sc-tool summary, .sc-result summary {
+  cursor: pointer;
+  color: var(--sc-ink-4);
+  font-size: 12px;
+  user-select: none;
+}
+.sc-think-body {
+  margin-top: 4px;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+  color: var(--sc-ink-4);
+  font-size: 12px;
+}
+.sc-tool { display: flex; flex-direction: column; gap: 2px; }
+.sc-tool-name { font-family: var(--sc-mono); font-size: 12px; color: var(--sc-ink-2); }
+.sc-tool-input pre, .sc-result pre {
+  margin: 4px 0 0;
+  max-height: 220px;
+  overflow: auto;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+  font-family: var(--sc-mono);
+  font-size: 11px;
+  line-height: 17px;
+  color: var(--sc-ink-4);
+}
+.sc-image {
+  font-size: 12px;
+  color: var(--sc-ink-4);
+  border: 1px dashed var(--sc-hairline);
+  border-radius: 8px;
+  padding: 6px 10px;
+  align-self: flex-start;
+}
+
+.sc-sys {
+  align-self: center;
+  max-width: 90%;
+  text-align: center;
+  color: var(--sc-ink-4);
+  font-size: 12px;
+}
+
+.sc-hint {
+  color: var(--sc-ink-4);
+  font-size: 12px;
+  text-align: center;
+  padding: 6px 0;
+}
+.sc-hint.sc-err { color: var(--sc-danger); display: flex; flex-direction: column; align-items: center; gap: 8px; }
+.sc-hint.sc-trunc { border-bottom: 1px dashed var(--sc-hairline); padding-bottom: 8px; }

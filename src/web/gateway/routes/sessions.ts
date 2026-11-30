@@ -4,8 +4,10 @@ import { join } from 'node:path'
 import { findModelProvider, getGlobalActiveModel, isModelInProvider } from '../../../utils/credentials/pool.js'
 import { modelSupportsVision } from '../../../utils/model/vision.js'
 import {
+  cliClients,
   conversationDisplays,
   pendingModelSwitch,
+  pendingSubagentReads,
   recordSessionModelLaunch,
   sessionActivity,
   sessionDeltaSeq,
@@ -152,6 +154,72 @@ export async function handleSessionRoutes(ctx: RouteContext): Promise<boolean> {
     return true
   }
 
+  // 2026-11-30 子代理转录按需拉取：web 点开摘要浮层某条子代理 → 网关转发给该会话的在线 CLI，
+  // CLI 读 subagents/** 落盘转录并回执（同 conversationDisplay 投影）。不推送、不落网关缓存。
+  if (req.method === 'GET' && url.pathname === '/gateway/subagent') {
+    const sid = (url.searchParams.get('session') || '').trim()
+    const agentId = (url.searchParams.get('agent') || '').trim()
+    if (!sid || !/^[A-Za-z0-9_-]{1,100}$/.test(agentId)) {
+      sendJson(res, 400, { error: 'session 与合法的 agent 必填' })
+      return true
+    }
+    const cli = cliClients.get(sid)
+    if (!cli || cli.readyState !== 1) {
+      sendJson(res, 409, { error: '会话离线，无法读取子代理转录' })
+      return true
+    }
+    const requestId = randomUUID()
+    const reply = await new Promise<{
+      ok: boolean
+      agentId?: string
+      agentType?: string
+      description?: string
+      messages?: unknown[]
+      truncated?: boolean
+      error?: string
+    }>(
+      (resolve) => {
+        const timer = setTimeout(() => {
+          pendingSubagentReads.delete(requestId)
+          resolve({ ok: false, error: '子代理转录读取超时' })
+        }, 5000)
+        pendingSubagentReads.set(requestId, { sid, resolve, timer })
+        try {
+          cli.send(JSON.stringify({ type: 'subagent-transcript-request', requestId, agentId }))
+        } catch {
+          clearTimeout(timer)
+          pendingSubagentReads.delete(requestId)
+          resolve({ ok: false, error: '会话连接已断开' })
+        }
+      },
+    )
+    if (!reply.ok) {
+      const timeout = reply.error === '子代理转录读取超时'
+      sendJson(res, timeout ? 504 : 404, { error: reply.error || '子代理转录不可用' })
+      return true
+    }
+    // 元数据：CLI 从 .meta.json 读 agentType/description；status 以该会话最新 files-state 为准，
+    // 找不到该条（如清单已滚动）回落 unknown，不臆断为 completed。
+    const fsState = sessionFilesState.get(sid)
+    const meta = (Array.isArray(fsState?.subagents) ? fsState.subagents : []).find(
+      (a): a is { agentId?: unknown; agentType?: unknown; description?: unknown; status?: unknown } =>
+        !!a && typeof a === 'object' && (a as { agentId?: unknown }).agentId === agentId,
+    )
+    const status = typeof meta?.status === 'string' && meta.status ? meta.status : 'unknown'
+    const agentType =
+      reply.agentType || (typeof meta?.agentType === 'string' && meta.agentType ? meta.agentType : 'general-purpose')
+    const description = reply.description || (typeof meta?.description === 'string' ? meta.description : '')
+    sendJson(res, 200, {
+      agentId: reply.agentId || agentId,
+      agentType,
+      description,
+      status,
+      messages: reply.messages ?? [],
+      truncated: reply.truncated === true,
+    })
+    return true
+  }
+
   if (req.method === 'GET' && url.pathname === '/gateway/session') {
     const id = url.searchParams.get('id')
     if (!id) {
@@ -182,7 +250,7 @@ export async function handleSessionRoutes(ctx: RouteContext): Promise<boolean> {
       data.context = us?.context ?? null
       // 2026-11-28 摘要浮层：CLI files-state 快照原样附带（无活动 CLI → 空）。
       const fs = sessionFilesState.get(uuid)
-      data.filesState = fs ? { files: fs.files, changed: fs.changed } : null
+      data.filesState = fs ? { files: fs.files, changed: fs.changed, subagents: fs.subagents } : null
       sendJson(res, 200, data)
     } catch (e) {
       sendError(res, e)

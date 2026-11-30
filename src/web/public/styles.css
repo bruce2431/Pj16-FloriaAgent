@@ -107,11 +107,11 @@ html:not([data-theme="dark"]) #app.work { background: var(--plane); --sunken-bg:
    #gate-screen / #menu-btn 留槽级（token 门全屏浮层 / 移动端抽屉把手，与「当前哪张卡」无关）。 */
 #chat-area { flex: 1; position: relative; min-width: 0; display: flex; flex-direction: column; }
 
-/* 侧边浏览器（2026-11-22，仅 chat 模式）：满高覆盖层，收敛态完全隐藏、不占位；
-   展开后只有右侧抽屉可点（组件 .sb-card），其余区域点击穿透到会话。组件目录自带样式。 */
-#side-browser { position: absolute; inset: 0; z-index: 6; pointer-events: none; }
+/* 侧边浏览器（GUI 形态，仅 chat 模式）：收起时整卡 hidden 不占位；展开时组件把自身定位为
+   #chat-area 右缘独立列并给 #chat-area 加 .has-browser（会话卡右缩）。几何/配色在
+   /browser/floria-sidebar-browser.css，这里只管槽位收放。 */
+#side-browser { pointer-events: auto; }
 #side-browser[hidden] { display: none !important; }
-#side-browser .sb-card { pointer-events: auto; }
 
 /* 视图卡。position:relative ⇒ 卡是绝对定位后代的包含块（#empty-hint inset:0 / #input-wrap.docked
    的 100% 与 #char），而卡矩形＝卡化前的 #chat-area 矩形 ⇒ 这些覆盖层的几何逐像素不变。
@@ -1971,6 +1971,20 @@ body.token-gate #summary-root { display: none; }
 #summary-pop .summary-row { display: flex; align-items: center; gap: 8px; min-width: 0; padding: 1px 0; }
 #summary-pop .summary-row > .mention-chip { min-width: 0; max-width: 100%; }
 #summary-pop .summary-stat { margin-left: auto; flex: none; font-size: 12px; font-variant-numeric: tabular-nums; }
+/* 子代理行（2026-11-30）：整行可点，打开侧边浏览器只读转录 */
+#summary-pop .summary-agent {
+  width: 100%; border: 0; background: transparent; font: inherit; color: inherit;
+  text-align: left; padding: 3px 4px; margin: 0 -4px; border-radius: 6px; cursor: pointer;
+}
+#summary-pop .summary-agent:hover { background: var(--hover); }
+#summary-pop .summary-agent-type {
+  flex: none; max-width: 90px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap;
+  font-family: var(--mono, ui-monospace, SFMono-Regular, Menlo, monospace); font-size: 12px; color: var(--ink-3);
+}
+#summary-pop .summary-agent-desc { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+#summary-pop .summary-agent-status { margin-left: auto; flex: none; font-size: 11px; color: var(--ink-4); }
+#summary-pop .summary-agent-status.running { color: var(--accent, #3b82f6); }
+#summary-pop .summary-agent-status.failed { color: var(--danger, #dc2626); }
 
 /* 左缘唤出无对应元素（2026-09-25）：判据「指针到达窗口左缘」由 app.js 的 document 级监听承担
    （mousemove clientX ≤ 8 / mouseout 从左缘出窗口），守卫（折叠态 / 非手机 / 非 token 门）与之同处。
@@ -2438,22 +2452,20 @@ html[data-theme="dark"] .row-peek { color: var(--text-2); }
    底 padding 清零、标签底对齐：标签底边即行底，与 row2 卡顶边无缝隙。 */
 #chat-area.work > .wk-topbar {
   margin: 2px 2px 0; padding-bottom: 0; align-items: flex-end;
-  /* 顶栏渐隐带（2026-11-29）：镜像 #composer-mask —— 卡片色（--sunken-bg，模式色钩子）贴顶实心、
-     向下淡出到透明，使标签带与下方内容读作同一张卡的柔边；0 端走 color-mix 保色相（与底栏同法）。 */
-  background: linear-gradient(180deg,
-    var(--sunken-bg) 0,
-    color-mix(in srgb, var(--sunken-bg) 0%, transparent) 38px);
 }
 /* 键盘在场：壳体本身就是可视窗（body 收到键盘上沿），work 下沉区的 grid row2 自然落在窗内，
    光标行由 .cm-scroller 内部滚动可达 —— 这里不需要任何让位。 */
 /* 上半区渐隐板（2026-10-09，镜像 #composer-mask）：贴在**内容格顶部**（标签页 tab 条正下方），
-   使卡内内容滚到顶栏下沿时自然淡出。底栏板贴卡底、本板贴卡顶——方向镜像。
+   使内容滚到顶栏下沿时自然淡出。底栏板贴卡底、本板贴卡顶——方向镜像。
    高度定 18px：前 9px 实心盖住卡顶 padding，其下 9px 为渐隐区。
    底色用 --sunken-bg（模式色钩子，work=--plane / chat=白卡），0 端走 color-mix 保色相避免发灰。
-   仅正常靠栏态（排除浮卡/收敛——那两态卡自身有白底/透明壳，色源不同）；
-   z-index:3 高过消息流、低于 #char(4)/#input-wrap(5)；卡自带 overflow:hidden 故板裁在卡内；
+   2026-11-29 扩到 work 三个内容格（编辑器 / 会话卡 / 插件页），与 chat 同口径；顶栏条本身永不
+   染色，渐变只落在内容格内。浮卡/收敛条是脱流形态、自带底色，排除。
+   z-index:3 高过内容、低于 #char(4)/#input-wrap(5)；卡自带 overflow:hidden 故板裁在卡内；
    pointer-events:none 不挡交互。 */
-#chat-area.work > #session-card:not(.wk-assist-float):not(.wk-assist-slim)::before {
+#chat-area.work > #work-editor::before,
+#chat-area.work > #session-card:not(.wk-assist-float):not(.wk-assist-slim)::before,
+#chat-area.work > #wk-plugins-pane::before {
   content: ''; position: absolute; left: 0; right: 0; top: 0; height: 18px;
   background: linear-gradient(180deg,
     var(--sunken-bg) 0,
@@ -2491,7 +2503,7 @@ html[data-theme="dark"] .row-peek { color: var(--text-2); }
 }
 /* 插件页容器：内容由 mgr 组件族铺满（竖向 flex + 自身滚动），与编辑区同底；左右留白与编辑区
    正文同一取值（--wk-ed-pad-x 只在 #work-editor 上有，这里直接给 clamp，窄窗 20px / 宽窗 56px）。 */
-#wk-plugins-pane { display: none; flex-direction: column; overflow-y: auto; padding: 22px clamp(20px, 4vw, 56px) 40px; }
+#wk-plugins-pane { display: none; position: relative; flex-direction: column; overflow-y: auto; padding: 22px clamp(20px, 4vw, 56px) 40px; }
 /* 内容宽度与 chat 管理卡同口径（.view-body 920 居中）：mgr 的详情页自带 max-width 820，若外层不限宽
    就成了左对齐贴边、右侧一大片空白。列表页 920、详情页 820，均水平居中。 */
 #wk-plugins-pane > .mgr-pane { max-width: 920px; width: 100%; margin: 0 auto; }
@@ -2524,7 +2536,13 @@ html[data-theme="dark"] .row-peek { color: var(--text-2); }
 /* work 标签带（2026-11-28）：标签上圆角、底边贴内容卡顶边；激活标签取内容卡底色（--sunken-bg）
    ⇒ 与下方卡体连成一片，读作主界面延申出的圆角矩形（参照 SubPj5 侧边浏览器的标签）。未激活标签
    透明、仅 hover 浮浅底；关闭钮与文件图标原样。box-shadow 一行盖住标签与卡顶边的亚像素接缝。 */
-#chat-area.work .wk-tb-tabs { align-items: flex-end; }
+#chat-area.work .wk-tb-tabs {
+  align-items: flex-end;
+  /* 滚动容器按 padding 盒裁剪：首/尾标签伸到栏外的 8px 凹角会被切掉。左边留 8px 可见区 + 12px
+     让位，使首个标签及凹角避开内容卡左上圆角、落在直边上方；右侧对称留 8px。负外边距抵消框体位移。 */
+  padding: 0 8px 0 20px;
+  margin: 0 -8px;
+}
 #chat-area.work .wk-tb-pill { border-radius: 8px 8px 0 0; }
 #chat-area.work .wk-tb-pill.on {
   position: relative; z-index: 1; overflow: visible;
@@ -2546,7 +2564,9 @@ html[data-theme="dark"] .row-peek { color: var(--text-2); }
   right: -8px;
   background: radial-gradient(circle at 100% 0, transparent 7.5px, var(--sunken-bg) 8.5px);
 }
-#chat-area.work #wk-tb-tool { align-self: center; }
+/* 工具栏胶囊：底边与标签同贴内容卡顶边（条内 flex-end，不做垂直居中——居中会留下一条灰缝），
+   右侧再让 10px 远离预览卡/内容卡的圆角。 */
+#chat-area.work #wk-tb-tool { align-self: flex-end; margin-right: 10px; }
 /* 顶栏工具栏胶囊 #wk-tb-tool：**轻量描边态**——静息无底、细描边 + --text-2，悬停才浮起浅底；
    在场（.on）用 --field-2 实面 + --border 线区分，避免静息就压一块深色。取色只走语义令牌：
    暗色 = 透明面 / --border-soft 线 / --text-2 字；浅色 = 透明面 + 深字。全圆角（999px）；

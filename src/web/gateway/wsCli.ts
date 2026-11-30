@@ -8,6 +8,7 @@ import {
   cliRegisterAt,
   detachTimers,
   persistTurnEndAt,
+  pendingSubagentReads,
   persistWebSessions,
   recordSessionModelLaunch,
   sessionActivity,
@@ -100,6 +101,13 @@ export function attachCliSocket(ws: WebSocket, sid: string, root: string): void 
             context?: unknown
             files?: unknown
             changed?: unknown
+            subagents?: unknown
+            agentId?: unknown
+            agentType?: unknown
+            status?: unknown
+            truncated?: unknown
+            ok?: unknown
+            error?: unknown
           }
           try {
             m = JSON.parse(data.toString())
@@ -173,14 +181,34 @@ export function attachCliSocket(ws: WebSocket, sid: string, root: string): void 
           }
           if (m.type === 'files-state') {
             // 2026-11-28：摘要浮层快照（CLI gatewayFilesSnapshot 算，网关不解释字段，只存转发）。
+            // 2026-11-30：subagents 为子代理清单（agentId/type/description/status），转录另行按需拉取。
             const files = Array.isArray(m.files) ? m.files : []
             const changed = Array.isArray(m.changed) ? m.changed : []
-            sessionFilesState.set(sid, { files, changed, updatedAt: Date.now() })
+            const subagents = Array.isArray(m.subagents) ? m.subagents : []
+            sessionFilesState.set(sid, { files, changed, subagents, updatedAt: Date.now() })
             sweepStaleMaps()
-            const s = `data: ${JSON.stringify({ type: 'files-state', session: sid, files, changed })}\n\n`
+            const s = `data: ${JSON.stringify({ type: 'files-state', session: sid, files, changed, subagents })}\n\n`
             sendAll(sseClients, (c) => {
               c.res.write(s)
             })
+            return
+          }
+          if (m.type === 'subagent-transcript-result' && m.requestId) {
+            // 2026-11-30：在线 CLI 回执子代理转录 → 唤醒 GET /gateway/subagent 的等待方。
+            const pending = pendingSubagentReads.get(m.requestId)
+            if (pending) {
+              pendingSubagentReads.delete(m.requestId)
+              clearTimeout(pending.timer)
+              pending.resolve({
+                ok: m.ok === true,
+                ...(typeof m.agentId === 'string' ? { agentId: m.agentId } : {}),
+                ...(typeof m.agentType === 'string' ? { agentType: m.agentType } : {}),
+                ...(typeof m.description === 'string' ? { description: m.description } : {}),
+                messages: Array.isArray(m.messages) ? m.messages : [],
+                truncated: m.truncated === true,
+                ...(typeof m.error === 'string' && m.error ? { error: m.error } : {}),
+              })
+            }
             return
           }
           if (m.type === 'spinner-state') {
@@ -391,6 +419,12 @@ export function attachCliSocket(ws: WebSocket, sid: string, root: string): void 
           sessionTasks.delete(sid)
           sessionUsageState.delete(sid)
           sessionFilesState.delete(sid)
+          for (const [requestId, pending] of [...pendingSubagentReads]) {
+            if (pending.sid !== sid) continue
+            clearTimeout(pending.timer)
+            pendingSubagentReads.delete(requestId)
+            pending.resolve({ ok: false, error: 'CLI 已断开' })
+          }
           const prevDetach = detachTimers.get(sid)
           if (prevDetach) clearTimeout(prevDetach)
           detachTimers.set(

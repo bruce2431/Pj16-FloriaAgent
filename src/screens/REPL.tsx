@@ -1614,7 +1614,7 @@ export function REPL({
       const usageState = buildUsageState(messages, mainLoopModel)
       // 2026-11-28 摘要浮层快照（与 usage 同拍）：上下文文件（/files 同源）+ 变更文件（/diff 同源），
       // 网关只做传输；readFileState 是本进程唯一持有处，取数必须在此完成。
-      const filesState = buildFilesState(messages, readFileState.current, getCwd())
+      const filesState = buildFilesState(messages, readFileState.current, getCwd(), tasks)
       void import('../utils/gatewayClient.js')
         .then((m) => {
           if (d) m.notifySessionDelta(d.seq, d.anchorSid, d.messages)
@@ -1628,7 +1628,7 @@ export function REPL({
       void exportConversationToServer(messages, exportSessionId, mode)
     }, 600)
     return () => clearTimeout(id)
-  }, [messages, exportSessionId, screen])
+  }, [messages, exportSessionId, screen, tasks])
 
   // Idle-return dialog: shown when user submits after a long idle gap
   const [idleReturnPending, setIdleReturnPending] = useState<{

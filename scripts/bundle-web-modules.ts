@@ -154,6 +154,8 @@ const PIECES: { file: string; part: number }[] = [
   // 侧边浏览器宿主（2026-11-22）：挂载 browser/SideBrowser 纯组件到 #side-browser + 注册 inline 卡
   // （instanceId=floria-side-browser）；mention-nav 的 chat 文件链接经它开「编辑标签页」内部页。
   // 顶层只有 let 控制器与函数声明，运行期由启动序列的 initSideBrowser 调用。
+  // 浏览器本体（GUI 形态，2026-11-30）：自包含 IIFE，导出顶层 FloriaSideBrowser（mount/parseAddress）。
+  { file: 'feature/side-browser/side-browser.js', part: 1 },
   { file: 'feature/side-browser/side-browser-host.js', part: 1 },
   // 入口（web-src/app.js）：事件绑定段（同区段原含会话壳）与启动序列段。
   { file: '__app__', part: 1 },
