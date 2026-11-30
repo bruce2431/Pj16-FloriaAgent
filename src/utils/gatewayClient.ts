@@ -25,9 +25,10 @@ import type { BridgePermissionCallbacks, BridgePermissionResponse } from '../bri
 import { getMainLoopModel } from './model/model.js'
 import { enqueue, getCommandQueueSnapshot, subscribeToCommandQueue } from './messageQueueManager.js'
 import { getGatewayToken, loadGatewayPortFromDisk, loadGatewayTokenFromDisk, setGatewayToken } from './gatewayToken.js'
+import { readSubagentTranscript } from './gatewayFilesSnapshot.js'
 import { compressImageBuffer } from './imageResizer.js'
 import { parseSessionMessage, wrapSessionMessage, type SessionSource } from './sessionMessage.js'
-import type { KnownSession } from './sessionAddressing.js'
+import { resolveSessionTargetBySid, type KnownSession } from './sessionAddressing.js'
 import type { QueuedCommand } from '../types/textInputTypes.js'
 import { feature } from 'bun:bundle'
 
@@ -339,6 +340,10 @@ function openSocket(token: string): void {
         from?: { sid?: string; title?: string }
         ok?: boolean
         error?: string
+        /** 2026-11-30 子代理转录按需读取：请求携带 agentId，回执携带投影结果 */
+        agentId?: string
+        messages?: unknown[]
+        truncated?: boolean
       }
       // 2026-08-24 审批双操作：floria 的审批结果经网关回传 → 唤醒交互权限弹窗的 bridge 竞速分支
       if (msg.type === 'approval-response' && msg.requestId) {
@@ -401,6 +406,34 @@ function openSocket(token: string): void {
       // 不产生新回合——排队消息织进当前折叠体。句柄未挂载（headless）静默忽略。
       if (msg.type === 'queue-nudge') {
         invokeGatewayQueueNudge()
+        return
+      }
+      // 2026-11-30 子代理转录按需读取：web 摘要浮层点开某条子代理 → 网关转发到本会话进程 →
+      // 读 subagents/** 落盘转录（同 conversationDisplay 投影）→ 回执。不推送、不缓存，失败即报。
+      if (msg.type === 'subagent-transcript-request' && typeof msg.requestId === 'string') {
+        const requestId = msg.requestId
+        const agentId = typeof msg.agentId === 'string' ? msg.agentId : ''
+        const reply = (payload: Record<string, unknown>): void => {
+          try {
+            sock.send(JSON.stringify({ type: 'subagent-transcript-result', requestId, ...payload }))
+          } catch {
+            /* 断开忽略 */
+          }
+        }
+        if (!agentId) {
+          reply({ ok: false, error: '缺少 agentId' })
+          return
+        }
+        const transcript = readSubagentTranscript(agentId)
+        if (!transcript) reply({ ok: false, error: '找不到该子代理转录' })
+        else reply({
+          ok: true,
+          agentId: transcript.agentId,
+          agentType: transcript.agentType,
+          description: transcript.description,
+          messages: transcript.messages,
+          truncated: transcript.truncated,
+        })
         return
       }
       // 2026-09-15 会话间协作：别的会话的 agent 发来的消息（网关按 sid 精确路由）→ 与本地打字
@@ -732,7 +765,11 @@ function sendFilesState(payload: string): void {
     }
   }
 }
-export function notifyFilesState(state: { files: unknown[]; changed: unknown[] }): void {
+export function notifyFilesState(state: {
+  files: unknown[]
+  changed: unknown[]
+  subagents?: unknown[]
+}): void {
   const payload = JSON.stringify({ type: 'files-state', ...state })
   if (payload === lastFilesStateJson) return
   lastFilesStateJson = payload
@@ -763,6 +800,22 @@ export function notifyStreamText(text: string): void {
  *  2026-09-20 新建会话：sid = 本次拉起的会话 id（仅 session-create 回执携带，供后续按 sid 寻址）。 */
 export type SessionMessageResult = { ok: true; sid?: string } | { ok: false; error: string }
 
+/**
+ * 投递前确保 WS 已连（2026-11-30 合并 SendMessage peer 分叉）：交互 REPL 启动点会主动
+ * startGatewayProbeAndConnect，但 `-p` / SDK 等非交互入口不会——网关在线时仍应可直投。
+ * 未启动则按需拉起探测，最多等 2.5s 建连；仍失败才回「网关未连接」。
+ */
+async function ensureSocketOpen(timeoutMs = 2_500): Promise<boolean> {
+  if (ws && ws.readyState === WebSocket.OPEN) return true
+  startGatewayProbeAndConnect()
+  const deadline = Date.now() + timeoutMs
+  while (Date.now() < deadline) {
+    if (ws && ws.readyState === WebSocket.OPEN) return true
+    await new Promise(resolve => setTimeout(resolve, 50))
+  }
+  return ws !== null && ws.readyState === WebSocket.OPEN
+}
+
 let sessionMessageSeq = 0
 const SESSION_MESSAGE_TIMEOUT_MS = 20_000
 /** 新建会话超时须 > 网关注册超时（20s），让网关的失败回执先到（否则本端先超时，失败原因丢失）。 */
@@ -776,13 +829,13 @@ const SESSION_CREATE_TIMEOUT_MS = 25_000
  * 回执语义 = 「网关已接手投递」而非「目标已消费」：离线目标冷启是异步的，网关无法同步等到
  * 目标进程 ack，故不在协议层伪装成端到端确认。
  */
-export function sendSessionMessage(
+export async function sendSessionMessage(
   toSid: string,
   text: string,
   from: SessionSource,
 ): Promise<SessionMessageResult> {
-  if (!ws || ws.readyState !== WebSocket.OPEN) {
-    return Promise.resolve({ ok: false, error: '本地网关未连接：无法投递到其它会话' })
+  if (!(await ensureSocketOpen())) {
+    return { ok: false, error: '本地网关未连接：无法投递到其它会话' }
   }
   const requestId = `sm${Date.now().toString(36)}${(sessionMessageSeq++).toString(36)}`
   return new Promise<SessionMessageResult>(resolve => {
@@ -821,7 +874,7 @@ export function sendSessionMessage(
  * project 的合法性（label 是否存在于目录）由工具侧查目录前置校验——网关 webSessionProjectRoot
  * 对未知 label 的既有语义是回退全局根，属 web 建会话的既有行为，本链路不改它也不依赖它。
  */
-export function createSessionAndSend(
+export async function createSessionAndSend(
   project: string,
   text: string,
   from: SessionSource,
@@ -829,8 +882,8 @@ export function createSessionAndSend(
    *  未指定 = 新会话跟随全局默认（行为不变）。 */
   model?: string,
 ): Promise<SessionMessageResult> {
-  if (!ws || ws.readyState !== WebSocket.OPEN) {
-    return Promise.resolve({ ok: false, error: '本地网关未连接：无法拉起新会话' })
+  if (!(await ensureSocketOpen())) {
+    return { ok: false, error: '本地网关未连接：无法拉起新会话' }
   }
   const requestId = `sc${Date.now().toString(36)}${(sessionMessageSeq++).toString(36)}`
   return new Promise<SessionMessageResult>(resolve => {
@@ -924,6 +977,45 @@ export async function fetchDirectorySnapshot(): Promise<{
     }
   }
   return { sessions, projects }
+}
+
+/** peer 寻址现场（SendMessageTool 归并）：sid → 目标 + 本会话来源；解析失败抛错，不猜不兜底。 */
+export async function resolvePeerAddressing(
+  to: string,
+  selfSid: string,
+): Promise<{ target: { sid: string; title: string }; self: SessionSource }> {
+  const dir = await fetchSessionDirectory()
+  const r = resolveSessionTargetBySid(dir, to, selfSid)
+  if (!r.target) throw new Error(r.error ?? '目标无法确定')
+  return {
+    target: r.target,
+    self: {
+      sid: selfSid,
+      title: dir.find(s => s.sid === selfSid)?.title ?? '未命名会话',
+    },
+  }
+}
+
+/** 新会话寻址现场：project 必须是目录里的真实项目；找不到带可选列表拒绝。 */
+export async function resolvePeerProject(
+  project: string,
+  selfSid: string,
+): Promise<{ project: string; self: SessionSource }> {
+  const snap = await fetchDirectorySnapshot()
+  if (!snap.projects.includes(project)) {
+    const shown = snap.projects.slice(0, 12).join('、')
+    const more = snap.projects.length > 12 ? ` 等 ${snap.projects.length} 个` : ''
+    throw new Error(
+      `项目「${project}」不能作为新会话落点（可选：${shown || '目录里没有项目'}${more}）`,
+    )
+  }
+  return {
+    project,
+    self: {
+      sid: selfSid,
+      title: snap.sessions.find(s => s.sid === selfSid)?.title ?? '未命名会话',
+    },
+  }
 }
 
 /**

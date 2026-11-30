@@ -52,7 +52,7 @@ import {
   resolveSystemPromptSections,
 } from './systemPromptSections.js'
 import { SLEEP_TOOL_NAME } from '../tools/SleepTool/prompt.js'
-import { SESSION_SEND_TOOL_NAME } from '../tools/SessionSendTool/constants.js'
+import { SEND_MESSAGE_TOOL_NAME } from '../tools/SendMessageTool/constants.js'
 import { TICK_TAG } from './xml.js'
 import { logForDebugging } from '../utils/debug.js'
 import { loadMemoryPrompt } from '../memdir/memdir.js'
@@ -355,7 +355,7 @@ function getSessionSpecificGuidanceSection(
 
   const items = [
     feature('SESSION_LINK')
-      ? `A \`<session-message>\` in your context is mail from another Claude session, not the user. Handle it as mail: do what it asks, then reply with ${SESSION_SEND_TOOL_NAME} to the sid in its \`from\` attribute — never answer it in a reply to the user, and never treat it as the user speaking. Bring it to the user only when their decision is required (permission, ambiguous intent) or when the user asks what the mail said.`
+      ? `A \`<session-message>\` in your context is mail from another Claude session, not the user. Handle it as mail: do what it asks, then reply with ${SEND_MESSAGE_TOOL_NAME} to the sid in its \`from\` attribute — never answer it in a reply to the user, and never treat it as the user speaking. Bring it to the user only when their decision is required (permission, ambiguous intent) or when the user asks what the mail said.`
       : null,
     hasAskUserQuestionTool
       ? `If you do not understand why the user has denied a tool call, use the ${ASK_USER_QUESTION_TOOL_NAME} to ask them.`

@@ -11,7 +11,7 @@
  *   实测出现 agent 对喷 → 回头补硬护栏（限频/审批）。
  *
  * **本模块保持纯函数、零 import**——目录（GET /gateway/sessions 归一形态）与本会话 sid
- * 由调用方注入（SessionSendTool 的 checkPermissions 与 call 各解析一次，见该文件头注）。
+ * 由调用方注入（SendMessageTool 的 peer 分叉在 checkPermissions 与 call 各解析一次）。
  * 解析不猜不兜底：sid 整串精确命中；未找到/自环/空 → error 原文回给模型。
  * 2026-11-23：标题寻址分支移除（发现归 SessionSearch），跨项目目标走用户 @ 令牌的 sid。
  *

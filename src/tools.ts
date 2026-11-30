@@ -75,16 +75,6 @@ const getTeamDeleteTool = () =>
 const getSendMessageTool = () =>
   require('./tools/SendMessageTool/SendMessageTool.js')
     .SendMessageTool as typeof import('./tools/SendMessageTool/SendMessageTool.js').SendMessageTool
-// 2026-09-15 会话间协作（session_send）：与 SendMessageTool 同法懒加载（打破 tools.ts 循环依赖），
-// 生效判据在工具自身 isEnabled（feature('SESSION_LINK')）——此处无条件登记，同 getSendMessageTool。
-const getSessionSendTool = () =>
-  require('./tools/SessionSendTool/SessionSendTool.js')
-    .SessionSendTool as typeof import('./tools/SessionSendTool/SessionSendTool.js').SessionSendTool
-// 2026-11-23 会话发现（SessionSearch）：SessionSend 收窄为 sid-only 后的唯一发现入口；
-// 与 SessionSend 同组懒加载、同 feature('SESSION_LINK') 开关。
-const getSessionSearchTool = () =>
-  require('./tools/SessionSearchTool/SessionSearchTool.js')
-    .SessionSearchTool as typeof import('./tools/SessionSearchTool/SessionSearchTool.js').SessionSearchTool
 // 2026-10-11 卡片公开 API（CardCall）：同法懒加载；生效判据在工具自身 isEnabled（feature('CARD_API')）。
 const getCardCallTool = () =>
   require('./tools/CardCallTool/CardCallTool.js')
@@ -143,9 +133,10 @@ const coordinatorModeModule = feature('COORDINATOR_MODE')
 const SnipTool = feature('HISTORY_SNIP')
   ? require('./tools/SnipTool/SnipTool.js').SnipTool
   : null
-const ListPeersTool = feature('UDS_INBOX')
-  ? require('./tools/ListPeersTool/ListPeersTool.js').ListPeersTool
-  : null
+const ListPeersTool =
+  feature('SESSION_LINK') || feature('UDS_INBOX')
+    ? require('./tools/ListPeersTool/ListPeersTool.js').ListPeersTool
+    : null
 // NEURON_RAG: 神经元内置检索/记忆（recall/remember + ops 五件），默认关（显式 --feature=NEURON_RAG 开启）
 const neturonModule = feature('NEURON_RAG')
   ? (require('./tools/neturon/index.js') as typeof import('./tools/neturon/index.js'))
@@ -252,8 +243,6 @@ export function getAllBaseTools(): Tools {
     ...(isEnvTruthy(process.env.ENABLE_LSP_TOOL) ? [LSPTool] : []),
     ...(isWorktreeModeEnabled() ? [EnterWorktreeTool, ExitWorktreeTool] : []),
     getSendMessageTool(),
-    getSessionSearchTool(),
-    getSessionSendTool(),
     getCardCallTool(),
     ...(ListPeersTool ? [ListPeersTool] : []),
     ...(isAgentSwarmsEnabled()

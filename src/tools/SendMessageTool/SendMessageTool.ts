@@ -1,6 +1,6 @@
 import { feature } from 'bun:bundle'
 import { z } from 'zod/v4'
-import { isReplBridgeActive } from '../../bootstrap/state.js'
+import { getSessionId, isReplBridgeActive } from '../../bootstrap/state.js'
 import { getReplBridgeHandle } from '../../bridge/replBridgeHandle.js'
 import type { Tool, ToolUseContext } from '../../Tool.js'
 import { buildTool, type ToolDef } from '../../Tool.js'
@@ -13,13 +13,21 @@ import { isMainSessionTask } from '../../tasks/LocalMainSessionTask.js'
 import { toAgentId } from '../../types/ids.js'
 import { generateRequestId } from '../../utils/agentId.js'
 import { isAgentSwarmsEnabled } from '../../utils/agentSwarmsEnabled.js'
+import { findModelProvider } from '../../utils/credentials/pool.js'
 import { logForDebugging } from '../../utils/debug.js'
 import { errorMessage } from '../../utils/errors.js'
 import { truncate } from '../../utils/format.js'
+import {
+  createSessionAndSend,
+  resolvePeerAddressing,
+  resolvePeerProject,
+  sendSessionMessage,
+} from '../../utils/gatewayClient.js'
 import { gracefulShutdown } from '../../utils/gracefulShutdown.js'
 import { lazySchema } from '../../utils/lazySchema.js'
 import { parseAddress } from '../../utils/peerAddress.js'
 import { semanticBoolean } from '../../utils/semanticBoolean.js'
+import { resolveSendMode, type SendMode } from '../../utils/sessionAddressing.js'
 import { jsonStringify } from '../../utils/slowOperations.js'
 import type { BackendType } from '../../utils/swarm/backends/types.js'
 import { TEAM_LEAD_NAME } from '../../utils/swarm/constants.js'
@@ -64,20 +72,44 @@ const StructuredMessage = lazySchema(() =>
   ]),
 )
 
+/** 独立会话 sid（转录文件名主干，UUID 形态）——与队友名天然区分，作为 peer 寻址判据 */
+const SESSION_SID_RE =
+  /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i
+
+/** 跨会话消息正文上限：消息会成为对方的 user 消息（进上下文），超长无边界载荷对两端都是浪费 */
+const MAX_TEXT_CHARS = 100_000
+
 const inputSchema = lazySchema(() =>
   z.object({
     to: z
       .string()
+      .optional()
       .describe(
-        feature('UDS_INBOX')
-          ? 'Recipient: teammate name, "*" for broadcast, "uds:<socket-path>" for a local peer, or "bridge:<session-id>" for a Remote Control peer (use ListPeers to discover)'
-          : 'Recipient: teammate name, or "*" for broadcast to all teammates',
+        'Recipient: teammate name, "*" for broadcast, "uds:<socket-path>" for a local peer, "bridge:<session-id>" for a Remote Control peer, or a session sid (UUID) for another Floria session (use ListPeers to discover). Omitted only with new_session: true.',
+      ),
+    new_session: z
+      .boolean()
+      .optional()
+      .describe(
+        'true = start a new session with `message` as its first message. Requires project; do not pass to.',
+      ),
+    project: z
+      .string()
+      .optional()
+      .describe(
+        'Project label where the new session lands (one of the session directory groups with scope=project). Required and only valid when new_session: true.',
+      ),
+    model: z
+      .string()
+      .optional()
+      .describe(
+        'Full model name from the credential pool, applied as --model when spawning. Omitted = global default. Only valid when new_session: true.',
       ),
     summary: z
       .string()
       .optional()
       .describe(
-        'A 5-10 word summary shown as a preview in the UI (required when message is a string)',
+        'A 5-10 word summary shown as a preview in the UI (required when message is a string to a teammate)',
       ),
     message: z.union([
       z.string().describe('Plain text message content'),
@@ -88,6 +120,20 @@ const inputSchema = lazySchema(() =>
 type InputSchema = ReturnType<typeof inputSchema>
 
 export type Input = z.infer<InputSchema>
+
+/**
+ * peer 分叉判定（SendMessage 归并 SessionSend）：new_session 相关字段或 UUID sid → 会话链路；
+ * 其余（队友名、"*"、uds:/bridge:）留给既有分支。形状判定统一走 resolveSendMode。
+ */
+function peerMode(input: Input): SendMode | null {
+  const hasNewFields =
+    input.new_session !== undefined ||
+    input.project !== undefined ||
+    input.model !== undefined
+  const to = (input.to ?? '').trim()
+  if (!hasNewFields && !SESSION_SID_RE.test(to)) return null
+  return resolveSendMode(input)
+}
 
 export type MessageRouting = {
   sender: string
@@ -533,7 +579,8 @@ export const SendMessageTool: Tool<InputSchema, SendMessageToolOutput> =
     shouldDefer: true,
 
     isEnabled() {
-      return isAgentSwarmsEnabled()
+      // feature() 是编译期宏，只允许直接出现在 if / 三元条件位（bun:bundle 限制）
+      return isAgentSwarmsEnabled() || (feature('SESSION_LINK') ? true : false)
     },
 
     isReadOnly(input) {
@@ -569,8 +616,11 @@ export const SendMessageTool: Tool<InputSchema, SendMessageToolOutput> =
     },
 
     toAutoClassifierInput(input) {
+      if (input.new_session === true) {
+        return `new session in ${input.project ?? ''}: ${typeof input.message === 'string' ? input.message : ''}`
+      }
       if (typeof input.message === 'string') {
-        return `to ${input.to}: ${input.message}`
+        return `to ${input.to ?? ''}: ${input.message}`
       }
       switch (input.message.type) {
         case 'shutdown_request':
@@ -583,7 +633,39 @@ export const SendMessageTool: Tool<InputSchema, SendMessageToolOutput> =
     },
 
     async checkPermissions(input, _context) {
-      if (feature('UDS_INBOX') && parseAddress(input.to).scheme === 'bridge') {
+      // peer 寻址（跨会话）与 SessionSend 同立场：目录里解析不到就拒绝，不弹审批也不静默放行；
+      // checkPermissions 与 call 各解析一次（目录在用户等待审批期间可能变化）。
+      const peer = peerMode(input)
+      if (peer) {
+        if (peer.kind === 'invalid') {
+          return {
+            behavior: 'deny' as const,
+            message: peer.error,
+            decisionReason: {
+              type: 'safetyCheck' as const,
+              reason: '发送目标无法在会话目录中唯一定位',
+              classifierApprovable: false,
+            },
+          }
+        }
+        try {
+          const selfSid = getSessionId()
+          if (peer.kind === 'existing') await resolvePeerAddressing(peer.to, selfSid)
+          else await resolvePeerProject(peer.project, selfSid)
+        } catch (e) {
+          return {
+            behavior: 'deny' as const,
+            message: errorMessage(e),
+            decisionReason: {
+              type: 'safetyCheck' as const,
+              reason: '发送目标无法在会话目录中唯一定位',
+              classifierApprovable: false,
+            },
+          }
+        }
+        return { behavior: 'allow' as const, updatedInput: input }
+      }
+      if (feature('UDS_INBOX') && parseAddress(input.to ?? '').scheme === 'bridge') {
         return {
           behavior: 'ask' as const,
           message: `Send a message to Remote Control session ${input.to}? It arrives as a user prompt on the receiving Claude (possibly another machine) via Anthropic's servers.`,
@@ -602,14 +684,48 @@ export const SendMessageTool: Tool<InputSchema, SendMessageToolOutput> =
     },
 
     async validateInput(input, _context) {
-      if (input.to.trim().length === 0) {
+      // peer 分叉优先：new_session 形态没有 to；sid 形态只认 UUID 整串。
+      const peer = peerMode(input)
+      if (peer) {
+        if (peer.kind === 'invalid') {
+          return { result: false, message: peer.error, errorCode: 9 }
+        }
+        if (typeof input.message !== 'string') {
+          return {
+            result: false,
+            message:
+              'structured messages cannot be sent cross-session — only plain text',
+            errorCode: 9,
+          }
+        }
+        if (input.message.trim().length === 0) {
+          return { result: false, message: 'message must not be empty', errorCode: 9 }
+        }
+        if (input.message.length > MAX_TEXT_CHARS) {
+          return {
+            result: false,
+            message: `message is too long (${input.message.length} > ${MAX_TEXT_CHARS} chars)`,
+            errorCode: 9,
+          }
+        }
+        if (peer.kind === 'new' && peer.model && !findModelProvider(peer.model)) {
+          return {
+            result: false,
+            message: `model "${peer.model}" 不在凭据池任何供应商模型清单中（可先 GET /gateway/models 查可用清单）`,
+            errorCode: 9,
+          }
+        }
+        return { result: true }
+      }
+      const to = input.to ?? ''
+      if (to.trim().length === 0) {
         return {
           result: false,
           message: 'to must not be empty',
           errorCode: 9,
         }
       }
-      const addr = parseAddress(input.to)
+      const addr = parseAddress(to)
       if (
         (addr.scheme === 'bridge' || addr.scheme === 'uds') &&
         addr.target.trim().length === 0
@@ -620,7 +736,7 @@ export const SendMessageTool: Tool<InputSchema, SendMessageToolOutput> =
           errorCode: 9,
         }
       }
-      if (input.to.includes('@')) {
+      if (to.includes('@')) {
         return {
           result: false,
           message:
@@ -628,7 +744,7 @@ export const SendMessageTool: Tool<InputSchema, SendMessageToolOutput> =
           errorCode: 9,
         }
       }
-      if (feature('UDS_INBOX') && parseAddress(input.to).scheme === 'bridge') {
+      if (feature('UDS_INBOX') && parseAddress(to).scheme === 'bridge') {
         // Structured-message rejection first — it's the permanent constraint.
         // Showing "not connected" first would make the user reconnect only to
         // hit this error on retry.
@@ -656,7 +772,7 @@ export const SendMessageTool: Tool<InputSchema, SendMessageToolOutput> =
       }
       if (
         feature('UDS_INBOX') &&
-        parseAddress(input.to).scheme === 'uds' &&
+        parseAddress(to).scheme === 'uds' &&
         typeof input.message === 'string'
       ) {
         // UDS cross-session send: summary isn't rendered (UI.tsx returns null
@@ -675,14 +791,14 @@ export const SendMessageTool: Tool<InputSchema, SendMessageToolOutput> =
         return { result: true }
       }
 
-      if (input.to === '*') {
+      if (to === '*') {
         return {
           result: false,
           message: 'structured messages cannot be broadcast (to: "*")',
           errorCode: 9,
         }
       }
-      if (feature('UDS_INBOX') && parseAddress(input.to).scheme !== 'other') {
+      if (feature('UDS_INBOX') && parseAddress(to).scheme !== 'other') {
         return {
           result: false,
           message:
@@ -693,7 +809,7 @@ export const SendMessageTool: Tool<InputSchema, SendMessageToolOutput> =
 
       if (
         input.message.type === 'shutdown_response' &&
-        input.to !== TEAM_LEAD_NAME
+        to !== TEAM_LEAD_NAME
       ) {
         return {
           result: false,
@@ -739,8 +855,63 @@ export const SendMessageTool: Tool<InputSchema, SendMessageToolOutput> =
     },
 
     async call(input, context, canUseTool, assistantMessage) {
+      // peer 分叉（SessionSend 归并）：sid 直投 / new_session 拉起，执行前按当下目录重解析一次。
+      const peer = peerMode(input)
+      if (peer && peer.kind !== 'invalid') {
+        if (typeof input.message !== 'string') {
+          return {
+            data: {
+              success: false,
+              message: 'structured messages cannot be sent cross-session — only plain text',
+            },
+          }
+        }
+        const selfSid = getSessionId()
+        try {
+          if (peer.kind === 'existing') {
+            const { target, self } = await resolvePeerAddressing(peer.to, selfSid)
+            const r = await sendSessionMessage(target.sid, input.message, self)
+            if (!r.ok) {
+              return {
+                data: {
+                  success: false,
+                  message: `投递失败：${(r as { error: string }).error}`,
+                },
+              }
+            }
+            return {
+              data: {
+                success: true,
+                message: `已投递给会话「${target.title}」`,
+              },
+            }
+          }
+          const { project, self } = await resolvePeerProject(peer.project, selfSid)
+          const r = await createSessionAndSend(project, input.message, self, peer.model)
+          if (!r.ok) {
+            return {
+              data: {
+                success: false,
+                message: `投递失败：${(r as { error: string }).error}`,
+              },
+            }
+          }
+          return {
+            data: {
+              success: true,
+              message: `已创建会话（项目：${project}${peer.model ? `，模型：${peer.model}` : ''}）sid=${r.sid} 并投递首条消息`,
+            },
+          }
+        } catch (e) {
+          return {
+            data: { success: false, message: `投递失败：${errorMessage(e)}` },
+          }
+        }
+      }
+
+      const to = input.to ?? ''
       if (feature('UDS_INBOX') && typeof input.message === 'string') {
-        const addr = parseAddress(input.to)
+        const addr = parseAddress(to)
         if (addr.scheme === 'bridge') {
           // Re-check handle — checkPermissions blocks on user approval (can be
           // minutes). validateInput's check is stale if the bridge dropped
@@ -750,7 +921,7 @@ export const SendMessageTool: Tool<InputSchema, SendMessageToolOutput> =
             return {
               data: {
                 success: false,
-                message: `Remote Control disconnected before send — cannot deliver to ${input.to}`,
+                message: `Remote Control disconnected before send — cannot deliver to ${to}`,
               },
             }
           }
@@ -767,8 +938,8 @@ export const SendMessageTool: Tool<InputSchema, SendMessageToolOutput> =
             data: {
               success: result.ok,
               message: result.ok
-                ? `“${preview}” → ${input.to}`
-                : `Failed to send to ${input.to}: ${result.error ?? 'unknown'}`,
+                ? `“${preview}” → ${to}`
+                : `Failed to send to ${to}: ${result.error ?? 'unknown'}`,
             },
           }
         }
@@ -783,14 +954,14 @@ export const SendMessageTool: Tool<InputSchema, SendMessageToolOutput> =
             return {
               data: {
                 success: true,
-                message: `“${preview}” → ${input.to}`,
+                message: `“${preview}” → ${to}`,
               },
             }
           } catch (e) {
             return {
               data: {
                 success: false,
-                message: `Failed to send to ${input.to}: ${errorMessage(e)}`,
+                message: `Failed to send to ${to}: ${errorMessage(e)}`,
               },
             }
           }
@@ -799,10 +970,10 @@ export const SendMessageTool: Tool<InputSchema, SendMessageToolOutput> =
 
       // Route to in-process subagent by name or raw agentId before falling
       // through to ambient-team resolution. Stopped agents are auto-resumed.
-      if (typeof input.message === 'string' && input.to !== '*') {
+      if (typeof input.message === 'string' && to !== '*') {
         const appState = context.getAppState()
-        const registered = appState.agentNameRegistry.get(input.to)
-        const agentId = registered ?? toAgentId(input.to)
+        const registered = appState.agentNameRegistry.get(to)
+        const agentId = registered ?? toAgentId(to)
         if (agentId) {
           const task = appState.tasks[agentId]
           if (isLocalAgentTask(task) && !isMainSessionTask(task)) {
@@ -815,7 +986,7 @@ export const SendMessageTool: Tool<InputSchema, SendMessageToolOutput> =
               return {
                 data: {
                   success: true,
-                  message: `Message queued for delivery to ${input.to} at its next tool round.`,
+                  message: `Message queued for delivery to ${to} at its next tool round.`,
                 },
               }
             }
@@ -831,14 +1002,14 @@ export const SendMessageTool: Tool<InputSchema, SendMessageToolOutput> =
               return {
                 data: {
                   success: true,
-                  message: `Agent "${input.to}" was stopped (${task.status}); resumed it in the background with your message. You'll be notified when it finishes. Output: ${result.outputFile}`,
+                  message: `Agent "${to}" was stopped (${task.status}); resumed it in the background with your message. You'll be notified when it finishes. Output: ${result.outputFile}`,
                 },
               }
             } catch (e) {
               return {
                 data: {
                   success: false,
-                  message: `Agent "${input.to}" is stopped (${task.status}) and could not be resumed: ${errorMessage(e)}`,
+                  message: `Agent "${to}" is stopped (${task.status}) and could not be resumed: ${errorMessage(e)}`,
                 },
               }
             }
@@ -858,14 +1029,14 @@ export const SendMessageTool: Tool<InputSchema, SendMessageToolOutput> =
               return {
                 data: {
                   success: true,
-                  message: `Agent "${input.to}" had no active task; resumed from transcript in the background with your message. You'll be notified when it finishes. Output: ${result.outputFile}`,
+                  message: `Agent "${to}" had no active task; resumed from transcript in the background with your message. You'll be notified when it finishes. Output: ${result.outputFile}`,
                 },
               }
             } catch (e) {
               return {
                 data: {
                   success: false,
-                  message: `Agent "${input.to}" is registered but has no transcript to resume. It may have been cleaned up. (${errorMessage(e)})`,
+                  message: `Agent "${to}" is registered but has no transcript to resume. It may have been cleaned up. (${errorMessage(e)})`,
                 },
               }
             }
@@ -874,19 +1045,19 @@ export const SendMessageTool: Tool<InputSchema, SendMessageToolOutput> =
       }
 
       if (typeof input.message === 'string') {
-        if (input.to === '*') {
+        if (to === '*') {
           return handleBroadcast(input.message, input.summary, context)
         }
-        return handleMessage(input.to, input.message, input.summary, context)
+        return handleMessage(to, input.message, input.summary, context)
       }
 
-      if (input.to === '*') {
+      if (to === '*') {
         throw new Error('structured messages cannot be broadcast')
       }
 
       switch (input.message.type) {
         case 'shutdown_request':
-          return handleShutdownRequest(input.to, input.message.reason, context)
+          return handleShutdownRequest(to, input.message.reason, context)
         case 'shutdown_response':
           if (input.message.approve) {
             return handleShutdownApproval(input.message.request_id, context)
@@ -898,13 +1069,13 @@ export const SendMessageTool: Tool<InputSchema, SendMessageToolOutput> =
         case 'plan_approval_response':
           if (input.message.approve) {
             return handlePlanApproval(
-              input.to,
+              to,
               input.message.request_id,
               context,
             )
           }
           return handlePlanRejection(
-            input.to,
+            to,
             input.message.request_id,
             input.message.feedback ?? 'Plan needs revision',
             context,

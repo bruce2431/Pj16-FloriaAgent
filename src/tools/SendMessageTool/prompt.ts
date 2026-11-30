@@ -3,6 +3,21 @@ import { feature } from 'bun:bundle'
 export const DESCRIPTION = 'Send a message to another agent'
 
 export function getPrompt(): string {
+  const sessionRow = feature('SESSION_LINK')
+    ? `\n| \`"<session-sid>"\` | Another Floria session (use \`ListPeers\` to discover its sid) |`
+    : ''
+  const sessionSection = feature('SESSION_LINK')
+    ? `\n\n## Cross-session
+
+Use \`ListPeers\` to discover sessions, then send by sid:
+
+\`\`\`json
+{"to": "a8997f9e-f71b-44d9-b39a-85c9504c0718", "message": "what branch are you on?"}
+{"new_session": true, "project": "<project label>", "message": "first task for the new session"}
+\`\`\`
+
+\`new_session\` spawns a brand-new session in \`project\` (optional \`model\`) and delivers \`message\` as its first prompt; the result carries the new sid. Omit \`to\` in that form. Cross-session messages must be plain text. **To reply to an incoming message, copy its \`from\` sid as your \`to\`.**`
+    : ''
   const udsRow = feature('UDS_INBOX')
     ? `\n| \`"uds:/path/to.sock"\` | Local Floria session's socket (same machine; use \`ListPeers\`) |
 | \`"bridge:session_..."\` | Remote Control peer session (cross-machine; use \`ListPeers\`) |`
@@ -31,9 +46,9 @@ Send a message to another agent.
 | \`to\` | |
 |---|---|
 | \`"researcher"\` | Teammate by name |
-| \`"*"\` | Broadcast to all teammates — expensive (linear in team size), use only when everyone genuinely needs it |${udsRow}
+| \`"*"\` | Broadcast to all teammates — expensive (linear in team size), use only when everyone genuinely needs it |${sessionRow}${udsRow}
 
-Your plain text output is NOT visible to other agents — to communicate, you MUST call this tool. Messages from teammates are delivered automatically; you don't check an inbox. Refer to teammates by name, never by UUID. When relaying, don't quote the original — it's already rendered to the user.${udsSection}
+Your plain text output is NOT visible to other agents — to communicate, you MUST call this tool. Messages from teammates are delivered automatically; you don't check an inbox. Refer to teammates by name, never by UUID. When relaying, don't quote the original — it's already rendered to the user.${sessionSection}${udsSection}
 
 ## Protocol responses (legacy)
 
