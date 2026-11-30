@@ -314,10 +314,11 @@ export function getRelativeSettingsFilePathForSource(
 export function getSettingsForSource(
   source: SettingSource,
 ): SettingsJson | null {
-  const cached = getCachedSettingsForSource(source)
+  const root = getOriginalCwd()
+  const cached = getCachedSettingsForSource(source, root)
   if (cached !== undefined) return cached
   const result = getSettingsForSourceUncached(source)
-  setCachedSettingsForSource(source, result)
+  setCachedSettingsForSource(source, root, result)
   return result
 }
 
@@ -859,8 +860,10 @@ export function getSettingsWithSources(): SettingsWithSources {
  * @returns Merged settings and all validation errors encountered
  */
 export function getSettingsWithErrors(): SettingsWithErrors {
-  // Use cached result if available
-  const cached = getSessionSettingsCache()
+  // Key by effective project root — concurrent teammates anchored to
+  // different projects must not share one merged settings result.
+  const root = getOriginalCwd()
+  const cached = getSessionSettingsCache(root)
   if (cached !== null) {
     return cached
   }
@@ -868,7 +871,7 @@ export function getSettingsWithErrors(): SettingsWithErrors {
   // Load from disk and cache the result
   const result = loadSettingsFromDisk()
   profileCheckpoint('loadSettingsFromDisk_end')
-  setSessionSettingsCache(result)
+  setSessionSettingsCache(root, result)
   return result
 }
 

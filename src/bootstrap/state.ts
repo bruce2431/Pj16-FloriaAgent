@@ -4,6 +4,7 @@ import type { logs } from '@opentelemetry/api-logs'
 import type { LoggerProvider } from '@opentelemetry/sdk-logs'
 import type { MeterProvider } from '@opentelemetry/sdk-metrics'
 import type { BasicTracerProvider } from '@opentelemetry/sdk-trace-base'
+import { AsyncLocalStorage } from 'async_hooks'
 import { realpathSync } from 'fs'
 import sumBy from 'lodash-es/sumBy.js'
 import { cwd } from 'process'
@@ -494,12 +495,43 @@ export const onSessionSwitch = sessionSwitched.subscribe
  * the session was created in the current project (common case — derive from
  * originalCwd). See `switchSession()`.
  */
+/**
+ * Per-async-context session roots. In-process teammates run under a target
+ * project's cwd while sharing the leader's process, so the three roots that
+ * anchor session identity must follow the async context rather than the
+ * process-global STATE. All fields optional: `runWithCwdOverride` sets only
+ * `cwd`; teammates set all three.
+ */
+export type SessionRootOverride = {
+  cwd?: string
+  projectRoot?: string
+  originalCwd?: string
+}
+
+const sessionRootStorage = new AsyncLocalStorage<SessionRootOverride>()
+
+export function runWithSessionRoot<T>(
+  roots: SessionRootOverride,
+  fn: () => T,
+): T {
+  return sessionRootStorage.run(roots, fn)
+}
+
+export function getSessionRootOverride(): SessionRootOverride | undefined {
+  return sessionRootStorage.getStore()
+}
+
 export function getSessionProjectDir(): string | null {
+  // A teammate anchored to another project must not inherit the leader's
+  // resumed-session project dir; let callers derive from originalCwd.
+  if (sessionRootStorage.getStore()?.originalCwd) {
+    return null
+  }
   return STATE.sessionProjectDir
 }
 
 export function getOriginalCwd(): string {
-  return STATE.originalCwd
+  return sessionRootStorage.getStore()?.originalCwd ?? STATE.originalCwd
 }
 
 /**
@@ -510,7 +542,7 @@ export function getOriginalCwd(): string {
  * Use for project identity (history, skills, sessions) not file operations.
  */
 export function getProjectRoot(): string {
-  return STATE.projectRoot
+  return sessionRootStorage.getStore()?.projectRoot ?? STATE.projectRoot
 }
 
 export function setOriginalCwd(cwd: string): void {

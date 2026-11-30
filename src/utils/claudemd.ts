@@ -1072,6 +1072,10 @@ export const getMemoryFiles = memoize(
 
     return result
   },
+  // Key on the effective project so concurrent leaders/teammates anchored to
+  // different projects never share one CLAUDE.md/rules result.
+  (forceIncludeExternal: boolean = false) =>
+    `${getOriginalCwd()}\u0000${forceIncludeExternal}`,
 )
 
 function isInstructionsMemoryType(

@@ -1,6 +1,10 @@
 import memoize from 'lodash-es/memoize.js'
 import { basename, dirname, join } from 'path'
-import { getInlinePlugins, getSessionId } from '../../bootstrap/state.js'
+import {
+  getInlinePlugins,
+  getOriginalCwd,
+  getSessionId,
+} from '../../bootstrap/state.js'
 import type { Command } from '../../types/command.js'
 import { getPluginErrorMessage } from '../../types/plugin.js'
 import {
@@ -674,7 +678,7 @@ export const getPluginCommands = memoize(async (): Promise<Command[]> => {
   const allCommands = perPluginCommands.flat()
   logForDebugging(`Total plugin commands loaded: ${allCommands.length}`)
   return allCommands
-})
+}, () => getOriginalCwd())
 
 export function clearPluginCommandCache(): void {
   getPluginCommands.cache?.clear?.()
@@ -939,7 +943,7 @@ export const getPluginSkills = memoize(async (): Promise<Command[]> => {
   const allSkills = perPluginSkills.flat()
   logForDebugging(`Total plugin skills loaded: ${allSkills.length}`)
   return allSkills
-})
+}, () => getOriginalCwd())
 
 export function clearPluginSkillsCache(): void {
   getPluginSkills.cache?.clear?.()

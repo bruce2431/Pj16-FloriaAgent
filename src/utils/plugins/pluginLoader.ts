@@ -3199,9 +3199,14 @@ export const loadAllPlugins = memoize(async (): Promise<PluginLoadResult> => {
   // getAgentDefinitionsWithOverrides() — which now call
   // loadAllPluginsCacheOnly — see just-cloned plugins instead of reading
   // an installed_plugins.json that nothing writes mid-session.
-  loadAllPluginsCacheOnly.cache?.set(undefined, Promise.resolve(result))
+  loadAllPluginsCacheOnly.cache?.set(
+    getOriginalCwd(),
+    Promise.resolve(result),
+  )
   return result
-})
+  // Keyed by effective project root: plugin discovery walks the project's
+  // .claude/skills dirs, so teammates anchored elsewhere need their own entry.
+}, () => getOriginalCwd())
 
 /**
  * Cache-only variant of loadAllPlugins.
@@ -3239,6 +3244,7 @@ export const loadAllPluginsCacheOnly = memoize(
       loadPluginsFromMarketplaces({ cacheOnly: true }),
     )
   },
+  () => getOriginalCwd(),
 )
 
 /**

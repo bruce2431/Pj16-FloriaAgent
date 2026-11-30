@@ -1,5 +1,6 @@
 import memoize from 'lodash-es/memoize.js'
 import { basename } from 'path'
+import { getOriginalCwd } from '../../bootstrap/state.js'
 import { isAutoMemoryEnabled } from '../../memdir/paths.js'
 import type { AgentColorName } from '../../tools/AgentTool/agentColorManager.js'
 import {
@@ -341,6 +342,7 @@ export const loadPluginAgents = memoize(
     logForDebugging(`Total plugin agents loaded: ${allAgents.length}`)
     return allAgents
   },
+  () => getOriginalCwd(),
 )
 
 export function clearPluginAgentCache(): void {

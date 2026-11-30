@@ -25,7 +25,11 @@ import type { BridgePermissionCallbacks, BridgePermissionResponse } from '../bri
 import { getMainLoopModel } from './model/model.js'
 import { enqueue, getCommandQueueSnapshot, subscribeToCommandQueue } from './messageQueueManager.js'
 import { getGatewayToken, loadGatewayPortFromDisk, loadGatewayTokenFromDisk, setGatewayToken } from './gatewayToken.js'
-import { readSubagentTranscript } from './gatewayFilesSnapshot.js'
+import { readSubagentTranscript, readTeammateTranscriptFromDisk } from './gatewayFilesSnapshot.js'
+import {
+  getTeammateProjectDirs,
+  readTeammateTranscript,
+} from '../bridge/teammateTranscriptHandle.js'
 import { compressImageBuffer } from './imageResizer.js'
 import { parseSessionMessage, wrapSessionMessage, type SessionSource } from './sessionMessage.js'
 import { resolveSessionTargetBySid, type KnownSession } from './sessionAddressing.js'
@@ -424,8 +428,14 @@ function openSocket(token: string): void {
           reply({ ok: false, error: '缺少 agentId' })
           return
         }
-        const transcript = readSubagentTranscript(agentId)
-        if (!transcript) reply({ ok: false, error: '找不到该子代理转录' })
+        // 组员优先（活任务镜像）→ 组员落盘转录（任务表回收后仍可读；跨 cwd 组员的
+        // 转录在其目标项目目录，由 REPL 供给目录）→ 子代理磁盘转录。
+        const extraDirs = getTeammateProjectDirs()
+        const transcript =
+          readTeammateTranscript(agentId) ??
+          readTeammateTranscriptFromDisk(agentId, extraDirs) ??
+          readSubagentTranscript(agentId, extraDirs)
+        if (!transcript) reply({ ok: false, error: '找不到该组员/子代理转录' })
         else reply({
           ok: true,
           agentId: transcript.agentId,
@@ -769,6 +779,7 @@ export function notifyFilesState(state: {
   files: unknown[]
   changed: unknown[]
   subagents?: unknown[]
+  teammates?: unknown[]
 }): void {
   const payload = JSON.stringify({ type: 'files-state', ...state })
   if (payload === lastFilesStateJson) return

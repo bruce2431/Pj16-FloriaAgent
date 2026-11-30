@@ -4,6 +4,8 @@ import {
   getAdditionalDirectoriesForClaudeMd,
   setCachedClaudeMdContent,
 } from './bootstrap/state.js'
+import { getCwd } from './utils/cwd.js'
+import { getOriginalCwd } from './bootstrap/state.js'
 import { getLocalISODate } from './constants/common.js'
 import {
   filterInjectedMemoryFiles,
@@ -108,7 +110,7 @@ export const getGitStatus = memoize(async (): Promise<string | null> => {
     logError(error)
     return null
   }
-})
+}, () => getCwd())
 
 /**
  * This context is prepended to each conversation, and cached for the duration of the conversation.
@@ -147,6 +149,7 @@ export const getSystemContext = memoize(
         : {}),
     }
   },
+  () => getCwd(),
 )
 
 /**
@@ -186,4 +189,5 @@ export const getUserContext = memoize(
       currentDate: `Today's date is ${getLocalISODate()}.`,
     }
   },
+  () => getOriginalCwd(),
 )

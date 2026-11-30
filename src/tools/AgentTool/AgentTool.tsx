@@ -4,7 +4,8 @@ import { buildTool, type ToolDef, toolMatchesName } from 'src/Tool.js';
 import type { Message as MessageType, NormalizedUserMessage } from 'src/types/message.js';
 import { getQuerySourceForAgent } from 'src/utils/promptCategory.js';
 import { z } from 'zod/v4';
-import { clearInvokedSkillsForAgent, getSdkAgentProgressSummariesEnabled } from '../../bootstrap/state.js';
+import { clearInvokedSkillsForAgent, getSdkAgentProgressSummariesEnabled, getSessionRootOverride, runWithSessionRoot } from '../../bootstrap/state.js';
+import { resolveAgentCwd } from '../../utils/config.js';
 import { enhanceSystemPromptWithEnvDetails, getSystemPrompt } from '../../constants/prompts.js';
 import { isCoordinatorMode } from '../../coordinator/coordinatorMode.js';
 import { startAgentSummarization } from '../../services/AgentSummary/agentSummary.js';
@@ -108,7 +109,7 @@ const fullInputSchema = lazySchema(() => {
 // type, but call() destructures via the explicit AgentToolInput type below
 // which always includes all optional fields.
 export const inputSchema = lazySchema(() => {
-  const schema = feature('KAIROS') ? fullInputSchema() : fullInputSchema().omit({
+  const schema = feature('AGENT_CWD') ? fullInputSchema() : fullInputSchema().omit({
     cwd: true
   });
 
@@ -279,6 +280,13 @@ export const AgentTool = buildTool({
       throw new Error('In-process teammates cannot spawn background agents. Use run_in_background=false for synchronous subagents.');
     }
 
+    // Explicit cwd override (`AGENT_CWD`): resolve and validate once, early,
+    // so the teammate-spawn path and the subagent path share one path. An
+    // overridden agent gets the target project's full context
+    // (cwd/projectRoot/originalCwd), so the target must exist and stay inside
+    // the trusted workspace — otherwise it could read arbitrary files.
+    const resolvedCwd = resolveAgentCwd(cwd, isolation, getCwd());
+
     // Check if this is a multi-agent spawn request
     // Spawn is triggered when team_name is set (from param or context) and name is provided
     if (teamName && name) {
@@ -296,6 +304,7 @@ export const AgentTool = buildTool({
         plan_mode_required: spawnMode === 'plan',
         model: model ?? agentDef?.model,
         agent_type: subagent_type,
+        cwd: resolvedCwd,
         invokingRequestId: assistantMessage?.requestId
       }, toolUseContext);
 
@@ -429,6 +438,11 @@ export const AgentTool = buildTool({
 
     // Resolve effective isolation mode (explicit param overrides agent def)
     const effectiveIsolation = isolation ?? selectedAgent.isolation;
+    // An agent definition can carry isolation: worktree even when the caller
+    // passed only `cwd` — reject the combination here, after the def resolved.
+    if (resolvedCwd !== undefined && effectiveIsolation === 'worktree') {
+      throw new Error(`Agent ${selectedAgent.agentType} uses worktree isolation, which cannot be combined with an explicit cwd.`);
+    }
 
     // Remote isolation: delegate to CCR. Gated ant-only — the guard enables
     // dead code elimination of the entire block for external builds.
@@ -621,7 +635,7 @@ export const AgentTool = buildTool({
       // returns the override path.
       override: isForkPath ? {
         systemPrompt: forkParentSystemPrompt
-      } : enhancedSystemPrompt && !worktreeInfo && !cwd ? {
+      } : enhancedSystemPrompt && !worktreeInfo && !resolvedCwd ? {
         systemPrompt: asSystemPrompt(enhancedSystemPrompt)
       } : undefined,
       availableTools: isForkPath ? toolUseContext.options.tools : workerTools,
@@ -635,10 +649,29 @@ export const AgentTool = buildTool({
       description
     };
 
-    // Helper to wrap execution with a cwd override: explicit cwd arg (KAIROS)
-    // takes precedence over worktree isolation path.
-    const cwdOverridePath = cwd ?? worktreeInfo?.worktreePath;
-    const wrapWithCwd = <T,>(fn: () => T): T => cwdOverridePath ? runWithCwdOverride(cwdOverridePath, fn) : fn();
+    // Helper to wrap execution with a session-root override.
+    // - Explicit cwd (`AGENT_CWD`) switches the *whole* project context
+    //   (cwd/projectRoot/originalCwd) so the agent reads the target project's
+    //   CLAUDE.md, settings, rules, skills and auto-memory, and writes its
+    //   transcript there.
+    // - Worktree isolation swaps only cwd, keeping the parent project's
+    //   context so nothing reloads from a fresh (possibly empty) root.
+    // Explicit cwd wins if both are somehow present (they're validated as
+    // mutually exclusive above).
+    const wrapWithCwd = <T,>(fn: () => T): T => {
+      if (resolvedCwd) {
+        return runWithSessionRoot({
+          ...getSessionRootOverride(),
+          cwd: resolvedCwd,
+          projectRoot: resolvedCwd,
+          originalCwd: resolvedCwd
+        }, fn);
+      }
+      if (worktreeInfo?.worktreePath) {
+        return runWithCwdOverride(worktreeInfo.worktreePath, fn);
+      }
+      return fn();
+    };
 
     // Helper to clean up worktree after agent completes
     const cleanupWorktreeIfNeeded = async (): Promise<{

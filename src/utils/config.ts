@@ -1,9 +1,9 @@
 import { feature } from 'bun:bundle'
 import { randomBytes } from 'crypto'
-import { unwatchFile, watchFile } from 'fs'
+import { existsSync, statSync, unwatchFile, watchFile } from 'fs'
 import memoize from 'lodash-es/memoize.js'
 import pickBy from 'lodash-es/pickBy.js'
-import { basename, dirname, join, resolve } from 'path'
+import { basename, dirname, isAbsolute, join, normalize, resolve } from 'path'
 import { getOriginalCwd, getSessionTrustAccepted } from '../bootstrap/state.js'
 import { getAutoMemEntrypoint } from '../memdir/paths.js'
 import { logEvent } from '../services/analytics/index.js'
@@ -759,6 +759,35 @@ function computeTrustDialogAccepted(): boolean {
  * the memoized project path — use when the target dir differs from cwd (e.g.
  * /assistant installing into a user-typed path).
  */
+/**
+ * Agent 工具的 cwd 覆盖校验（跨项目组员/子 agent）：解析绝对路径 →
+ * 存在且为目录 → 落在受信任工作区内。与 isolation:'worktree' 互斥
+ * （worktree 已选定工作目录）。返回规范化后的绝对路径；未传则返回 undefined。
+ */
+export function resolveAgentCwd(
+  cwd: string | undefined,
+  isolation: 'worktree' | 'remote' | undefined,
+  baseCwd: string,
+): string | undefined {
+  if (cwd === undefined) return undefined
+  if (isolation === 'worktree') {
+    throw new Error(
+      '`cwd` 与 `isolation: "worktree"` 互斥——worktree 已选定工作目录。',
+    )
+  }
+  const candidate = isAbsolute(cwd) ? normalize(cwd) : resolve(baseCwd, cwd)
+  if (!existsSync(candidate) || !statSync(candidate).isDirectory()) {
+    throw new Error(`cwd 不存在或不是目录：${candidate}`)
+  }
+  const resolved = resolve(candidate)
+  if (!isPathTrusted(resolved)) {
+    throw new Error(
+      `cwd 在受信任工作区之外：${resolved}。先加入 additionalWorkingDirectories，或在受信任的项目根内运行。`,
+    )
+  }
+  return resolved
+}
+
 export function isPathTrusted(dir: string): boolean {
   // Same marker-over-path precedence as computeTrustDialogAccepted.
   if (isUnderPortableRoot(resolve(dir))) return true
@@ -1609,7 +1638,9 @@ export const getProjectPathForConfig = memoize((): string => {
 
   // Not in a git repo
   return normalizePathForConfigKey(resolve(originalCwd))
-})
+  // Key by effective project root so in-process teammates anchored elsewhere
+  // resolve their own project config entry, not the leader's.
+}, () => resolve(getOriginalCwd()))
 
 export function getCurrentProjectConfig(): ProjectConfig {
   if (process.env.NODE_ENV === 'test') {

@@ -16,6 +16,7 @@ const compile = args.includes('--compile')
 const dev = args.includes('--dev')
 
 const fullExperimentalFeatures = [
+  'AGENT_CWD',
   'AGENT_MEMORY_SNAPSHOT',
   'AGENT_TRIGGERS',
   'AGENT_TRIGGERS_REMOTE',
@@ -94,7 +95,10 @@ function getVersionChangelog(): string {
 // tools.ts 登记 + CardCallTool.isEnabled()（feature('CARD_API')）；无浏览器在场时 list 返回空、call 明确报错。
 // VOICE_MODE（/voice 等语音 UI）默认关：voice_stream 后端随 OAuth 移除已不可用，flag 仅剩 UI/按键编排，
 // 需显式 --feature=VOICE_MODE 才编入。
-const defaultFeatures = ['BUILTIN_EXPLORE_PLAN_AGENTS', 'PRIVATE_GATEWAY', 'REACTIVE_COMPACT', 'SESSION_LINK', 'CARD_API']
+// AGENT_CWD（跨 cwd 组员/子 agent：Agent 工具 cwd 参数 + 会话根覆盖）进默认特性——
+// 组员须与该 cwd 的 peer 行为一致（读目标项目 CLAUDE.md/settings/rules/skills/memory，
+// 转录落目标项目），是 Pj16 多项目协作的基础能力，无需专用 flag 构建即可实测。
+const defaultFeatures = ['AGENT_CWD', 'BUILTIN_EXPLORE_PLAN_AGENTS', 'PRIVATE_GATEWAY', 'REACTIVE_COMPACT', 'SESSION_LINK', 'CARD_API']
 const featureSet = new Set(defaultFeatures)
 // 显式 --feature=X 的代号集合：用于输出 exe 以 feature 代号命名（feature 构建不复用默认 cli-dev 名，避免互相覆盖）
 const explicitFeatures = new Set<string>()

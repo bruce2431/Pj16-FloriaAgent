@@ -11,6 +11,10 @@
 
 import { feature } from 'bun:bundle'
 import type { ContentBlockParam } from '@anthropic-ai/sdk/resources/messages.mjs'
+import {
+  getSessionRootOverride,
+  runWithSessionRoot,
+} from '../../bootstrap/state.js'
 import { getSystemPrompt } from '../../constants/prompts.js'
 import { TEAMMATE_MESSAGE_TAG } from '../../constants/xml.js'
 import type { CanUseToolFn } from '../../hooks/useCanUseTool.js'
@@ -485,6 +489,11 @@ export type InProcessRunnerConfig = {
   abortController: AbortController
   /** Optional model override for this teammate */
   model?: string
+  /** Effective project root. When set (and different from the leader's), the
+   *  runner wraps execution in a session-root override so the teammate reads
+   *  that project's CLAUDE.md/settings/rules/skills/memory and writes its
+   *  transcript there. Undefined = inherit the leader's project. */
+  cwd?: string
   /** Optional system prompt override for this teammate */
   systemPrompt?: string
   /** How to apply the system prompt: 'replace' or 'append' to default */
@@ -1546,7 +1555,21 @@ export function startInProcessTeammate(config: InProcessRunnerConfig): void {
   // the full config object (including toolUseContext) while the promise is
   // pending - which can be hours for a long-running teammate.
   const agentId = config.identity.agentId
-  void runInProcessTeammate(config).catch(error => {
+  const root = config.cwd
+  // Scope the teammate's entire execution to its project root. AsyncLocal-
+  // Storage carries the store through every await in the run, so each
+  // getOriginalCwd()/getProjectRoot()/getCwd() read inside resolves to the
+  // target project: it loads that project's CLAUDE.md/settings/rules/skills/
+  // plugins/auto-memory and writes its transcript there, exactly like a peer
+  // session in that cwd.
+  const run = (): Promise<InProcessRunnerResult> => runInProcessTeammate(config)
+  const started = root
+    ? runWithSessionRoot(
+        { ...getSessionRootOverride(), cwd: root, projectRoot: root, originalCwd: root },
+        run,
+      )
+    : run()
+  void started.catch(error => {
     logForDebugging(`[inProcessRunner] Unhandled error in ${agentId}: ${error}`)
   })
 }

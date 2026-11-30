@@ -1,5 +1,6 @@
 import memoize from 'lodash-es/memoize.js'
 import { basename } from 'path'
+import { getOriginalCwd } from '../../bootstrap/state.js'
 import type { OutputStyleConfig } from '../../constants/outputStyles.js'
 import { getPluginErrorMessage } from '../../types/plugin.js'
 import { logForDebugging } from '../debug.js'
@@ -171,6 +172,7 @@ export const loadPluginOutputStyles = memoize(
     logForDebugging(`Total plugin output styles loaded: ${allStyles.length}`)
     return allStyles
   },
+  () => getOriginalCwd(),
 )
 
 export function clearPluginOutputStyleCache(): void {

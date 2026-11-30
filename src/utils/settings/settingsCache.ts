@@ -2,35 +2,52 @@ import type { SettingSource } from './constants.js'
 import type { SettingsJson } from './types.js'
 import type { SettingsWithErrors, ValidationError } from './validation.js'
 
-let sessionSettingsCache: SettingsWithErrors | null = null
+// Keyed by the effective project root: in-process teammates anchored to
+// another project share this process, so a single global entry would hand
+// them the leader's settings.
+const sessionSettingsCache = new Map<string, SettingsWithErrors>()
 
-export function getSessionSettingsCache(): SettingsWithErrors | null {
-  return sessionSettingsCache
+export function getSessionSettingsCache(
+  root: string,
+): SettingsWithErrors | null {
+  return sessionSettingsCache.get(root) ?? null
 }
 
-export function setSessionSettingsCache(value: SettingsWithErrors): void {
-  sessionSettingsCache = value
+export function setSessionSettingsCache(
+  root: string,
+  value: SettingsWithErrors,
+): void {
+  sessionSettingsCache.set(root, value)
 }
 
 /**
  * Per-source cache for getSettingsForSource. Invalidated alongside the
  * merged sessionSettingsCache — same resetSettingsCache() triggers
- * (settings write, --add-dir, plugin init, hooks refresh).
+ * (settings write, --add-dir, plugin init, hooks refresh). Keyed by
+ * (project root, source) because project/local settings paths depend on
+ * the effective root.
  */
-const perSourceCache = new Map<SettingSource, SettingsJson | null>()
+const perSourceCache = new Map<string, SettingsJson | null>()
+
+function perSourceKey(source: SettingSource, root: string): string {
+  return `${root}\u0000${source}`
+}
 
 export function getCachedSettingsForSource(
   source: SettingSource,
+  root: string,
 ): SettingsJson | null | undefined {
+  const key = perSourceKey(source, root)
   // undefined = cache miss; null = cached "no settings for this source"
-  return perSourceCache.has(source) ? perSourceCache.get(source) : undefined
+  return perSourceCache.has(key) ? perSourceCache.get(key) : undefined
 }
 
 export function setCachedSettingsForSource(
   source: SettingSource,
+  root: string,
   value: SettingsJson | null,
 ): void {
-  perSourceCache.set(source, value)
+  perSourceCache.set(perSourceKey(source, root), value)
 }
 
 /**
@@ -53,7 +70,7 @@ export function setCachedParsedFile(path: string, value: ParsedSettings): void {
 }
 
 export function resetSettingsCache(): void {
-  sessionSettingsCache = null
+  sessionSettingsCache.clear()
   perSourceCache.clear()
   parseFileCache.clear()
 }

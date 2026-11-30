@@ -3,6 +3,7 @@
  * Extracted from TeammateTool to allow reuse by AgentTool.
  */
 
+import { resolve } from 'path'
 import React from 'react'
 import {
   getChromeFlagOverride,
@@ -842,7 +843,17 @@ async function handleSpawnInProcess(
   context: ToolUseContext,
 ): Promise<{ data: SpawnOutput }> {
   const { setAppState, getAppState } = context
-  const { name, prompt, agent_type, plan_mode_required } = input
+  const { name, prompt, agent_type, cwd, plan_mode_required } = input
+  // The project this teammate belongs to. When the caller passes `cwd`, the
+  // teammate adopts that project's full context (CLAUDE.md/settings/rules/
+  // skills/memory/transcript) instead of the leader's. Mirrors the pane
+  // spawners' `workingDir = cwd || getCwd()`.
+  const workingDir = cwd || getCwd()
+  // Only override the session root when the target differs from the leader's
+  // project — a same-project teammate keeps the leader's exact context
+  // (including an active resumed-session project dir).
+  const projectRootOverride =
+    resolve(workingDir) !== resolve(getCwd()) ? workingDir : undefined
 
   // Resolve model: 'inherit' → leader's model; undefined → default Opus
   const model = resolveTeammateModel(input.model, getAppState().mainLoopModel)
@@ -894,6 +905,7 @@ async function handleSpawnInProcess(
     color: teammateColor,
     planModeRequired: plan_mode_required ?? false,
     model,
+    cwd: projectRootOverride,
   }
 
   const result = await spawnInProcessTeammate(config, context)
@@ -922,6 +934,7 @@ async function handleSpawnInProcess(
       prompt,
       description: input.description,
       model,
+      cwd: projectRootOverride,
       agentDefinition,
       teammateContext: result.teammateContext,
       // Strip messages: the teammate never reads toolUseContext.messages
@@ -977,7 +990,7 @@ async function handleSpawnInProcess(
             color: teammateColor,
             tmuxSessionName: 'in-process',
             tmuxPaneId: 'in-process',
-            cwd: getCwd(),
+            cwd: workingDir,
             spawnedAt: Date.now(),
           },
         },
@@ -1002,7 +1015,7 @@ async function handleSpawnInProcess(
     planModeRequired: plan_mode_required,
     joinedAt: Date.now(),
     tmuxPaneId: 'in-process',
-    cwd: getCwd(),
+    cwd: workingDir,
     subscriptions: [],
     backendType: 'in-process',
   })

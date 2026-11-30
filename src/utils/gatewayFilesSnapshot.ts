@@ -6,13 +6,15 @@
  * 路径统一转成相对 cwd，web 直接展示。整份快照无状态，重连补发一次即可。
  * 子代理转录不随快照下发：web 点开某条时按需经网关 GET /gateway/subagent 向本进程拉取。
  */
-import { existsSync, readFileSync, readdirSync, statSync } from 'fs'
-import { basename, dirname, join, relative } from 'path'
+import { closeSync, existsSync, openSync, readFileSync, readSync, readdirSync, statSync } from 'fs'
+import { basename, dirname, join, relative, resolve } from 'path'
+import { getSessionId } from '../bootstrap/state.js'
 import { collectChangedFiles } from '../hooks/useTurnDiffs.js'
 import type { Message } from '../types/message.js'
+import { getCwd } from './cwd.js'
 import { filterConversationForDisplay } from './conversationDisplay.js'
 import { cacheKeys, type FileStateCache } from './fileStateCache.js'
-import { getAgentTranscriptPath, getTranscriptPath } from './sessionStorage.js'
+import { getAgentTranscriptPath, getProjectDir, getTranscriptPath } from './sessionStorage.js'
 
 export type FilesStateChanged = {
   path: string
@@ -32,19 +34,52 @@ export type FilesStateSubagent = {
   running: boolean
 }
 
+export type FilesStateTeammate = {
+  agentId: string
+  name: string
+  agentType?: string
+  color?: string
+  status: 'running' | 'idle' | 'completed' | 'failed' | 'killed' | 'unknown'
+  running: boolean
+}
+
 export type FilesState = {
   files: string[]
   changed: FilesStateChanged[]
   subagents: FilesStateSubagent[]
+  teammates: FilesStateTeammate[]
 }
 
-/** buildFilesState 需要的任务子集（AppState.tasks 的 local_agent 项；其余类型忽略） */
+/** buildFilesState 需要的任务子集（AppState.tasks 的 local_agent / in_process_teammate 项；其余类型忽略） */
 export type FilesStateTaskLike = {
   type?: string
   agentId?: string
   agentType?: string
   description?: string
   status?: string
+  error?: string
+  isIdle?: boolean
+  /** in_process_teammate：身份（agentId 形如 name@team） */
+  identity?: { agentId?: string; agentName?: string; color?: string }
+  /** in_process_teammate：当前选中的 agent 定义（取 agentType） */
+  selectedAgent?: { agentType?: string }
+  messages?: unknown[]
+}
+
+/** buildFilesState 需要的 teamContext 子集（成员名册；含 lead，渲染侧排除） */
+export type FilesStateTeamContextLike = {
+  leadAgentId?: string
+  teammates?: Record<
+    string,
+    {
+      name?: string
+      agentType?: string
+      color?: string
+      spawnedAt?: number
+      /** 组员所属项目根（跨 cwd 组员为其目标项目，与 lead 相同则省略） */
+      cwd?: string
+    }
+  >
 }
 
 function toRelative(cwd: string, p: string): string {
@@ -55,6 +90,29 @@ function toRelative(cwd: string, p: string): string {
 function subagentsDir(): string {
   const transcript = getTranscriptPath()
   return join(dirname(transcript), basename(transcript, '.jsonl'), 'subagents')
+}
+
+/**
+ * 跨 cwd 组员转录目录：组员在其目标项目根下按「leader 会话 id」落盘
+ * （`<targetRoot>/.claude/projects/<sessionId>/subagents`），与 lead 项目不同。
+ * 按名册成员 cwd 逐个推出，供磁盘扫描/按需读取共用；lead 自身项目已由
+ * subagentsDir() 覆盖，跳过相同根与重复项。
+ */
+export function teammateProjectSubagentsDirs(
+  teamContext?: FilesStateTeamContextLike,
+): string[] {
+  const dirs: string[] = []
+  const seen = new Set<string>([resolve(getCwd())])
+  const sessionId = getSessionId()
+  for (const member of Object.values(teamContext?.teammates ?? {})) {
+    const cwd = member?.cwd
+    if (typeof cwd !== 'string' || !cwd) continue
+    const root = resolve(cwd)
+    if (seen.has(root)) continue
+    seen.add(root)
+    dirs.push(join(getProjectDir(root), sessionId, 'subagents'))
+  }
+  return dirs
 }
 
 /** 递归列出 subagents/** 下的 *.jsonl（workflow 子代理在更深层）。 */
@@ -74,12 +132,40 @@ function listAgentTranscripts(dir: string, out: string[] = []): string[] {
   return out
 }
 
-type DiskSubagent = { agentId: string; agentType: string; description: string; mtime: number }
+type DiskSubagent = {
+  agentId: string
+  agentType: string
+  description: string
+  mtime: number
+  file: string
+  /** 组员转录（sidechain 文件，首条 user 内容是 <teammate-message>） */
+  isTeammate: boolean
+}
+
+/** 读文件头部若干字节（判定组员转录用，避免整文件读入）。 */
+function readFileHead(file: string, bytes = 4096): string {
+  try {
+    const fd = openSync(file, 'r')
+    try {
+      const buf = Buffer.alloc(bytes)
+      const n = readSync(fd, buf, 0, bytes, 0)
+      return buf.subarray(0, n).toString('utf8')
+    } finally {
+      closeSync(fd)
+    }
+  } catch {
+    return ''
+  }
+}
 
 /** 读 subagents/** 的 .meta.json：agentType/description 是唯一落盘来源（任务表会被回收）。 */
-function collectDiskSubagents(): DiskSubagent[] {
+function collectDiskSubagents(extraDirs: readonly string[] = []): DiskSubagent[] {
   const out: DiskSubagent[] = []
-  for (const file of listAgentTranscripts(subagentsDir())) {
+  const files = listAgentTranscripts(subagentsDir())
+  for (const dir of extraDirs) {
+    for (const file of listAgentTranscripts(dir)) files.push(file)
+  }
+  for (const file of files) {
     const agentId = basename(file).slice('agent-'.length, -'.jsonl'.length)
     if (!agentId) continue
     let meta: { agentType?: unknown; description?: unknown } = {}
@@ -101,6 +187,8 @@ function collectDiskSubagents(): DiskSubagent[] {
       agentType: typeof meta.agentType === 'string' && meta.agentType ? meta.agentType : 'general-purpose',
       description: typeof meta.description === 'string' ? meta.description : '',
       mtime,
+      file,
+      isTeammate: readFileHead(file).includes('<teammate-message'),
     })
   }
   return out
@@ -110,9 +198,27 @@ function collectDiskSubagents(): DiskSubagent[] {
  * 子代理清单：运行中任务（AppState.tasks）与落盘转录按 agentId 合并。
  * 任务状态优先（running/completed/failed/killed），落盘-only 视为 completed。
  */
-function collectSubagents(tasks?: Record<string, unknown>): FilesStateSubagent[] {
+/**
+ * 组员转录以子代理 sidechain 文件落盘（meta.agentType = 组员名、无 description），
+ * 与真正的子代理混在同一目录。按组员名 + 空描述剔除，避免「组员」与「子代理」重复列出。
+ */
+function isTeammateTranscript(
+  agentType: string,
+  description: string,
+  teammateNames: ReadonlySet<string>,
+): boolean {
+  return !description && teammateNames.has(agentType)
+}
+
+function collectSubagents(
+  disk: DiskSubagent[],
+  tasks?: Record<string, unknown>,
+  teammateNames: ReadonlySet<string> = new Set(),
+): FilesStateSubagent[] {
   const byId = new Map<string, FilesStateSubagent & { mtime: number }>()
-  for (const item of collectDiskSubagents()) {
+  for (const item of disk) {
+    // 组员转录不归于子代理：按首条内容识别（任务表回收后 meta.agentType 仍是组员名）。
+    if (item.isTeammate || isTeammateTranscript(item.agentType, item.description, teammateNames)) continue
     byId.set(item.agentId, {
       agentId: item.agentId,
       agentType: item.agentType,
@@ -126,6 +232,14 @@ function collectSubagents(tasks?: Record<string, unknown>): FilesStateSubagent[]
     if (!task || typeof task !== 'object') continue
     const t = task as FilesStateTaskLike
     if (t.type !== 'local_agent' || !t.agentId || t.agentType === 'main-session') continue
+    if (
+      isTeammateTranscript(
+        (typeof t.agentType === 'string' && t.agentType) || 'general-purpose',
+        (typeof t.description === 'string' ? t.description : '') || byId.get(t.agentId)?.description || '',
+        teammateNames,
+      )
+    )
+      continue
     // 任务表里的已知状态直接采用；其余（pending/未识别）一律 unknown，不臆断为 completed。
     let status: FilesStateSubagent['status'] = 'unknown'
     if (t.status === 'running' || t.status === 'completed' || t.status === 'failed' || t.status === 'killed') {
@@ -151,11 +265,80 @@ function collectSubagents(tasks?: Record<string, unknown>): FilesStateSubagent[]
     .map(({ mtime: _mtime, ...rest }) => rest)
 }
 
+/**
+ * 组员清单：任务表里的 in_process_teammate（含进程内与 pane 后端注册的成员）+ 名册兜底。
+ * 任务表是活状态来源（running/idle/error）；名册里没有任务记录的成员状态记 unknown，不臆断。
+ * 排除 lead（teamContext.leadAgentId）——「组员」只看被拉起的成员。
+ */
+function collectTeammates(
+  disk: DiskSubagent[],
+  tasks?: Record<string, unknown>,
+  teamContext?: FilesStateTeamContextLike,
+): FilesStateTeammate[] {
+  const leadId = teamContext?.leadAgentId
+  const byId = new Map<string, FilesStateTeammate & { spawnedAt: number }>()
+  for (const task of Object.values(tasks ?? {})) {
+    if (!task || typeof task !== 'object') continue
+    const t = task as FilesStateTaskLike
+    if (t.type !== 'in_process_teammate') continue
+    const agentId = t.identity?.agentId
+    if (!agentId || agentId === leadId) continue
+    let status: FilesStateTeammate['status'] = 'unknown'
+    if (t.error) status = 'failed'
+    else if (t.status === 'running') status = t.isIdle === true ? 'idle' : 'running'
+    else if (t.status === 'completed' || t.status === 'failed' || t.status === 'killed') status = t.status
+    byId.set(agentId, {
+      agentId,
+      name: t.identity?.agentName || agentId,
+      agentType: (typeof t.selectedAgent?.agentType === 'string' && t.selectedAgent.agentType) || 'teammate',
+      color: typeof t.identity?.color === 'string' ? t.identity.color : undefined,
+      status,
+      running: status === 'running',
+      spawnedAt: typeof (t as { startTime?: unknown }).startTime === 'number' ? (t as { startTime: number }).startTime : 0,
+    })
+  }
+  for (const [agentId, member] of Object.entries(teamContext?.teammates ?? {})) {
+    if (!agentId || agentId === leadId || byId.has(agentId)) continue
+    byId.set(agentId, {
+      agentId,
+      name: typeof member?.name === 'string' && member.name ? member.name : agentId,
+      agentType: typeof member?.agentType === 'string' && member.agentType ? member.agentType : 'teammate',
+      color: typeof member?.color === 'string' ? member.color : undefined,
+      status: 'unknown',
+      running: false,
+      spawnedAt: typeof member?.spawnedAt === 'number' ? member.spawnedAt : 0,
+    })
+  }
+  // 落盘兜底：任务表回收后成员只剩 sidechain 转录（meta.agentType=组员名，首条为
+  // <teammate-message>）。按名字并入名册，状态记为 completed（转录存在即跑过）。
+  for (const item of disk) {
+    if (!item.isTeammate) continue
+    const name = item.agentType
+    if (!name || name === 'general-purpose') continue
+    const dup = [...byId.values()].some((t) => t.name === name)
+    if (dup) continue
+    byId.set(name, {
+      agentId: name,
+      name,
+      agentType: 'teammate',
+      status: 'completed',
+      running: false,
+      spawnedAt: item.mtime,
+    })
+  }
+  const rank = (s: FilesStateTeammate['status']) => (s === 'running' ? 2 : s === 'idle' ? 1 : 0)
+  return [...byId.values()]
+    .sort((a, b) => rank(b.status) - rank(a.status) || b.spawnedAt - a.spawnedAt)
+    .slice(0, 50)
+    .map(({ spawnedAt: _spawnedAt, ...rest }) => rest)
+}
+
 export function buildFilesState(
   messages: readonly Message[],
   readFileState: FileStateCache,
   cwd: string,
   tasks?: Record<string, unknown>,
+  teamContext?: FilesStateTeamContextLike,
 ): FilesState {
   const files = cacheKeys(readFileState).map((p) => toRelative(cwd, p))
   files.sort((a, b) => a.localeCompare(b))
@@ -167,15 +350,23 @@ export function buildFilesState(
       isNew: c.isNewFile,
     }))
     .sort((a, b) => a.path.localeCompare(b.path))
-  return { files, changed, subagents: collectSubagents(tasks) }
+  const disk = collectDiskSubagents(teammateProjectSubagentsDirs(teamContext))
+  const teammates = collectTeammates(disk, tasks, teamContext)
+  const teammateNames = new Set(teammates.map((t) => t.name).filter((n): n is string => !!n))
+  return {
+    files,
+    changed,
+    subagents: collectSubagents(disk, tasks, teammateNames),
+    teammates,
+  }
 }
 
 const MAX_AGENT_TRANSCRIPT_BYTES = 50 * 1024 * 1024
 const MAX_AGENT_DISPLAY_MESSAGES = 200
 const MAX_AGENT_DISPLAY_BYTES = 2 * 1024 * 1024
 
-/** 定位某子代理的转录文件：先按默认目录、再按 in-process 子目录映射，最后递归兜底。 */
-function findAgentTranscript(agentId: string): string | null {
+/** 定位某子代理的转录文件：先按默认目录、再按 in-process 子目录映射，最后递归兜底（含跨 cwd 组员目录）。 */
+function findAgentTranscript(agentId: string, extraDirs: readonly string[] = []): string | null {
   if (!/^[A-Za-z0-9_-]{1,100}$/.test(agentId)) return null
   try {
     const direct = getAgentTranscriptPath(agentId as never)
@@ -183,8 +374,12 @@ function findAgentTranscript(agentId: string): string | null {
   } catch {
     /* ignore */
   }
-  const hit = listAgentTranscripts(subagentsDir()).find((p) => basename(p) === `agent-${agentId}.jsonl`)
-  return hit ?? null
+  const dirs = [subagentsDir(), ...extraDirs]
+  for (const dir of dirs) {
+    const hit = listAgentTranscripts(dir).find((p) => basename(p) === `agent-${agentId}.jsonl`)
+    if (hit) return hit
+  }
+  return null
 }
 
 export type SubagentTranscript = {
@@ -200,8 +395,11 @@ export type SubagentTranscript = {
  * 上限 200 条 / 2MB，超出从头部丢弃并标记 truncated（尾部是用户最关心的最新进展）。
  * 元数据取同名 .meta.json；status 由网关按该会话最新 files-state 补（磁盘-only 视为 completed）。
  */
-export function readSubagentTranscript(agentId: string): SubagentTranscript | null {
-  const file = findAgentTranscript(agentId)
+export function readSubagentTranscript(
+  agentId: string,
+  extraDirs: readonly string[] = [],
+): SubagentTranscript | null {
+  const file = findAgentTranscript(agentId, extraDirs)
   if (!file) return null
   let text: string
   try {
@@ -238,6 +436,96 @@ export function readSubagentTranscript(agentId: string): SubagentTranscript | nu
       /* 半行忽略 */
     }
   }
+  const { messages, truncated } = projectDisplayMessages(records)
+  return { agentId, agentType, description, messages, truncated }
+}
+
+/** 行文本 → 转录记录（user/assistant/attachment/system）。 */
+function parseRecords(text: string): unknown[] {
+  const records: unknown[] = []
+  for (const line of text.split('\n')) {
+    if (!line.trim()) continue
+    try {
+      const record: unknown = JSON.parse(line)
+      if (record && typeof record === 'object') {
+        const type = (record as { type?: unknown }).type
+        if (type === 'user' || type === 'assistant' || type === 'attachment' || type === 'system') {
+          records.push(record)
+        }
+      }
+    } catch {
+      /* 半行忽略 */
+    }
+  }
+  return records
+}
+
+const TEAMMATE_MSG_RE = /<teammate-message\b([^>]*)>([\s\S]*?)<\/teammate-message>/g
+
+/**
+ * 组员消息体把组长/成员的来信包在 <teammate-message …> 里；web 直接显示会是一坨标签。
+ * 展示前改写为「【来自 xxx · 摘要】正文」，让组长发的消息可读。
+ */
+function rewriteTeammateDisplays(messages: unknown[]): unknown[] {
+  for (const m of messages) {
+    if (!m || typeof m !== 'object') continue
+    const msg = m as { role?: unknown; blocks?: unknown }
+    if (msg.role !== 'user' || !Array.isArray(msg.blocks)) continue
+    for (const b of msg.blocks) {
+      if (!b || typeof b !== 'object') continue
+      const block = b as { kind?: unknown; text?: unknown }
+      if (block.kind !== 'text' || typeof block.text !== 'string') continue
+      block.text = block.text.replace(TEAMMATE_MSG_RE, (_all, attrs: string, body: string) => {
+        const from = /teammate_id="([^"]*)"/.exec(attrs)?.[1] || '组员'
+        const summary = /summary="([^"]*)"/.exec(attrs)?.[1] || ''
+        const text = String(body || '').trim()
+        return `【来自 ${from}${summary ? ' · ' + summary : ''}】\n${text}`
+      })
+    }
+  }
+  return messages
+}
+
+/**
+ * 组员转录（磁盘兜底）：任务表回收后，组员每次 run 仍以 sidechain 文件落盘在 subagents/**，
+ * meta.agentType = 组员名、首条 user 为 <teammate-message>。按组员名汇总该成员全部转录，
+ * 按文件 mtime 顺序拼接后投影（尾部 200 条 / 2MB 截断）。
+ */
+export function readTeammateTranscriptFromDisk(
+  agentId: string,
+  extraDirs: readonly string[] = [],
+): SubagentTranscript | null {
+  const name = agentId.includes('@') ? agentId.slice(0, agentId.indexOf('@')) : agentId
+  if (!/^[A-Za-z0-9_-]{1,100}$/.test(name)) return null
+  const files: Array<{ file: string; mtime: number }> = []
+  for (const item of collectDiskSubagents(extraDirs)) {
+    if (!item.isTeammate || item.agentType !== name) continue
+    files.push({ file: item.file, mtime: item.mtime })
+  }
+  if (!files.length) return null
+  files.sort((a, b) => a.mtime - b.mtime)
+  const records: unknown[] = []
+  for (const { file } of files) {
+    try {
+      if (statSync(file).size > MAX_AGENT_TRANSCRIPT_BYTES) continue
+      records.push(...parseRecords(readFileSync(file, 'utf8')))
+    } catch {
+      /* 单文件坏掉不影响其余 */
+    }
+    if (records.length > 5000) records.splice(0, records.length - 5000)
+  }
+  const { messages, truncated } = projectDisplayMessages(records)
+  return {
+    agentId,
+    agentType: 'teammate',
+    description: name,
+    messages: rewriteTeammateDisplays(messages),
+    truncated,
+  }
+}
+
+/** 转录投影 + 尾部窗口（200 条 / 2MB，超出从头部丢弃并标记 truncated）。 */
+function projectDisplayMessages(records: unknown[]): { messages: unknown[]; truncated: boolean } {
   const display = filterConversationForDisplay(records as never, 'transcript')
   let truncated = display.length > MAX_AGENT_DISPLAY_MESSAGES
   let messages = display.slice(-MAX_AGENT_DISPLAY_MESSAGES)
@@ -245,5 +533,36 @@ export function readSubagentTranscript(agentId: string): SubagentTranscript | nu
     messages = messages.slice(1)
     truncated = true
   }
-  return { agentId, agentType, description, messages, truncated }
+  return { messages, truncated }
+}
+
+/**
+ * 组员转录（进程内队友）：消息不在 subagents/** 落盘（每次 runAgent 用临时 agentId），
+ * 权威源 = AppState.tasks 里该组员任务的 messages 镜像（上限 TEAMMATE_MESSAGES_UI_CAP 条）。
+ * 找不到该组员任务时返回 null，由调用方回落磁盘子代理查找。
+ */
+export function readTeammateTranscriptFromTasks(
+  agentId: string,
+  tasks?: Record<string, unknown>,
+): SubagentTranscript | null {
+  for (const task of Object.values(tasks ?? {})) {
+    if (!task || typeof task !== 'object') continue
+    const t = task as FilesStateTaskLike
+    if (t.type !== 'in_process_teammate' || t.identity?.agentId !== agentId) continue
+    const raw = Array.isArray(t.messages) ? t.messages : []
+    // 只保留带 type 的转录记录（与磁盘侧同一过滤口径）。
+    const records = raw.filter(
+      (r): r is { type: string } =>
+        !!r && typeof r === 'object' && ['user', 'assistant', 'attachment', 'system'].includes(String((r as { type?: unknown }).type)),
+    )
+    const { messages, truncated } = projectDisplayMessages(records)
+    return {
+      agentId,
+      agentType: (typeof t.selectedAgent?.agentType === 'string' && t.selectedAgent.agentType) || 'teammate',
+      description: t.identity?.agentName || agentId,
+      messages: rewriteTeammateDisplays(messages),
+      truncated,
+    }
+  }
+  return null
 }
