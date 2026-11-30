@@ -4,16 +4,25 @@
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>子代理会话</title>
-<link rel="stylesheet" href="subagent-card.css?v=3">
+<link rel="stylesheet" href="/vendor/katex/katex.min.css">
+<link rel="stylesheet" href="/webui/floria-web.css?v=13">
+<link rel="stylesheet" href="/styles.css?v=750">
+<link rel="stylesheet" href="subagent-card.css?v=4">
 <style>
-  html, body { height: 100%; margin: 0; background: var(--chat-bg, #fff); }
+  /* 卡片页只取消息流样式，壳层几何自持（styles.css 的 body/#app 规则不适用） */
+  html, body { height: 100%; margin: 0; padding: 0; overflow: hidden; background: var(--chat-bg, #fff); }
   html[data-theme="dark"], html[data-theme="dark"] body { background: var(--chat-bg, #1e1e1e); }
-  #app { height: 100%; }
+  body { min-height: 0; }
+  #subagent-app { height: 100%; }
 </style>
 </head>
 <body>
-<div id="app"></div>
-<script src="subagent-card.js?v=2"></script>
+<div id="subagent-app"></div>
+<script src="/vendor/katex/katex.min.js"></script>
+<script src="/cm6/floria-cm6.iife.js?v=41"></script>
+<script src="/webui/floria-web.iife.js?v=12"></script>
+<script src="subagent-render.js?v=1"></script>
+<script src="subagent-card.js?v=3"></script>
 <script>
 (function () {
   var params = new URLSearchParams(location.search)
@@ -23,7 +32,7 @@
     try { theme = parent.document.documentElement.getAttribute('data-theme') } catch (_e) { /* 跨源宿主忽略 */ }
   }
   if (theme === 'dark') document.documentElement.setAttribute('data-theme', 'dark')
-  window.UIDesignSubagentCard.mount(document.getElementById('app'), {
+  window.UIDesignSubagentCard.mount(document.getElementById('subagent-app'), {
     agentId: params.get('agentId') || '',
     session: params.get('session') || '',
     status: params.get('status') || ''
