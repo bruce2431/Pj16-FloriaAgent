@@ -2117,7 +2117,7 @@ body.touch .folder-head .folder-add { display: inline-flex; } /* 真触屏恒显
    落点 = 行左下 / 指针处。浮窗 z-index 高于列表行。菜单项由各列表注册
    （会话行 / work 文件行）。user-select 同 .sess-item：长按/选择手势不得选中菜单文字。 */
 .row-menu-pop {
-  position: fixed; z-index: 70; min-width: 156px;
+  position: fixed; z-index: 90; min-width: 156px;
   display: flex; flex-direction: column; gap: 2px;
   padding: 4px; border-radius: 12px;
   background: var(--bg); border: 1px solid var(--border);
@@ -2621,7 +2621,7 @@ html[data-theme="dark"] .row-peek { color: var(--text-2); }
    显隐门三合一：chat 模式（非 .work）+ 会话态（.in-session，含「加载中/不存在」分支）+ 会话卡在槽内
    （:has 排除管理/预览卡在场——那两张卡会把 #session-card 置 hidden，顶栏随之消失）；
    token 门全屏浮层期间不出现（body.token-gate）。
-   摘要圆钮（#summary-root，30px）是本条 flex 尾项、恒贴顶栏右缘；侧栏折叠态与 work 同款
+   右端两枚 30px 圆钮（右一 #browser-btn 浏览器开合、右二 #summary-root 摘要）恒贴顶栏右缘；侧栏折叠态与 work 同款
    让出汉堡位（46px = 10 左距 + 30 钮宽 + 6 缝），汉堡一并收敛成条内透明钮。 */
 /* work 模式硬隐藏：work 顶栏规则 `#chat-area.work > .wk-topbar{display:flex}` 会连本元素一起命中
    （本元素也带 .wk-topbar），两条 .wk-topbar 会叠在同一 grid 格，chat 条在上层吞掉 work 顶栏点击。 */
@@ -2640,12 +2640,16 @@ html[data-theme="dark"] .row-peek { color: var(--text-2); }
 }
 #chat-area:not(.work) > .chat-topbar { margin: 2px 2px 0; }
 /* 侧边浏览器展开：顶栏与会话卡同幅右缩（--dsb-width + 6px = 面板宽 + 右缘 2px + 4px 缝），
-   摘要钮作为条尾随顶栏退到浏览器左缘外，不再压住浏览器条右端的收起钮。 */
+   右端两钮随顶栏退到浏览器左缘外，不再压住浏览器条右端的收起钮。 */
 #chat-area.has-browser:not(.work) > .chat-topbar { margin-right: calc(var(--dsb-width, 460px) + 6px); }
 #chat-area:not(.work).in-session:has(> #session-card:not([hidden])) > .chat-topbar { display: flex; }
 body.token-gate #chat-area > .chat-topbar { display: none; }
 /* 标题胶囊 = 纯文字：无边框、无底色（2026-11-28 用户定案），也不参与 hover 高亮。 */
 #chat-area:not(.work) .chat-tb-title { border: 0; background: transparent; color: var(--text); cursor: default; }
+/* 标题胶囊横向撑满 tab 区，一直抵到右端两钮（名称过长在胶囊内省略）。 */
+#chat-area:not(.work) .chat-topbar #chat-tb-tabs { flex: 1 1 auto; }
+#chat-area:not(.work) .chat-topbar .chat-tb-title { flex: 1 1 auto; max-width: none; min-width: 0; }
+#chat-area:not(.work) .chat-topbar .chat-tb-title .wk-tb-name { flex: 1 1 auto; min-width: 0; }
 #chat-area:not(.work) .chat-tb-title:hover { background: transparent; color: var(--text); }
 #sidebar:not(.open) ~ #chat-area:not(.work) > .chat-topbar { padding-left: 46px; }
 #sidebar:not(.open) ~ #chat-area:not(.work).in-session:has(> #session-card:not([hidden])) #menu-btn {

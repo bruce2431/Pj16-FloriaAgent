@@ -28,9 +28,9 @@
   <!-- UI 基础包（@floria/web，2026-10-24）：主题令牌 + reset + 统一滚动条。须排在业务样式之前，
        app.js 之前另加载其 IIFE（window.FloriaWeb）。源 = SubPj1-FloriaWebUI安装包开发/packages/web/。 -->
   <link rel="stylesheet" href="/webui/floria-web.css?v=13" />
-  <link rel="stylesheet" href="/styles.css?v=751" />
+  <link rel="stylesheet" href="/styles.css?v=754" />
   <!-- 侧边浏览器（GUI 形态）：右列抽屉样式，对照 SubPj6-FloriaGUI；只在 chat 模式由宿主挂载。 -->
-  <link rel="stylesheet" href="/browser/floria-sidebar-browser.css?v=2" />
+  <link rel="stylesheet" href="/browser/floria-sidebar-browser.css?v=3" />
 </head>
 <body>
 <div id="app">
@@ -196,17 +196,19 @@
     </div>
     <!-- chat 模式顶栏（2026-11-28）：与 work 顶栏同构（同 .wk-topbar / .wk-tb-pill 几何与左缘让位），
          左侧渲当前会话标题一枚只读胶囊（chat/route.js 的 renderChatTopbar，标题源 = 会话列表），
-         右端固定会话摘要圆钮（#summary-root，本顶栏的 flex 尾项，随顶栏同排）。
+         右端固定两枚圆钮：右一 = 侧边浏览器开合（#browser-btn），右二 = 会话摘要（#summary-root）。
          显隐门见 styles.css：chat 模式 + 会话态 + 会话卡在槽内；work 模式与 token 门不出现。 -->
     <div class="wk-topbar chat-topbar" id="chat-topbar">
       <div class="wk-tb-tabs" id="chat-tb-tabs"></div>
-      <!-- 会话摘要（2026-11-28）：顶栏右端固定圆钮「摘要」+ 浮层卡。数据 = CLI files-state 快照
+      <!-- 会话摘要（2026-11-28）：顶栏固定圆钮「摘要」+ 浮层卡。数据 = CLI files-state 快照
            （上下文文件 / 变更文件，网关只传输）；无文件数据整体 hidden，work 模式与 token 门隐藏。
            行内文件 = 与消息流相同的 md 链接 chip（icon + 文本，点击走 mention-nav）。 -->
       <div id="summary-root" hidden>
         <button id="summary-btn" type="button" title="摘要" aria-label="摘要" aria-haspopup="dialog" aria-expanded="false"></button>
         <div id="summary-pop" role="dialog" aria-label="摘要" hidden></div>
       </div>
+      <!-- 侧边浏览器开合（2026-11-30）：顶栏右一圆钮，图标 = 浏览器栏右端的收起钮同款面板图标（宿主注入 FloriaSideBrowser.PANEL_LEFT）。 -->
+      <button id="browser-btn" class="add" title="侧边浏览器" aria-label="侧边浏览器" aria-pressed="false"></button>
     </div>
 
     <!-- 工作区编辑区（2026-09-25 work 模式）：查看/编辑项目内文件 = 「文件 tab」的内容，与
@@ -297,8 +299,6 @@
                   <!-- 文件上传（2026-10-24）：+ 浮窗「上传文件」行触发；POST /gateway/file-cache 落盘配置根 file-cache/（按会话） -->
                   <input id="file-upload" type="file" multiple hidden />
                   <button id="cmd-btn" class="add" title="命令" aria-label="命令" aria-haspopup="listbox"></button>
-                  <!-- 侧边浏览器开合（GUI 同位置）：图标由宿主注入 I.web -->
-                  <button id="browser-btn" class="add" title="侧边浏览器" aria-label="侧边浏览器" aria-pressed="false"></button>
                   <!-- 项目选择器（2026-09-02）：空态=右侧切换目标项目（=侧栏项目「+」同链路 state.newProject，
                        首条消息按它落项目）；会话态=工作文件夹标识保留显示但锁定只读（.locked 白底无箭头，
                        #chat-area.in-session 门控；管理/预览态挂载点不在会话卡内自动隐藏） -->
@@ -371,7 +371,7 @@
     </section>
     <!-- 侧边浏览器（GUI 形态，2026-11-30）：贴 #chat-area 右缘的独立列，收起态完全隐藏；
          展开会由组件给 #chat-area 加 .has-browser 并让 #session-card 右缩。
-         展开/关闭由输入栏 #browser-btn 与 cardBus 命令驱动（feature/side-browser/side-browser-host.js）。 -->
+         展开/关闭由顶栏 #browser-btn 与 cardBus 命令驱动（feature/side-browser/side-browser-host.js）。 -->
     <div id="side-browser" hidden></div>
   </main>
 

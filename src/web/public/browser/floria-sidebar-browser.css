@@ -371,23 +371,23 @@
 }
 .dsb-failure[hidden] { display: none; }
 
-/* 输入栏开合按钮：同 #cmd-btn.add 的 28px 圆钮，展开态取 active 底。 */
+/* 顶栏开合按钮：与 #summary-btn 同口径的 30px 无底圆钮，展开态取 hover 底。 */
 #browser-btn.add {
   display: grid;
   place-items: center;
   flex: none;
-  width: 28px;
-  height: 28px;
+  width: 30px;
+  height: 30px;
   padding: 0;
   border: 0;
   border-radius: 999px;
-  background: var(--field-3);
-  color: var(--ink);
+  background: transparent;
+  color: var(--ink-2);
   cursor: pointer;
 }
-#browser-btn.add:hover:not(:disabled) { background: var(--hover); }
-#browser-btn.add.on { background: var(--active); color: var(--text); }
-#browser-btn.add svg { width: 16px; height: 16px; display: block; }
+#browser-btn.add:hover:not(:disabled) { background: var(--hover); color: var(--ink); }
+#browser-btn.add.on { background: var(--hover); color: var(--ink); }
+#browser-btn.add svg { width: 15px; height: 15px; display: block; }
 
 /* 窄屏：面板改为覆盖右缘，不再压缩会话卡。 */
 @media (max-width: 720px) {

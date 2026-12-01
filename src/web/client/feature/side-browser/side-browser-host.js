@@ -3,10 +3,9 @@
 //   · 挂载 #side-browser，仅 chat 模式可见（applySbMode 调 syncSideBrowserMode）；
 //   · 注册 inline 卡 instanceId=floria-side-browser：open/load/page 等命令经 cardBus 暴露给 @ 提及派发器；
 //   · Config/tabs.json 的内部页声明由组件自读，宿主只给 configUrl；
-//   · 输入栏 #browser-btn 开合浏览器。
+//   · 顶栏 #browser-btn 开合浏览器。
 import { cardBus } from '../engine/card-bus.js'
 import { state } from '../engine/state.js'
-import { I } from '../core/icons.js'
 /* @module feature/side-browser/side-browser-host.js */
 
   const SIDE_BROWSER_INSTANCE = 'floria-side-browser'
@@ -61,7 +60,7 @@ import { I } from '../core/icons.js'
     })
     const btn = document.getElementById('browser-btn')
     if (btn) {
-      btn.innerHTML = I.web
+      btn.innerHTML = FloriaSideBrowser.PANEL_LEFT
       btn.addEventListener('click', () => {
         sideBrowserCtl.toggle()
         syncBrowserButton()

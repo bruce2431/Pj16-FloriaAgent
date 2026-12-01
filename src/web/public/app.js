@@ -4340,9 +4340,9 @@ function setLastNavHash(v) { lastNavHash = v }
     // （2026-10-14 待办 5：视图浮层退役，原 syncPaneRows 行状态链删除）
   }
   // 悬停预览的收口：鼠标离开侧栏且未钉住 → 收起。钉住态（汉堡打开）鼠标怎么走都不收；
-  // 侧栏折叠时宽度 0，本事件不会触发。行浮窗挂在 #sidebar 内（见 openRowMenu），指针移到浮窗上
-  // 不算离开侧栏，故悬停预览下浮窗可用。
-  sidebar.addEventListener('mouseleave', () => { if (!state.panelPinned) setPanel(false) })
+  // 侧栏折叠时宽度 0，本事件不会触发。行浮窗挂在 body 上（见 openRowMenu）；浮窗开着时
+  // 指针从行移到浮窗必然经过侧栏边界，此时跳过收起，使悬停预览下行菜单可用。
+  sidebar.addEventListener('mouseleave', () => { if (!state.panelPinned && !rowMenuPop) setPanel(false) })
 
   // ---------- 侧栏拖拽调宽（2026-09-12）：仅桌面展开态生效（#panel-resizer 由 CSS 按
   // #sidebar.open + ≥721px 门控显示，pointerdown 再复核 .open 双保险）。拖动改 :root 内联
@@ -4450,6 +4450,9 @@ function setLastNavHash(v) { lastNavHash = v }
     peekClear()
     const r = el.getBoundingClientRect()
     if (!r.width || !r.height) return
+    // 纵向裁在列表滚动视口内（2026-11-30）：fixed 克隆不受 #recent-body/#wk-body 裁剪，行半滚出
+    // 顶部时会盖住「最近」/tab 头部。用 clip-path 只裁可见部分、保留原盒几何——若改 top/height 收口，
+    // flex 居中会把标题在残高里重新居中，顶部行浮起时文字出现位移。
     const c = el.cloneNode(true)
     c.classList.add('row-peek')
     c.removeAttribute('id')
@@ -4457,6 +4460,14 @@ function setLastNavHash(v) { lastNavHash = v }
     c.style.left = Math.round(r.left) + 'px'
     c.style.top = Math.round(r.top) + 'px'
     c.style.height = Math.round(r.height) + 'px'
+    const scroller = el.closest('#recent-body, #wk-body')
+    if (scroller) {
+      const sr = scroller.getBoundingClientRect()
+      const hideTop = Math.max(0, Math.ceil(sr.top - r.top))
+      const hideBottom = Math.max(0, Math.ceil(r.bottom - sr.bottom))
+      if (r.height - hideTop - hideBottom < 4) return
+      if (hideTop || hideBottom) c.style.clipPath = `inset(${hideTop}px 0 ${hideBottom}px 0)`
+    }
     c.style.minWidth = Math.round(r.width) + 'px'
     c.style.maxWidth = Math.max(120, window.innerWidth - r.left - 8) + 'px'
     document.body.appendChild(c)
@@ -4611,11 +4622,11 @@ function setLastNavHash(v) { lastNavHash = v }
           `${it.icon || ''}<span>${esc(it.label)}</span></button>`,
       )
       .join('')
-    // 宿主 = 行所属的 #sidebar（行属于侧栏时），否则 document.body（如 #bubble-pop 里的会话行）。
-    // 挂在 #sidebar 内是本浮窗与「侧栏悬停预览」共存的前提：#sidebar 的 mouseleave 是收起侧栏的
-    // 唯一入口，浮窗若是 body 子节点，指针从行移到浮窗上就等于「离开侧栏」→ 侧栏连带浮窗一起收。
-    // .row-menu-pop 是 position:fixed，无 transform 祖先时仍以视口定位，故宿主变更不影响落点。
-    const host = hit.el.closest('#sidebar') || document.body
+    // 宿主恒为 document.body（2026-11-30）：#sidebar 自带 stacking context（position+z-index），
+    // 菜单挂其内时 z-index 只在侧栏内生效，永远压不过 body 上的行浮起克隆 .row-peek ⇒ 改为同层比较
+    // （.row-menu-pop z-index 90 > .row-peek 70）。指针离开侧栏时由上方 mouseleave 监听看 rowMenuPop
+    // 跳过收起，悬停/点击菜单不再连带关侧栏。
+    const host = document.body
     host.appendChild(pop)
     // 期望落点 = 行左下（长按）/ 指针右下（右键），越界翻折回视口内
     const r = rowEl ? rowEl.getBoundingClientRect() : null
@@ -14801,7 +14812,7 @@ const FloriaSideBrowser = (function () {
     }
   }
 
-  return { mount: mount, parseAddress: parseAddress, MAX_URL_LENGTH: MAX_URL_LENGTH, MAX_HISTORY: MAX_HISTORY, WEB_SANDBOX: WEB_SANDBOX }
+  return { mount: mount, parseAddress: parseAddress, GLOBE: GLOBE, PANEL_LEFT: PANEL_LEFT, MAX_URL_LENGTH: MAX_URL_LENGTH, MAX_HISTORY: MAX_HISTORY, WEB_SANDBOX: WEB_SANDBOX }
 })()
 
   const SIDE_BROWSER_INSTANCE = 'floria-side-browser'
@@ -14856,7 +14867,7 @@ const FloriaSideBrowser = (function () {
     })
     const btn = document.getElementById('browser-btn')
     if (btn) {
-      btn.innerHTML = I.web
+      btn.innerHTML = FloriaSideBrowser.PANEL_LEFT
       btn.addEventListener('click', () => {
         sideBrowserCtl.toggle()
         syncBrowserButton()

@@ -845,5 +845,5 @@ const FloriaSideBrowser = (function () {
     }
   }
 
-  return { mount: mount, parseAddress: parseAddress, MAX_URL_LENGTH: MAX_URL_LENGTH, MAX_HISTORY: MAX_HISTORY, WEB_SANDBOX: WEB_SANDBOX }
+  return { mount: mount, parseAddress: parseAddress, GLOBE: GLOBE, PANEL_LEFT: PANEL_LEFT, MAX_URL_LENGTH: MAX_URL_LENGTH, MAX_HISTORY: MAX_HISTORY, WEB_SANDBOX: WEB_SANDBOX }
 })()
