@@ -226,6 +226,10 @@
 }
 .ec-fline .ec-no { position: sticky; left: 0; background: var(--ec-bg); }
 
+/* 图片视图（粘贴/上传附件与图片类文件）：居中、按可用宽度缩放 */
+.ec-image { display: flex; justify-content: center; padding: 8px 16px; }
+.ec-image img { max-width: 100%; height: auto; border-radius: 6px; }
+
 /* ---------- 状态 ---------- */
 .ec-status {
   flex: none;

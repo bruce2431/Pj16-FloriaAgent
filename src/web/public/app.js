@@ -1797,7 +1797,7 @@ function setSessionCwd(v) { sessionCwd = v }
       else if (ev.type === 'files-state') {
         // 2026-11-28 摘要浮层实时链（CLI 算、网关只转发）：粘贴文件/新建文件变化即时重渲，仅当前会话采纳。
         if (live.curUuid && ev.session === live.curUuid) {
-          liveUiPort.renderSummary({ pasted: ev.pasted, changed: ev.changed, subagents: ev.subagents, teammates: ev.teammates })
+          liveUiPort.renderSummary({ pasted: ev.pasted, changed: ev.changed, subagents: ev.subagents, teammates: ev.teammates, plugins: ev.plugins })
         }
       }
       else if (ev.type === 'session-delta') {
@@ -4262,6 +4262,7 @@ function setLastNavHash(v) { lastNavHash = v }
   }
 
   function closeSummary() {
+    closeAddPop()
     if (summaryPop.hidden) {
       summaryBtn.setAttribute('aria-expanded', 'false')
       return
@@ -4277,25 +4278,54 @@ function setLastNavHash(v) { lastNavHash = v }
   function fileRowHtml(kind, p, stat) {
     return (
       '<div class="summary-row summary-file">' +
-      '<span class="summary-file-kind">' + kind + '</span>' +
+      (kind ? '<span class="summary-file-kind">' + kind + '</span>' : '') +
       '<span class="summary-file-path">' + escHtml(p) + '</span>' +
       (stat || '') +
       '</div>'
     )
   }
 
+  // 粘贴/上传行同样可点：与新建文件同一条目预览（编辑标签页看当前内容）。
   function pastedRowHtml(p) {
-    return fileRowHtml('粘贴', p, '')
+    return (
+      '<button type="button" class="summary-row summary-file summary-file-open" data-file="' + escHtml(p) + '">' +
+      '<span class="summary-file-kind">粘贴</span>' +
+      '<span class="summary-file-path">' + escHtml(p) + '</span>' +
+      '</button>'
+    )
   }
 
+  // 新建文件行可点：同子代理行打开侧边浏览器，落 edit 内部页看当前内容/本轮改动。
   function newFileRowHtml(c) {
     const added = Number(c.added) || 0
-    return fileRowHtml('新建', c.path, added > 0 ? '<span class="summary-stat">+' + added + '</span>' : '')
+    return (
+      '<button type="button" class="summary-row summary-file summary-file-open" data-file="' + escHtml(c.path) + '">' +
+      '<span class="summary-file-path">' + escHtml(c.path) + '</span>' +
+      (added > 0 ? '<span class="summary-stat">+' + added + '</span>' : '') +
+      '</button>'
+    )
   }
 
-  function groupHtml(title, rows) {
-    if (!rows.length) return ''
-    return '<div class="summary-group-title">' + title + '</div>' + rows.join('')
+  // always = 该组常驻：无条目时仍渲染标题（新建文件 / 插件），其余组照旧整组省略。
+  // add = 标题右侧「+」浮窗归属（'files' 新建/上传菜单 · 'plugins' 项目插件清单）。
+  function groupHtml(title, rows, always, add) {
+    if (!rows.length && !always) return ''
+    const btn = add
+      ? '<button type="button" class="summary-add" data-add="' + add + '" title="' +
+        (add === 'files' ? '新建 / 上传' : '项目插件清单') + '" aria-label="' +
+        (add === 'files' ? '新建 / 上传' : '项目插件清单') + '">' + I.dshPlus + '</button>'
+      : ''
+    return '<div class="summary-group-title"><span class="summary-group-name">' + title + '</span>' + btn + '</div>' + rows.join('')
+  }
+
+  // 插件行（2026-12-04）：本回合模型可见（已启用）的插件/技能命令名；点击在侧边浏览器打开插件信息页。
+  function pluginRowHtml(name) {
+    return (
+      '<button type="button" class="summary-row summary-plugin summary-plugin-open" data-plugin-name="' +
+      escHtml(name) + '">' +
+      '<span class="summary-plugin-name">' + escHtml(name) + '</span>' +
+      '</button>'
+    )
   }
 
   // 子代理 / 组员清单（2026-11-30）：行 = 类型 + 描述 + 状态，点击在侧边浏览器打开只读转录。
@@ -4305,6 +4335,198 @@ function setLastNavHash(v) { lastNavHash = v }
       '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;',
     })[c])
   }
+
+  // ---------- 分组「+」浮窗（2026-12-04）----------
+  // 新建文件 = work 同款四项菜单（创建文件/文件夹、上传文件/文件夹，落项目根）；插件 = 当前会话所属
+  // 项目（全局会话取工作区根）的已安装插件/技能清单，已启用项点击在侧边浏览器打开插件信息页。
+  // 浮窗挂 body + fixed 定位：摘要面板自身 overflow 会裁切，锚点取「+」按钮矩形。
+  const addPop = document.createElement('div')
+  addPop.className = 'summary-add-pop'
+  addPop.hidden = true
+  document.body.appendChild(addPop)
+  let addPopFor = ''
+
+  function closeAddPop() {
+    if (!addPop.hidden) addPop.hidden = true
+    addPopFor = ''
+  }
+
+  function placeAddPop(anchor) {
+    addPop.hidden = false
+    const r = anchor.getBoundingClientRect()
+    const w = addPop.offsetWidth || 220
+    const h = addPop.offsetHeight || 0
+    const left = Math.max(8, Math.min(r.left, window.innerWidth - w - 8))
+    const above = r.top - h - 6
+    const top = r.bottom + 6 + h > window.innerHeight - 8 && above > 8 ? above : r.bottom + 6
+    addPop.style.left = left + 'px'
+    addPop.style.top = Math.max(8, top) + 'px'
+  }
+
+  function currentProjLabel() {
+    const s = findSession(state.currentHash)
+    return s ? sessionProjLabel(s) : ''
+  }
+
+  function openFilesMenu(anchor) {
+    addPop.innerHTML =
+      '<button type="button" class="summary-add-row" data-add-act="create-file">创建文件</button>' +
+      '<button type="button" class="summary-add-row" data-add-act="create-dir">创建文件夹</button>' +
+      '<button type="button" class="summary-add-row" data-add-act="upload-file">上传文件</button>' +
+      '<button type="button" class="summary-add-row" data-add-act="upload-dir">上传文件夹</button>'
+    addPopFor = 'files'
+    placeAddPop(anchor)
+  }
+
+  function pluginGroupHtml(title, list, kind, label) {
+    const rows = (Array.isArray(list) ? list : []).map((x) => {
+      const name = x && x.n
+      if (typeof name !== 'string' || !name) return ''
+      const on = x.en !== 0
+      return (
+        '<button type="button" class="summary-add-row summary-add-plugin' + (on ? '' : ' is-off') + '"' +
+        (on
+          ? ' data-plugin-name="' + escHtml(name) + '" data-plugin-kind="' + kind + '"' +
+            ' data-plugin-label="' + escHtml(label) + '"'
+          : ' disabled') + '>' +
+        '<span class="summary-add-name">' + escHtml(name) + '</span>' +
+        (x.d ? '<span class="summary-add-desc">' + escHtml(String(x.d)) + '</span>' : '') +
+        '</button>'
+      )
+    }).join('')
+    return '<div class="summary-add-title">' + title + '</div>' + (rows || '<div class="summary-add-empty">（无）</div>')
+  }
+
+  async function openPluginsMenu(anchor) {
+    addPopFor = 'plugins'
+    addPop.innerHTML = '<div class="summary-add-empty">加载中…</div>'
+    placeAddPop(anchor)
+    const label = currentProjLabel()
+    try {
+      let html = ''
+      // 项目本地清单（该项目的插件/技能）在前；全局（工作区根）清单在后，本项目没有本地项时仍有内容可看。
+      if (label) {
+        const p = await loadProjectPlugins(label)
+        html += pluginGroupHtml('项目插件', p.plugins, 'plugin', label) +
+          pluginGroupHtml('项目技能', p.skills, 'skill', label)
+      }
+      const m = await loadMgrData()
+      const per = (k) => (m && m[k] && m[k].personal) || []
+      html += pluginGroupHtml(label ? '全局插件' : '插件', per('plugins'), 'plugin', '') +
+        pluginGroupHtml(label ? '全局技能' : '技能', per('skills'), 'skill', '')
+      if (addPopFor !== 'plugins' || addPop.hidden) return
+      addPop.innerHTML = html
+      placeAddPop(anchor)
+    } catch (e) {
+      if (addPopFor !== 'plugins' || addPop.hidden) return
+      addPop.innerHTML = '<div class="summary-add-empty">读取失败：' + escHtml(e && e.message ? e.message : e) + '</div>'
+      placeAddPop(anchor)
+    }
+  }
+
+  function onAddClick(anchor, kind) {
+    if (!addPop.hidden && addPopFor === kind) { closeAddPop(); return }
+    if (kind === 'plugins') openPluginsMenu(anchor)
+    else openFilesMenu(anchor)
+  }
+
+  // 已启用的插件/技能：侧边浏览器内部页 plugin（payload = 名称 + 类型 + 项目 label）。
+  function openPluginInfo(name, kind, label) {
+    cardBus.callCard({ instanceId: 'floria-side-browser' }, 'page', {
+      id: 'plugin',
+      payload: { name, kind, label: label || '' },
+    }).catch(() => { /* 插件页未在场/未就绪：静默（可后续重开） */ })
+  }
+
+  function summaryCreateEntry(isDir) {
+    const label = currentProjLabel()
+    if (!label) { toast('当前会话不属于项目，无法新建'); return }
+    openRenameDialog({
+      heading: isDir ? '新建文件夹' : '新建文件',
+      placeholder: '输入名称（可带扩展名，如 note.md）',
+      okText: '创建',
+      value: '',
+      onSubmit: async (name) => {
+        const res = await fetch(apiUrl('/gateway/file/create'), {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ label, path: '', name, dir: isDir }),
+        })
+        const data = await res.json()
+        if (!res.ok || !data.ok) throw new Error(data.error || '创建失败')
+        toast('已创建「' + data.path + '」')
+        if (!isDir) openSummaryFile(data.path)
+      },
+    })
+  }
+
+  function summaryUpload(withDir) {
+    const label = currentProjLabel()
+    if (!label) { toast('当前会话不属于项目，无法上传'); return }
+    const inp = document.createElement('input')
+    inp.type = 'file'
+    inp.multiple = true
+    if (withDir) {
+      inp.setAttribute('webkitdirectory', '')
+      inp.setAttribute('directory', '')
+    }
+    inp.addEventListener('change', async () => {
+      const files = [...(inp.files || [])]
+      inp.remove()
+      if (!files.length) return
+      let okN = 0
+      let bad = ''
+      for (const f of files) {
+        const seg = withDir ? String(f.webkitRelativePath || '').split('/').slice(0, -1).join('/') : ''
+        try {
+          const res = await fetch(
+            apiUrl('/gateway/file/upload?label=' + encodeURIComponent(label) +
+              '&path=' + encodeURIComponent(seg) + '&name=' + encodeURIComponent(f.name)),
+            { method: 'POST', body: f },
+          )
+          const data = await res.json().catch(() => ({}))
+          if (!res.ok || !data.ok) throw new Error(data.error || 'HTTP ' + res.status)
+          okN++
+        } catch (e) {
+          bad = f.name + '：' + (e.message || e)
+        }
+      }
+      if (bad && !okN) toast('上传失败：' + bad)
+      else if (bad) toast(`已上传 ${okN} 个，失败：${bad}`)
+      else toast(`已上传 ${okN} 个文件`)
+    })
+    inp.click()
+  }
+
+  addPop.addEventListener('click', (e) => {
+    const act = e.target && e.target.closest ? e.target.closest('[data-add-act]') : null
+    if (act) {
+      const kind = act.getAttribute('data-add-act')
+      closeAddPop()
+      if (kind === 'create-file') summaryCreateEntry(false)
+      else if (kind === 'create-dir') summaryCreateEntry(true)
+      else if (kind === 'upload-file') summaryUpload(false)
+      else if (kind === 'upload-dir') summaryUpload(true)
+      return
+    }
+    const row = e.target && e.target.closest ? e.target.closest('[data-plugin-name]') : null
+    if (!row) return
+    const name = row.getAttribute('data-plugin-name')
+    if (!name) return
+    closeAddPop()
+    openPluginInfo(name, row.getAttribute('data-plugin-kind') || '', row.getAttribute('data-plugin-label') || '')
+  })
+
+  document.addEventListener('pointerdown', (e) => {
+    if (addPop.hidden) return
+    const t = e.target
+    if (addPop.contains(t)) return
+    if (t && t.closest && t.closest('[data-add]')) return
+    closeAddPop()
+  }, true)
+  document.addEventListener('keydown', (e) => {
+    if (e.key === 'Escape' && !addPop.hidden) closeAddPop()
+  })
   function subagentRowHtml(a) {
     const status = AGENT_STATUS[a.status] || a.status || ''
     const desc = a.description || a.agentId
@@ -4343,28 +4565,37 @@ function setLastNavHash(v) { lastNavHash = v }
     return SIDE_CHAT_ENABLED ? groupHtml('侧边聊天', []) : ''
   }
 
-  // 快照整份替换：null / 全部分组皆空 → 圆钮与浮层整体隐藏。
+  // tmp / temp 目录下的文件（含 .tmp / .temp 段）视为临时产物，不进摘要新建列表。
+  const TMP_SEG_RE = /(^|\/)(\.?tmp|\.?temp)(\/|$)/i
+
+  // 快照整份替换：null（无会话/无 CLI 快照）→ 圆钮与浮层整体隐藏。
+  // 有快照即显示：「新建文件」「插件」两组常驻（无条目也显示标题），其余组有数据才出现。
   // 文件只列两类：粘贴/上传（pasted）与新建（changed 里 isNew 的）；改动已有文件不进摘要。
   function renderSummary(fs) {
-    const pasted = fs && Array.isArray(fs.pasted) ? fs.pasted.filter((p) => typeof p === 'string' && p) : []
-    const newFiles = fs && Array.isArray(fs.changed)
-      ? fs.changed.filter((c) => c && c.isNew === true && typeof c.path === 'string' && c.path)
-      : []
-    const subagents = fs && Array.isArray(fs.subagents)
-      ? fs.subagents.filter((a) => a && typeof a.agentId === 'string' && a.agentId)
-      : []
-    const teammates = fs && Array.isArray(fs.teammates)
-      ? fs.teammates.filter((t) => t && typeof t.agentId === 'string' && t.agentId)
-      : []
-    if (!pasted.length && !newFiles.length && !subagents.length && !teammates.length) {
+    if (!fs) {
       summaryRoot.hidden = true
       closeSummary()
       summaryPop.innerHTML = ''
       return
     }
+    const pasted = Array.isArray(fs.pasted) ? fs.pasted.filter((p) => typeof p === 'string' && p) : []
+    const newFiles = Array.isArray(fs.changed)
+      ? fs.changed.filter(
+          (c) => c && c.isNew === true && typeof c.path === 'string' && c.path && !TMP_SEG_RE.test(c.path),
+        )
+      : []
+    const subagents = Array.isArray(fs.subagents)
+      ? fs.subagents.filter((a) => a && typeof a.agentId === 'string' && a.agentId)
+      : []
+    const teammates = Array.isArray(fs.teammates)
+      ? fs.teammates.filter((t) => t && typeof t.agentId === 'string' && t.agentId)
+      : []
+    const plugins = Array.isArray(fs.plugins) ? fs.plugins.filter((n) => typeof n === 'string' && n) : []
     summaryRoot.hidden = false
+    closeAddPop()
     summaryPop.innerHTML =
-      groupHtml('新建文件', newFiles.map(newFileRowHtml)) +
+      groupHtml('新建文件', newFiles.map(newFileRowHtml), true, 'files') +
+      groupHtml('插件', plugins.map(pluginRowHtml), true, 'plugins') +
       groupHtml('粘贴文件', pasted.map(pastedRowHtml)) +
       groupHtml('组员', teammates.map(teammateRowHtml)) +
       groupHtml('子代理', subagents.map(subagentRowHtml)) +
@@ -4373,7 +4604,36 @@ function setLastNavHash(v) { lastNavHash = v }
     if (summaryWanted && summaryPop.hidden) openSummary()
   }
 
+  // 摘要文件路径相对会话 cwd（项目根 / 全局根），与 edit 页 label 口径一致：
+  // 项目会话取项目 label，全局或临时项目会话取空 label（base = 工作区根）。
+  function openSummaryFile(path) {
+    const s = findSession(state.currentHash)
+    const label = s ? sessionProjLabel(s) : ''
+    // 摘要保持常驻（只有圆钮切换）：点击不关闭，避免收起后又被状态刷新自动展开造成闪动。
+    cardBus.callCard({ instanceId: 'floria-side-browser' }, 'page', {
+      id: 'edit',
+      payload: { label, path, session: state.currentHash },
+    }).catch(() => { /* 卡不在场时静默 */ })
+  }
+
   summaryPop.addEventListener('click', (e) => {
+    const addBtn = e.target && e.target.closest ? e.target.closest('[data-add]') : null
+    if (addBtn) {
+      onAddClick(addBtn, addBtn.getAttribute('data-add') || '')
+      return
+    }
+    const fileRow = e.target && e.target.closest ? e.target.closest('[data-file]') : null
+    if (fileRow) {
+      const path = fileRow.getAttribute('data-file') || ''
+      if (path) openSummaryFile(path)
+      return
+    }
+    const pluginRow = e.target && e.target.closest ? e.target.closest('[data-plugin-name]') : null
+    if (pluginRow) {
+      const name = pluginRow.getAttribute('data-plugin-name')
+      if (name) openPluginInfo(name, '', currentProjLabel())
+      return
+    }
     const row = e.target && e.target.closest ? e.target.closest('[data-agent]') : null
     if (!row) return
     const agentId = row.getAttribute('data-agent')
@@ -4382,7 +4642,7 @@ function setLastNavHash(v) { lastNavHash = v }
     const status = row.getAttribute('data-status') || ''
     const name = row.getAttribute('data-name') || ''
     const kind = row.getAttribute('data-kind') || ''
-    closeSummary()
+    // 同文件行：摘要保持常驻，点击不关闭（避免收起→自动重开的闪动）。
     cardBus.callCard({ instanceId: 'floria-side-browser' }, 'page', {
       id: 'subagent',
       payload: { agentId, session, status, name, kind },

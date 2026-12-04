@@ -37,6 +37,22 @@
     return at >= 0 ? s.slice(at + 1) : s
   }
 
+  /** 图片类扩展：二进制读成 UTF-8 是乱码，改走 <img> 预览（不做文本 diff）。 */
+  var IMAGE_RE = /\.(png|jpe?g|gif|webp|bmp|avif|ico)$/i
+
+  /** 图片预览地址：粘贴/上传附件（.claude/file-cache/<会话>/<名>）走缓存路由，其余走 /gateway/file。 */
+  function imageUrlOf(p, label, session) {
+    var s = String(p || '').replace(/\\/g, '/')
+    var m = /(?:^|\/)\.claude\/file-cache\/([^/]+)\/([^/]+)$/.exec(s)
+    if (m) {
+      var cached = '/gateway/file-cache/' + encodeURIComponent(m[1]) + '/' + encodeURIComponent(m[2])
+      return session ? cached + '?sid=' + encodeURIComponent(session) : cached
+    }
+    var url = '/gateway/file?path=' + encodeURIComponent(s)
+    if (label) url += '&label=' + encodeURIComponent(label)
+    return url
+  }
+
   var ICONS = {
     split: '<svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.4" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="1.8" y="2.6" width="12.4" height="10.8" rx="1.6"/><path d="M8 2.6v10.8"/></svg>'
   }
@@ -190,6 +206,12 @@
     function renderFileView() {
       body.setAttribute('data-view', 'file')
       body.removeAttribute('data-wrap')
+      if (IMAGE_RE.test(String(state.path || ''))) {
+        body.innerHTML = '<div class="ec-image"><img src="' +
+          esc(imageUrlOf(state.path, state.label, state.session)) + '" alt="' +
+          esc(fileTitleOf(state.path)) + '"></div>'
+        return
+      }
       if (!state.content) {
         body.innerHTML = '<p class="ec-note">' + esc(state.note || '当前数据源不提供文件内容') + '</p>'
         return
@@ -362,6 +384,19 @@
         state.busy = false
         render()
         return Promise.resolve({ ok: false, error: state.failure })
+      }
+      // 图片不读 file-history：二进制内容无 diff 意义，且可能超过文本上限被 413 拒。
+      if (IMAGE_RE.test(String(state.path || ''))) {
+        state.busy = false
+        state.failure = ''
+        state.rounds = []
+        state.turn = 0
+        state.content = ''
+        state.note = ''
+        state.file = { path: state.path, display: state.path }
+        render()
+        emit('loaded', { file: state.file, path: state.path, session: state.session, rounds: 0 })
+        return Promise.resolve({ ok: true, state: snapshot() })
       }
       state.busy = true
       state.failure = ''

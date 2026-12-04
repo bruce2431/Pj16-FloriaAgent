@@ -2007,11 +2007,52 @@ body.token-gate #summary-pop { display: none; }
   from { opacity: 0; transform: translateX(calc(100% + 24px)); }
   to { opacity: 1; transform: translateX(0); }
 }
-#summary-pop .summary-group-title { margin: 8px 0 2px; font-size: 11px; line-height: 16px; color: var(--ink-4); }
+#summary-pop .summary-group-title {
+  display: flex; align-items: center; justify-content: space-between; gap: 8px;
+  margin: 10px 0 3px; font-size: 14px; line-height: 19px; font-weight: 500; color: var(--ink);
+}
 #summary-pop .summary-group-title:first-child { margin-top: 0; }
+/* 分组「+」（2026-12-04）：新建/上传菜单与项目插件清单入口 */
+#summary-pop .summary-add {
+  display: grid; place-items: center; flex: none;
+  width: 20px; height: 20px; padding: 0; border: 0; border-radius: 6px;
+  background: transparent; color: var(--ink-3); cursor: pointer;
+}
+#summary-pop .summary-add:hover { background: var(--hover); color: var(--ink); }
+#summary-pop .summary-add svg { width: 13px; height: 13px; display: block; }
+/* 分组「+」浮窗：挂 body 的 fixed 面板（摘要面板 overflow 会裁切，故独立定位） */
+.summary-add-pop {
+  position: fixed; z-index: 60; box-sizing: border-box;
+  min-width: 200px; max-width: min(300px, calc(100vw - 16px)); max-height: min(420px, 70vh);
+  padding: 4px; overflow-y: auto;
+  border: 1px solid var(--hairline-2); border-radius: 10px; background: var(--bg);
+  box-shadow: var(--shadow-sm), 0 12px 32px 0 rgba(0, 0, 0, 0.1);
+  font-size: 13px; line-height: 20px; color: var(--ink-2);
+}
+.summary-add-pop[hidden] { display: none; }
+.summary-add-row {
+  display: flex; align-items: center; gap: 8px; width: 100%;
+  padding: 5px 8px; border: 0; border-radius: 6px; background: transparent;
+  font: inherit; color: inherit; text-align: left; cursor: pointer;
+}
+.summary-add-row:hover { background: var(--hover); }
+.summary-add-row[disabled] { cursor: default; opacity: 0.55; }
+.summary-add-row[disabled]:hover { background: transparent; }
+.summary-add-title {
+  padding: 6px 8px 2px; font-size: 12px; font-weight: 500; color: var(--ink-4);
+}
+.summary-add-name {
+  flex: none; max-width: 100%;
+  font-family: var(--mono, ui-monospace, SFMono-Regular, Menlo, monospace); font-size: 12px; color: var(--ink-2);
+}
+.summary-add-desc {
+  min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap;
+  font-size: 12px; color: var(--ink-4);
+}
+.summary-add-empty { padding: 8px; color: var(--ink-4); font-size: 12px; }
 #summary-pop .summary-row { display: flex; align-items: center; gap: 8px; min-width: 0; padding: 1px 0; }
 #summary-pop .summary-stat { margin-left: auto; flex: none; font-size: 12px; font-variant-numeric: tabular-nums; }
-/* 文件行（2026-12-04）：子代理 tab 同构——类型标签 + 路径 + 行尾计数；整行浅灰、不可点。 */
+/* 文件行（2026-12-04）：子代理 tab 同构——路径 + 行尾计数；仅粘贴/上传行带类型标签，新建行无标签。整行浅灰、不可点。 */
 #summary-pop .summary-file {
   padding: 3px 4px; margin: 0 -4px; border-radius: 6px;
   color: var(--ink-3);
@@ -2020,6 +2061,24 @@ body.token-gate #summary-pop { display: none; }
   flex: none; font-family: var(--mono, ui-monospace, SFMono-Regular, Menlo, monospace);
   font-size: 12px; color: var(--ink-4);
 }
+/* 插件行（2026-12-04）：本回合模型可见（已启用）的插件/技能命令名；点击打开侧栏插件信息页。 */
+#summary-pop .summary-plugin { padding: 3px 4px; margin: 0 -4px; border-radius: 6px; }
+#summary-pop .summary-plugin-open {
+  width: 100%; border: 0; background: transparent; font: inherit; text-align: left; cursor: pointer;
+}
+#summary-pop .summary-plugin-open:hover { background: var(--hover); }
+#summary-pop .summary-plugin-open:hover .summary-plugin-name { color: var(--ink); }
+#summary-pop .summary-plugin-name {
+  min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap;
+  font-family: var(--mono, ui-monospace, SFMono-Regular, Menlo, monospace);
+  font-size: 12px; color: var(--ink-3);
+}
+/* 新建文件行可点（同子代理行）：还原 button 外观，hover 反馈，点击打开侧栏编辑页预览。 */
+#summary-pop .summary-file-open {
+  width: 100%; border: 0; background: transparent; font: inherit; color: var(--ink-3);
+  text-align: left; cursor: pointer;
+}
+#summary-pop .summary-file-open:hover { background: var(--hover); }
 #summary-pop .summary-file-path {
   min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap;
   font-family: var(--mono, ui-monospace, SFMono-Regular, Menlo, monospace);

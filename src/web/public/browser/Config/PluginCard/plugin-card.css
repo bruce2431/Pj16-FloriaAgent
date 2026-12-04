@@ -1,0 +1,166 @@
+/* 插件信息 · 纯组件样式（零控制台依赖，跟随宿主主题令牌） */
+.pc-root {
+  --pc-bg: var(--chat-bg, #ffffff);
+  --pc-plane: var(--plane, #f6f7f9);
+  --pc-field: var(--field-2, #f5f6f8);
+  --pc-text: var(--text, #1f2328);
+  --pc-text-2: var(--text-2, #5b6470);
+  --pc-text-3: var(--text-3, #8b939d);
+  --pc-border: var(--border-soft, #e3e6ea);
+  --pc-hover: var(--hover, rgba(0, 0, 0, .055));
+  --pc-on: #1a7f37;
+  --pc-on-bg: rgba(46, 160, 67, .14);
+  --pc-off: #8b939d;
+  --pc-off-bg: rgba(0, 0, 0, .06);
+  position: relative;
+  display: flex;
+  flex-direction: column;
+  height: 100%;
+  min-height: 0;
+  overflow: hidden;
+  background: var(--pc-bg);
+  color: var(--pc-text);
+  font: 13px/1.5 -apple-system, BlinkMacSystemFont, "Segoe UI", "PingFang SC", "Microsoft YaHei", sans-serif;
+}
+.pc-root [hidden] { display: none !important; }
+[data-theme="dark"] .pc-root,
+.dark .pc-root,
+.bench-dark .pc-root {
+  --pc-bg: var(--chat-bg, #1e1e1e);
+  --pc-plane: var(--plane, #141414);
+  --pc-field: var(--field-2, #262626);
+  --pc-text: var(--text, #dadada);
+  --pc-text-2: var(--text-2, #b3b3b3);
+  --pc-text-3: var(--text-3, #7a7a7a);
+  --pc-border: var(--border-soft, #2a2a2a);
+  --pc-hover: var(--hover, rgba(255, 255, 255, .07));
+  --pc-on: #3fb950;
+  --pc-on-bg: rgba(46, 160, 67, .18);
+  --pc-off: #7a7a7a;
+  --pc-off-bg: rgba(255, 255, 255, .07);
+}
+
+/* ---------- 头 ---------- */
+.pc-head {
+  flex: none;
+  display: flex;
+  align-items: baseline;
+  gap: 8px;
+  min-height: 38px;
+  padding: 9px 14px;
+  border-bottom: 1px solid var(--pc-border);
+  overflow: hidden;
+}
+.pc-kicker {
+  flex: none;
+  padding: 1px 7px;
+  border-radius: 6px;
+  background: var(--pc-field);
+  color: var(--pc-text-2);
+  font-size: 11px;
+  line-height: 18px;
+}
+.pc-title {
+  flex: 0 1 auto;
+  min-width: 0;
+  overflow: hidden;
+  color: var(--pc-text);
+  font-size: 14px;
+  font-weight: 600;
+  white-space: nowrap;
+  text-overflow: ellipsis;
+}
+
+/* ---------- 正文 ---------- */
+.pc-body {
+  flex: 1;
+  min-height: 0;
+  overflow: auto;
+  padding: 12px 14px 20px;
+  scrollbar-width: none;
+}
+.pc-body::-webkit-scrollbar { display: none; width: 0; height: 0; }
+
+.pc-fields { margin: 0; display: flex; flex-direction: column; gap: 2px; }
+.pc-row {
+  display: grid;
+  grid-template-columns: 72px minmax(0, 1fr);
+  gap: 10px;
+  padding: 6px 8px;
+  border-radius: 7px;
+}
+.pc-row:hover { background: var(--pc-hover); }
+.pc-row dt { color: var(--pc-text-3); font-size: 12px; line-height: 20px; }
+.pc-row dd {
+  margin: 0;
+  color: var(--pc-text);
+  min-width: 0;
+  overflow-wrap: anywhere;
+}
+.pc-path {
+  font: 12px/20px ui-monospace, SFMono-Regular, Consolas, "Liberation Mono", Menlo, monospace;
+  color: var(--pc-text-2);
+}
+.pc-link { color: #2f6fde; text-decoration: none; overflow-wrap: anywhere; }
+.pc-link:hover { text-decoration: underline; }
+[data-theme="dark"] .pc-link { color: #6ba4ff; }
+
+.pc-badge {
+  display: inline-block;
+  padding: 0 8px;
+  border-radius: 10px;
+  font-size: 12px;
+  line-height: 20px;
+}
+.pc-badge.on { color: var(--pc-on); background: var(--pc-on-bg); }
+.pc-badge.off { color: var(--pc-off); background: var(--pc-off-bg); }
+
+/* ---------- 技能正文 ---------- */
+.pc-skill { margin-top: 14px; }
+.pc-skill-title {
+  margin: 0 0 6px;
+  color: var(--pc-text-3);
+  font-size: 12px;
+  font-weight: 500;
+}
+.pc-skill-body {
+  margin: 0;
+  padding: 10px 12px;
+  border: 1px solid var(--pc-border);
+  border-radius: 8px;
+  background: var(--pc-plane);
+  color: var(--pc-text-2);
+  font: 12px/20px ui-monospace, SFMono-Regular, Consolas, "Liberation Mono", Menlo, monospace;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+}
+
+/* ---------- 空/错 ---------- */
+.pc-empty, .pc-fail-text {
+  margin: 10px 8px;
+  color: var(--pc-text-3);
+  font-size: 13px;
+}
+.pc-retry {
+  margin: 0 8px;
+  height: 28px;
+  padding: 0 12px;
+  border: 1px solid var(--pc-border);
+  border-radius: 7px;
+  background: var(--pc-field);
+  color: var(--pc-text);
+  font: inherit;
+  font-size: 12px;
+  cursor: pointer;
+}
+.pc-retry:hover { background: var(--pc-hover); }
+
+/* ---------- 状态栏 ---------- */
+.pc-status {
+  flex: none;
+  margin: 0;
+  padding: 10px 14px;
+  border-top: 1px solid var(--pc-border);
+  color: var(--pc-text-3);
+  font-size: 12px;
+}

@@ -430,7 +430,12 @@ export function readFileHistory(
   if (proj) {
     base = resolve(proj.dir, '..', '..')
   } else if (!label) {
-    if ((p.split('/')[0] || '').startsWith('.')) return { status: 403, body: { ok: false, error: 'forbidden' } }
+    // 粘贴/上传附件落在 <根>/.claude/file-cache/<会话>/，摘要「粘贴文件」行要按同一路径预览；
+    // 只放行这一段，其余隐藏目录（.claude 配置等）照旧禁止。
+    const dotPath = (p.split('/')[0] || '').startsWith('.')
+    if (dotPath && !/^\.claude\/file-cache\/[^/]+\/[^/]+$/.test(p)) {
+      return { status: 403, body: { ok: false, error: 'forbidden' } }
+    }
     base = root
   } else {
     return { status: 404, body: { ok: false, error: 'project not found' } }

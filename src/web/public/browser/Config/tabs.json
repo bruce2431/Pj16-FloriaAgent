@@ -13,6 +13,13 @@
       "url": "SubagentCard/index.html",
       "ns": "floria-subagent-card",
       "openCmd": "open"
+    },
+    {
+      "id": "plugin",
+      "title": "插件信息",
+      "url": "PluginCard/index.html",
+      "ns": "floria-plugin-card",
+      "openCmd": "open"
     }
   ]
 }
