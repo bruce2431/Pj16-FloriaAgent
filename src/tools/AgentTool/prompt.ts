@@ -243,7 +243,7 @@ When NOT to use the ${AGENT_TOOL_NAME} tool:
   // was always null, so the note always showed when listing inline.
   const concurrencyNote = !listViaAttachment
     ? `
-- Launch multiple agents concurrently whenever possible, to maximize performance; to do that, use a single message with multiple tool uses`
+- Launch multiple agents concurrently whenever possible, to maximize performance; to do that, use a single message with multiple tool uses. Exception: when spawning teammates for a team, spawn them sequentially (one per message) — concurrent spawns race on the shared team config file and can lose members.`
     : ''
 
   // Non-coordinator gets the full prompt with all sections

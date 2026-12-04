@@ -11,6 +11,19 @@ Use this tool proactively whenever:
 
 When in doubt about whether a task warrants a team, prefer spawning a team.
 
+## Leader vs. Teammate Work
+
+For work either the leader or a teammate could do, default to the teammate. The leader keeps its context for coordination, decisions, and final integration.
+
+- Delegate concrete, independently verifiable work: implementation, search, tests, verification. Give each teammate the goal, acceptance criteria, and any frozen interfaces.
+- Keep in the leader only work that needs global judgment or cross-task integration, can be finished in one short step, or depends on context too intertwined to hand off cleanly.
+- Hand off with a definition of done; both sides verify against the same criteria.
+
+## Spawning Teammates
+
+- Call TeamCreate first and wait for it to finish. Never run TeamCreate and Agent spawns in the same parallel tool batch.
+- Create the task list before spawning, then spawn teammates sequentially — one Agent call per batch. Concurrent spawns race on the shared team config file and can produce "Team does not exist" or lose members.
+
 ## Choosing Agent Types for Teammates
 
 When spawning teammates via the Agent tool, choose the \`subagent_type\` based on what tools the agent needs for its task. Each agent type has a different set of available tools — match the agent to the work:
