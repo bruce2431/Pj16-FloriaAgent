@@ -590,8 +590,12 @@ const FloriaSideBrowser = (function () {
           tab.kind = 'page'
           tab.page = page.id
           tab.pageKey = key
-          tab.title = page.title
-          var target = { url: pageUrl(page, payload), title: page.title }
+          // 内部页带 name（如代理会话页）时标签先用「<名称>的消息」，iframe 落地后再以 document.title 校正。
+          var initialTitle = payload && typeof payload.name === 'string' && payload.name
+            ? payload.name + '的消息'
+            : page.title
+          tab.title = initialTitle
+          var target = { url: pageUrl(page, payload), title: initialTitle }
           tab.entries = [target]
           tab.index = 0
           active = tab.id

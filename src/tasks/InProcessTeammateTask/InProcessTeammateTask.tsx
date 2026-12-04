@@ -65,7 +65,15 @@ export function appendTeammateMessage(taskId: string, message: Message, setAppSt
  * Used when viewing a teammate's transcript to send typed messages to them.
  * Also adds the message to task.messages so it appears immediately in the transcript.
  */
-export function injectUserMessageToTeammate(taskId: string, message: string, setAppState: SetAppState): void {
+export function injectUserMessageToTeammate(
+  taskId: string,
+  message: string,
+  setAppState: SetAppState,
+  opts?: {
+    /** 观众席插话（web 侧栏卡片）：转录投影据此走 injected:true，折进「已处理」。 */
+    injected?: boolean
+  },
+): void {
   updateTaskState<InProcessTeammateTaskState>(taskId, setAppState, task => {
     // Allow message injection when teammate is running or idle (waiting for input)
     // Only reject if teammate is in a terminal state
@@ -73,12 +81,16 @@ export function injectUserMessageToTeammate(taskId: string, message: string, set
       logForDebugging(`Dropping message for teammate task ${taskId}: task status is "${task.status}"`);
       return task;
     }
+    const userMessage = createUserMessage({
+      content: message
+    });
+    if (opts?.injected) {
+      (userMessage as unknown as { injected?: boolean }).injected = true;
+    }
     return {
       ...task,
       pendingUserMessages: [...task.pendingUserMessages, message],
-      messages: appendCappedMessage(task.messages, createUserMessage({
-        content: message
-      }))
+      messages: appendCappedMessage(task.messages, userMessage)
     };
   });
 }

@@ -7,7 +7,7 @@
 <link rel="stylesheet" href="/vendor/katex/katex.min.css">
 <link rel="stylesheet" href="/webui/floria-web.css?v=13">
 <link rel="stylesheet" href="/styles.css?v=750">
-<link rel="stylesheet" href="subagent-card.css?v=4">
+<link rel="stylesheet" href="subagent-card.css?v=5">
 <style>
   /* 卡片页只取消息流样式，壳层几何自持（styles.css 的 body/#app 规则不适用） */
   html, body { height: 100%; margin: 0; padding: 0; overflow: hidden; background: var(--chat-bg, #fff); }
@@ -22,7 +22,7 @@
 <script src="/cm6/floria-cm6.iife.js?v=41"></script>
 <script src="/webui/floria-web.iife.js?v=12"></script>
 <script src="subagent-render.js?v=1"></script>
-<script src="subagent-card.js?v=3"></script>
+<script src="subagent-card.js?v=4"></script>
 <script>
 (function () {
   var params = new URLSearchParams(location.search)
@@ -35,7 +35,10 @@
   window.UIDesignSubagentCard.mount(document.getElementById('subagent-app'), {
     agentId: params.get('agentId') || '',
     session: params.get('session') || '',
-    status: params.get('status') || ''
+    status: params.get('status') || '',
+    name: params.get('name') || '',
+    kind: params.get('kind') || '',
+    description: params.get('description') || ''
   })
 })()
 </script>

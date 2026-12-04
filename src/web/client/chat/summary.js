@@ -74,6 +74,7 @@ import { mdInlineText } from '../core/markdown.js'
     const desc = a.description || a.agentId
     return (
       '<button type="button" class="summary-row summary-agent" data-agent="' + escHtml(a.agentId) + '"' +
+      ' data-name="' + escHtml(a.description || a.agentType || a.agentId) + '" data-kind="subagent"' +
       ' data-status="' + escHtml(a.status || '') + '" data-running="' + (a.running === true ? '1' : '0') + '">' +
       '<span class="summary-agent-type">' + escHtml(a.agentType || 'general-purpose') + '</span>' +
       '<span class="summary-agent-desc">' + escHtml(desc) + '</span>' +
@@ -90,6 +91,7 @@ import { mdInlineText } from '../core/markdown.js'
     const color = typeof t.color === 'string' && TEAM_COLOR_RE.test(t.color) ? t.color : ''
     return (
       '<button type="button" class="summary-row summary-agent summary-teammate" data-agent="' + escHtml(t.agentId) + '"' +
+      ' data-name="' + escHtml(t.name || t.agentId) + '" data-kind="teammate"' +
       ' data-status="' + escHtml(t.status || '') + '" data-running="' + (t.running === true ? '1' : '0') + '">' +
       (color ? '<span class="summary-team-dot" style="background:' + color + '"></span>' : '') +
       '<span class="summary-agent-desc summary-team-name">' + escHtml(t.name || t.agentId) + '</span>' +
@@ -138,10 +140,12 @@ import { mdInlineText } from '../core/markdown.js'
     if (!agentId) return
     const session = state.currentHash || ''
     const status = row.getAttribute('data-status') || ''
+    const name = row.getAttribute('data-name') || ''
+    const kind = row.getAttribute('data-kind') || ''
     closeSummary()
     cardBus.callCard({ instanceId: 'floria-side-browser' }, 'page', {
       id: 'subagent',
-      payload: { agentId, session, status },
+      payload: { agentId, session, status, name, kind },
     }).catch(() => { /* 卡不在场时静默（开合按钮自可重开） */ })
   })
 

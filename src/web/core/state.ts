@@ -83,6 +83,12 @@ export const pendingSubagentReads = new Map<
   string,
   { sid: string; resolve: (reply: SubagentTranscriptReply) => void; timer: ReturnType<typeof setTimeout> }
 >()
+// 组员插话（2026-12-04）：网关 POST /gateway/subagent/message → 在线 CLI 请求/回执配对。
+export type SubagentMessageReply = { ok: boolean; error?: string }
+export const pendingSubagentSends = new Map<
+  string,
+  { sid: string; resolve: (reply: SubagentMessageReply) => void; timer: ReturnType<typeof setTimeout> }
+>()
 export const turnEndAt = new Map<string, number>()
 export const turnBeatAt = new Map<string, number>()
 export const sessionDeltaSeq = new Map<string, number>()

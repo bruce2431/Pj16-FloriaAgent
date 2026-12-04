@@ -4256,6 +4256,7 @@ function setLastNavHash(v) { lastNavHash = v }
     const desc = a.description || a.agentId
     return (
       '<button type="button" class="summary-row summary-agent" data-agent="' + escHtml(a.agentId) + '"' +
+      ' data-name="' + escHtml(a.description || a.agentType || a.agentId) + '" data-kind="subagent"' +
       ' data-status="' + escHtml(a.status || '') + '" data-running="' + (a.running === true ? '1' : '0') + '">' +
       '<span class="summary-agent-type">' + escHtml(a.agentType || 'general-purpose') + '</span>' +
       '<span class="summary-agent-desc">' + escHtml(desc) + '</span>' +
@@ -4272,6 +4273,7 @@ function setLastNavHash(v) { lastNavHash = v }
     const color = typeof t.color === 'string' && TEAM_COLOR_RE.test(t.color) ? t.color : ''
     return (
       '<button type="button" class="summary-row summary-agent summary-teammate" data-agent="' + escHtml(t.agentId) + '"' +
+      ' data-name="' + escHtml(t.name || t.agentId) + '" data-kind="teammate"' +
       ' data-status="' + escHtml(t.status || '') + '" data-running="' + (t.running === true ? '1' : '0') + '">' +
       (color ? '<span class="summary-team-dot" style="background:' + color + '"></span>' : '') +
       '<span class="summary-agent-desc summary-team-name">' + escHtml(t.name || t.agentId) + '</span>' +
@@ -4320,10 +4322,12 @@ function setLastNavHash(v) { lastNavHash = v }
     if (!agentId) return
     const session = state.currentHash || ''
     const status = row.getAttribute('data-status') || ''
+    const name = row.getAttribute('data-name') || ''
+    const kind = row.getAttribute('data-kind') || ''
     closeSummary()
     cardBus.callCard({ instanceId: 'floria-side-browser' }, 'page', {
       id: 'subagent',
-      payload: { agentId, session, status },
+      payload: { agentId, session, status, name, kind },
     }).catch(() => { /* 卡不在场时静默（开合按钮自可重开） */ })
   })
 
@@ -14557,8 +14561,12 @@ const FloriaSideBrowser = (function () {
           tab.kind = 'page'
           tab.page = page.id
           tab.pageKey = key
-          tab.title = page.title
-          var target = { url: pageUrl(page, payload), title: page.title }
+          // 内部页带 name（如代理会话页）时标签先用「<名称>的消息」，iframe 落地后再以 document.title 校正。
+          var initialTitle = payload && typeof payload.name === 'string' && payload.name
+            ? payload.name + '的消息'
+            : page.title
+          tab.title = initialTitle
+          var target = { url: pageUrl(page, payload), title: initialTitle }
           tab.entries = [target]
           tab.index = 0
           active = tab.id

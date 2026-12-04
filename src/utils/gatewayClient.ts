@@ -30,6 +30,7 @@ import {
   getTeammateProjectDirs,
   readTeammateTranscript,
 } from '../bridge/teammateTranscriptHandle.js'
+import { sendTeammateMessage } from '../bridge/teammateMessageHandle.js'
 import { compressImageBuffer } from './imageResizer.js'
 import { parseSessionMessage, wrapSessionMessage, type SessionSource } from './sessionMessage.js'
 import { resolveSessionTargetBySid, type KnownSession } from './sessionAddressing.js'
@@ -444,6 +445,28 @@ function openSocket(token: string): void {
           messages: transcript.messages,
           truncated: transcript.truncated,
         })
+        return
+      }
+      // 2026-12-04 组员插话：web 侧栏卡片输入栏 → 网关按会话精确路由 → 注入组员 pending 队列，
+      // 转录投影带 injected:true 折进「已处理」。句柄由 REPL 注册（teammateMessageHandle），
+      // 未挂载（headless）明确报错。
+      if (msg.type === 'subagent-message-request' && typeof msg.requestId === 'string') {
+        const requestId = msg.requestId
+        const agentId = typeof msg.agentId === 'string' ? msg.agentId : ''
+        const text = typeof msg.text === 'string' ? msg.text.trim() : ''
+        const reply = (payload: Record<string, unknown>): void => {
+          try {
+            sock.send(JSON.stringify({ type: 'subagent-message-result', requestId, ...payload }))
+          } catch {
+            /* 断开忽略 */
+          }
+        }
+        if (!agentId || !text) {
+          reply({ ok: false, error: '缺少组员或消息内容' })
+          return
+        }
+        const result = sendTeammateMessage(agentId, text)
+        reply(result.ok ? { ok: true } : { ok: false, error: result.error || '插话失败' })
         return
       }
       // 2026-09-15 会话间协作：别的会话的 agent 发来的消息（网关按 sid 精确路由）→ 与本地打字

@@ -8,6 +8,7 @@ import {
   conversationDisplays,
   pendingModelSwitch,
   pendingSubagentReads,
+  pendingSubagentSends,
   recordSessionModelLaunch,
   sessionActivity,
   sessionDeltaSeq,
@@ -235,6 +236,53 @@ export async function handleSessionRoutes(ctx: RouteContext): Promise<boolean> {
       messages: reply.messages ?? [],
       truncated: reply.truncated === true,
     })
+    return true
+  }
+
+  // 2026-12-04 组员插话：web 侧栏卡片输入栏 → 网关按会话转发给在线 CLI → 注入组员 pending 队列。
+  // 注入消息在 CLI 侧带 injected 标记，转录投影折进「已处理」（与主会话引导消息同形态）。
+  if (req.method === 'POST' && url.pathname === '/gateway/subagent/message') {
+    try {
+      const body = await readReportBody(req)
+      const sid = typeof body.session === 'string' ? body.session.trim() : ''
+      const agentId = typeof body.agent === 'string' ? body.agent.trim() : ''
+      const text = typeof body.text === 'string' ? body.text.trim() : ''
+      if (!sid || !/^[A-Za-z0-9_@.-]{1,120}$/.test(agentId) || !text) {
+        sendJson(res, 400, { error: 'session、agent 与非空消息必填' })
+        return true
+      }
+      if (text.length > 8000) {
+        sendJson(res, 400, { error: '消息过长（上限 8000 字）' })
+        return true
+      }
+      const cli = cliClients.get(sid)
+      if (!cli || cli.readyState !== 1) {
+        sendJson(res, 409, { error: '会话离线，无法插话' })
+        return true
+      }
+      const requestId = randomUUID()
+      const reply = await new Promise<{ ok: boolean; error?: string }>((resolve) => {
+        const timer = setTimeout(() => {
+          pendingSubagentSends.delete(requestId)
+          resolve({ ok: false, error: '插话投递超时' })
+        }, 5000)
+        pendingSubagentSends.set(requestId, { sid, resolve, timer })
+        try {
+          cli.send(JSON.stringify({ type: 'subagent-message-request', requestId, agentId, text }))
+        } catch {
+          clearTimeout(timer)
+          pendingSubagentSends.delete(requestId)
+          resolve({ ok: false, error: '会话连接已断开' })
+        }
+      })
+      if (!reply.ok) {
+        sendJson(res, reply.error === '插话投递超时' ? 504 : 409, { error: reply.error || '插话失败' })
+        return true
+      }
+      sendJson(res, 200, { ok: true })
+    } catch (e) {
+      sendError(res, e)
+    }
     return true
   }
 

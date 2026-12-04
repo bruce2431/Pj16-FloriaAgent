@@ -82,3 +82,53 @@
 }
 .sc-hint.sc-err { color: #e5484d; display: flex; flex-direction: column; align-items: center; gap: 8px; }
 .sc-hint.sc-trunc { border-bottom: 1px dashed var(--border, #ececec); padding-bottom: 8px; }
+
+/* 插话输入栏（2026-12-04）：仅组员可插话；运行中发送的消息在转录里折进「已处理」。 */
+.sc-compose {
+  flex: none;
+  display: flex;
+  align-items: flex-end;
+  gap: 8px;
+  padding: 8px 12px;
+  border-top: 1px solid var(--border, #ececec);
+}
+.sc-compose[hidden] { display: none; }
+.sc-input {
+  flex: 1;
+  min-height: 32px;
+  max-height: 120px;
+  resize: none;
+  box-sizing: border-box;
+  font: inherit;
+  font-size: 13px;
+  line-height: 20px;
+  padding: 6px 10px;
+  border: 1px solid var(--border, #ececec);
+  border-radius: 8px;
+  background: var(--chat-bg, #fff);
+  color: var(--text, #1c1c1e);
+  outline: none;
+}
+.sc-input:focus { border-color: var(--blue, #4d6bfe); }
+.sc-input:disabled { opacity: 0.6; }
+.sc-send {
+  flex: none;
+  border: 1px solid var(--border, #ececec);
+  background: var(--hover, #f2f2f4);
+  color: var(--text, #1c1c1e);
+  font: inherit;
+  font-size: 12px;
+  line-height: 18px;
+  padding: 5px 12px;
+  border-radius: 8px;
+  cursor: pointer;
+}
+.sc-send:hover:not(:disabled) { background: var(--border, #ececec); }
+.sc-send:disabled { opacity: 0.5; cursor: default; }
+.sc-compose-err {
+  flex: none;
+  padding: 0 12px 8px;
+  color: #e5484d;
+  font-size: 12px;
+}
+.sc-compose-err[hidden] { display: none; }

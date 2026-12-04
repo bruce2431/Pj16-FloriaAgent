@@ -9,6 +9,7 @@ import {
   detachTimers,
   persistTurnEndAt,
   pendingSubagentReads,
+  pendingSubagentSends,
   persistWebSessions,
   recordSessionModelLaunch,
   sessionActivity,
@@ -228,6 +229,19 @@ export function attachCliSocket(ws: WebSocket, sid: string, root: string): void 
             }
             return
           }
+          if (m.type === 'subagent-message-result' && m.requestId) {
+            // 2026-12-04：在线 CLI 回执组员插话 → 唤醒 POST /gateway/subagent/message 的等待方。
+            const pending = pendingSubagentSends.get(m.requestId)
+            if (pending) {
+              pendingSubagentSends.delete(m.requestId)
+              clearTimeout(pending.timer)
+              pending.resolve({
+                ok: m.ok === true,
+                ...(typeof m.error === 'string' && m.error ? { error: m.error } : {}),
+              })
+            }
+            return
+          }
           if (m.type === 'spinner-state') {
             const label = typeof m.label === 'string' ? m.label.slice(0, 60) : ''
             if (label) {
@@ -440,6 +454,12 @@ export function attachCliSocket(ws: WebSocket, sid: string, root: string): void 
             if (pending.sid !== sid) continue
             clearTimeout(pending.timer)
             pendingSubagentReads.delete(requestId)
+            pending.resolve({ ok: false, error: 'CLI 已断开' })
+          }
+          for (const [requestId, pending] of [...pendingSubagentSends]) {
+            if (pending.sid !== sid) continue
+            clearTimeout(pending.timer)
+            pendingSubagentSends.delete(requestId)
             pending.resolve({ ok: false, error: 'CLI 已断开' })
           }
           const prevDetach = detachTimers.get(sid)

@@ -137,6 +137,9 @@ type SourceMessage = {
    * 与 message.content 内 image 块按顺序一一对应（提交链路按 image 块序生成）。
    */
   imagePasteIds?: number[]
+  /** 观众席插话标记（injectUserMessageToTeammate opts.injected）：运行中从旁路注入的引导消息，
+   * 投影为 injected:true，消费端折进「已处理」。 */
+  injected?: boolean
   /** attachment 消息（queued_command = 回合中引导注入；运行时内存链路存在，非 ant 环境不落盘） */
   attachment?: {
     type?: string
@@ -652,9 +655,11 @@ export function filterConversationForDisplay(
       }
       if (!shouldShowUserMessage(msg, isTranscript)) continue
       // 真实用户消息 = 回合边界：先结算上一回合的用量，再开启本回合。
-      // tool_result 的 user 记录是回合内的工具回填（同一回合仍可能有后续请求），不是真实输入，不切回合。
+      // tool_result 的 user 记录是回合内的工具回填（同一回合仍可能有后续请求），不是真实输入，不切回合；
+      // 观众席插话（injected）同理——它是当前回合内的引导，不开新回合。
       const isToolResultRecord = Array.isArray(content) && content.some((b) => b?.type === 'tool_result')
-      if (!isToolResultRecord) {
+      const isInjectedUser = msg.injected === true
+      if (!isToolResultRecord && !isInjectedUser) {
         closeTurnUsage()
         turnHasStart = true
       }
@@ -771,6 +776,7 @@ export function filterConversationForDisplay(
             timestamp,
             uuid: msg.uuid,
             ...(fromSession ? { fromSession } : {}),
+            ...(isInjectedUser ? { injected: true } : {}),
           })
         }
       }

@@ -42,7 +42,7 @@ import { isSwarmWorker, generateSandboxRequestId, sendSandboxPermissionRequestVi
 import { registerSandboxPermissionCallback } from '../hooks/useSwarmPermissionPoller.js';
 import { getTeamName, getAgentName } from '../utils/teammate.js';
 import { WorkerPendingPermission } from '../components/permissions/WorkerPendingPermission.js';
-import { injectUserMessageToTeammate, getAllInProcessTeammateTasks } from '../tasks/InProcessTeammateTask/InProcessTeammateTask.js';
+import { injectUserMessageToTeammate, getAllInProcessTeammateTasks, findTeammateTaskByAgentId } from '../tasks/InProcessTeammateTask/InProcessTeammateTask.js';
 import { isLocalAgentTask, queuePendingMessage, appendMessageToLocalAgent, type LocalAgentTaskState } from '../tasks/LocalAgentTask/LocalAgentTask.js';
 import { registerLeaderToolUseConfirmQueue, unregisterLeaderToolUseConfirmQueue, registerLeaderSetToolPermissionContext, unregisterLeaderSetToolPermissionContext } from '../utils/swarm/leaderPermissionBridge.js';
 import { endInteractionSpan } from '../utils/telemetry/sessionTracing.js';
@@ -91,6 +91,7 @@ import { CancelRequestHandler } from '../hooks/useCancelRequest.js';
 import { setGatewayInterruptHandle, consumeWebInterrupt } from '../bridge/gatewayInterruptHandle.js';
 import { setGatewayQueueNudgeHandle } from '../bridge/gatewayQueueNudgeHandle.js';
 import { setTeammateProjectDirsProvider, setTeammateTranscriptReader } from '../bridge/teammateTranscriptHandle.js';
+import { setTeammateMessageSender } from '../bridge/teammateMessageHandle.js';
 import { useBackgroundTaskNavigation } from '../hooks/useBackgroundTaskNavigation.js';
 import { useSwarmInitialization } from '../hooks/useSwarmInitialization.js';
 import { useTeammateViewAutoExit } from '../hooks/useTeammateViewAutoExit.js';
@@ -2405,11 +2406,23 @@ export function REPL({
     setTeammateTranscriptReader((agentId) => readTeammateTranscriptFromTasks(agentId, store.getState().tasks));
     // 跨 cwd 组员落盘转录目录（任务表回收后按名册 cwd 找回），gatewayClient 按需取用。
     setTeammateProjectDirsProvider(() => teammateProjectSubagentsDirs(store.getState().teamContext));
+    // 组员插话（2026-12-04）：web 侧栏卡片输入栏 → 网关 → 本进程。按 agentId 找活任务，
+    // 注入 pendingUserMessages；injected 标记让转录投影折进「已处理」（与主会话引导消息同形态）。
+    setTeammateMessageSender((agentId, text) => {
+      const task = findTeammateTaskByAgentId(agentId, store.getState().tasks);
+      if (!task) return { ok: false, error: '组员不在线，无法插话' };
+      if (task.status === 'completed' || task.status === 'failed' || task.status === 'killed') {
+        return { ok: false, error: '组员已结束，无法插话' };
+      }
+      injectUserMessageToTeammate(task.id, text, setAppState, { injected: true });
+      return { ok: true };
+    });
     return () => {
       setTeammateTranscriptReader(null);
       setTeammateProjectDirsProvider(null);
+      setTeammateMessageSender(null);
     };
-  }, [store]);
+  }, [store, setAppState]);
   useEffect(() => {
     const totalCost = getTotalCost();
     if (totalCost >= 5 /* $5 */ && !showCostDialog && !haveShownCostDialog) {
