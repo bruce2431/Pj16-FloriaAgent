@@ -33,7 +33,7 @@ export function getSmallFastModel(): ModelName {
   // Credential pool model takes priority
   const poolModel = getActiveModel()
   if (poolModel) return poolModel
-  return process.env.ANTHROPIC_SMALL_FAST_MODEL || getDefaultHaikuModel()
+  return process.env.ANTHROPIC_SMALL_FAST_MODEL || getMainLoopModel()
 }
 
 export function isNonCustomOpusModel(model: ModelName): boolean {
@@ -103,7 +103,11 @@ export function getMainLoopModel(): ModelName {
 }
 
 export function getBestModel(): ModelName {
-  return getDefaultOpusModel()
+  const current = getUserSpecifiedModelSetting()
+  if (current !== undefined && current !== null && current !== 'best') {
+    return parseUserSpecifiedModel(current)
+  }
+  return getDefaultMainLoopModel()
 }
 
 // @[MODEL LAUNCH]: Update the default Opus model (3P providers may lag so keep defaults unchanged).

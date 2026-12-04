@@ -26,7 +26,7 @@ import { toError } from '../utils/errors.js'
 import { execFileNoThrow } from '../utils/execFileNoThrow.js'
 import { logError } from '../utils/log.js'
 import { extractTextContent } from '../utils/messages.js'
-import { getDefaultOpusModel } from '../utils/model/model.js'
+import { getMainLoopModel } from '../utils/model/model.js'
 import {
   getSessionFilesWithMtime,
   getSessionIdFromLog,
@@ -38,14 +38,14 @@ import { countCharInString } from '../utils/stringUtils.js'
 import { asSystemPrompt } from '../utils/systemPromptType.js'
 import { escapeXmlAttr as escapeHtml } from '../utils/xml.js'
 
-// Model for facet extraction and summarization (Opus - best quality)
+// Model for facet extraction and summarization (global default model)
 function getAnalysisModel(): string {
-  return getDefaultOpusModel()
+  return getMainLoopModel()
 }
 
-// Model for narrative insights (Opus - best quality)
+// Model for narrative insights (global default model)
 function getInsightsModel(): string {
-  return getDefaultOpusModel()
+  return getMainLoopModel()
 }
 
 // ============================================================================

@@ -9,7 +9,7 @@ import { isAgentSwarmsEnabled } from '../../utils/agentSwarmsEnabled.js'
 import { getCwd } from '../../utils/cwd.js'
 import { lazySchema } from '../../utils/lazySchema.js'
 import {
-  getDefaultMainLoopModel,
+  getMainLoopModel,
   parseUserSpecifiedModel,
 } from '../../utils/model/model.js'
 import { jsonStringify } from '../../utils/slowOperations.js'
@@ -149,7 +149,7 @@ export const TeamCreateTool: Tool<InputSchema, Output> = buildTool({
     const leadModel = parseUserSpecifiedModel(
       appState.mainLoopModelForSession ??
         appState.mainLoopModel ??
-        getDefaultMainLoopModel(),
+        getMainLoopModel(),
     )
 
     const teamFilePath = getTeamFilePath(finalTeamName)
