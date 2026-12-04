@@ -316,7 +316,15 @@ export async function handleSessionRoutes(ctx: RouteContext): Promise<boolean> {
       data.context = us?.context ?? null
       // 2026-11-28 摘要浮层：CLI files-state 快照原样附带（无活动 CLI → 空）。
       const fs = sessionFilesState.get(uuid)
-      data.filesState = fs ? { pasted: fs.pasted, changed: fs.changed, subagents: fs.subagents, teammates: fs.teammates } : null
+      data.filesState = fs
+        ? {
+            pasted: fs.pasted,
+            changed: fs.changed,
+            subagents: fs.subagents,
+            teammates: fs.teammates,
+            plugins: fs.plugins,
+          }
+        : null
       sendJson(res, 200, data)
     } catch (e) {
       sendError(res, e)

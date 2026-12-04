@@ -1616,7 +1616,12 @@ export function REPL({
       const usageState = buildUsageState(messages, mainLoopModel)
       // 2026-11-28 摘要浮层快照（与 usage 同拍）：粘贴/上传文件（会话 file-cache 目录）+ 变更文件
       // （/diff 同源，web 只渲染 isNew）。网关只做传输。
-      const filesState = buildFilesState(messages, getCwd(), tasks, teamContext)
+      // 2026-12-04 插件列：本回合模型可见的技能/插件命令（SkillTool 清单口径：prompt 命令、非内置、
+      // 非仅用户调用），名字原样上报。
+      const exposedPlugins = commands
+        .filter((c) => c.type === 'prompt' && c.source !== 'builtin' && !c.disableModelInvocation)
+        .map((c) => c.name)
+      const filesState = buildFilesState(messages, getCwd(), tasks, teamContext, exposedPlugins)
       void import('../utils/gatewayClient.js')
         .then((m) => {
           if (d) m.notifySessionDelta(d.seq, d.anchorSid, d.messages)
@@ -1630,7 +1635,7 @@ export function REPL({
       void exportConversationToServer(messages, exportSessionId, mode)
     }, 600)
     return () => clearTimeout(id)
-  }, [messages, exportSessionId, screen, tasks, teamContext])
+  }, [messages, exportSessionId, screen, tasks, teamContext, commands])
 
   // Idle-return dialog: shown when user submits after a long idle gap
   const [idleReturnPending, setIdleReturnPending] = useState<{

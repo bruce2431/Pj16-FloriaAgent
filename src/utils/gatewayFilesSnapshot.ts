@@ -50,6 +50,8 @@ export type FilesState = {
   changed: FilesStateChanged[]
   subagents: FilesStateSubagent[]
   teammates: FilesStateTeammate[]
+  /** 本回合模型可见的插件/技能命令名（SkillTool 清单口径，见 REPL 侧派生） */
+  plugins: string[]
 }
 
 /** buildFilesState 需要的任务子集（AppState.tasks 的 local_agent / in_process_teammate 项；其余类型忽略） */
@@ -354,6 +356,7 @@ export function buildFilesState(
   cwd: string,
   tasks?: Record<string, unknown>,
   teamContext?: FilesStateTeamContextLike,
+  plugins?: readonly string[],
 ): FilesState {
   const pasted = collectPastedFiles(cwd)
   const changed = collectChangedFiles(messages)
@@ -367,11 +370,15 @@ export function buildFilesState(
   const disk = collectDiskSubagents(teammateProjectSubagentsDirs(teamContext))
   const teammates = collectTeammates(disk, tasks, teamContext)
   const teammateNames = new Set(teammates.map((t) => t.name).filter((n): n is string => !!n))
+  const pluginNames = [...new Set((plugins ?? []).filter((n) => typeof n === 'string' && n))].sort((a, b) =>
+    a.localeCompare(b),
+  )
   return {
     pasted,
     changed,
     subagents: collectSubagents(disk, tasks, teammateNames),
     teammates,
+    plugins: pluginNames,
   }
 }
 
