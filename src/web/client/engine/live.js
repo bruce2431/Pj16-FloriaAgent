@@ -138,9 +138,9 @@ import { toast } from '../core/util.js'
         }
       }
       else if (ev.type === 'files-state') {
-        // 2026-11-28 摘要浮层实时链（CLI 算、网关只转发）：上下文文件/变更文件变化即时重渲，仅当前会话采纳。
+        // 2026-11-28 摘要浮层实时链（CLI 算、网关只转发）：粘贴文件/新建文件变化即时重渲，仅当前会话采纳。
         if (live.curUuid && ev.session === live.curUuid) {
-          liveUiPort.renderSummary({ files: ev.files, changed: ev.changed, subagents: ev.subagents, teammates: ev.teammates })
+          liveUiPort.renderSummary({ pasted: ev.pasted, changed: ev.changed, subagents: ev.subagents, teammates: ev.teammates })
         }
       }
       else if (ev.type === 'session-delta') {

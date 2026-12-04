@@ -1614,9 +1614,9 @@ export function REPL({
       // 2026-11-28 用量/上下文快照（网关只做传输）：与 delta 同拍上报，web 底栏 token 胶囊 +
       // 上下文环的唯一数据源；估算带每条消息 WeakMap 缓存，流式只重算末条。
       const usageState = buildUsageState(messages, mainLoopModel)
-      // 2026-11-28 摘要浮层快照（与 usage 同拍）：上下文文件（/files 同源）+ 变更文件（/diff 同源），
-      // 网关只做传输；readFileState 是本进程唯一持有处，取数必须在此完成。
-      const filesState = buildFilesState(messages, readFileState.current, getCwd(), tasks, teamContext)
+      // 2026-11-28 摘要浮层快照（与 usage 同拍）：粘贴/上传文件（会话 file-cache 目录）+ 变更文件
+      // （/diff 同源，web 只渲染 isNew）。网关只做传输。
+      const filesState = buildFilesState(messages, getCwd(), tasks, teamContext)
       void import('../utils/gatewayClient.js')
         .then((m) => {
           if (d) m.notifySessionDelta(d.seq, d.anchorSid, d.messages)

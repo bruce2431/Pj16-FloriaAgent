@@ -1,60 +1,117 @@
-// 会话摘要浮层（2026-11-28）：chat 模式右上角圆钮「摘要」+ 弹出卡片。
-// 数据 = CLI files-state 快照（上下文文件 / 变更文件 / 子代理清单；网关只做传输，见 gatewayFilesSnapshot.ts）。
-// 有数据才出现；work 模式与 token 门隐藏（CSS 门）。行内文件 = 消息流同款 md 链接 chip
-// （图标 + 文本，点击走 feature/mention-nav 的既有派发），不另写一套渲染。
+// 会话摘要（2026-11-28；2026-12-04 改为卡内右窗）：顶栏圆钮「摘要」，面板在 #session-card 内、
+// 与 #chat-scroll 同级（见 index.html）。展开时给 #chat-area 加 .has-summary，滚动层右缩让位，
+// 消息、.pin-stage 与底栏按同一 --summary-w 同步重排（强绑定，切换时禁用底栏过渡）。无拖拽、无分隔线。
+// 开合常驻：只有再点圆钮才收起，点外部 / Esc 不收；状态存 localStorage，换会话与刷新后保持。
+// 数据 = CLI files-state 快照（粘贴/上传文件 / 新建文件 / 子代理清单；网关只做传输，见 gatewayFilesSnapshot.ts）。
+// 有数据才出现；work 模式与 token 门隐藏（CSS 门）。
+// 文件行 = 子代理同款 tab（类型标签 + 路径 + 行尾计数，浅灰字），只列「新建」与「粘贴/上传」，不渲染 md 链接。
 // 子代理行点击 → 侧边浏览器内部页 subagent（只读转录，主对话不变）。
 import { cardBus } from '../engine/card-bus.js'
-import { state } from '../engine/state.js'
+import { state, messagesEl, chatArea } from '../engine/state.js'
 import { I } from '../core/icons.js'
-import { mdInlineText } from '../core/markdown.js'
+import { stageSync } from './stage.js'
 /* @module chat/summary.js */
   const summaryRoot = $('summary-root')
   const summaryBtn = $('summary-btn')
   const summaryPop = $('summary-pop')
+  const chatScroll = $('chat-scroll')
+  let summaryAnimRaf = 0
+
+  // 常驻开合状态：只有圆钮切换会改写；换会话 / 刷新沿用上次。
+  const SUMMARY_OPEN_KEY = 'floria.summary.open'
+  let summaryWanted = false
+  try { summaryWanted = localStorage.getItem(SUMMARY_OPEN_KEY) === '1' } catch { /* 私密模式忽略 */ }
 
   summaryBtn.innerHTML = I.dshPlan
   summaryBtn.addEventListener('click', () => {
     if (summaryRoot.hidden) return
-    const open = summaryPop.hidden
-    summaryPop.hidden = !open
-    summaryBtn.setAttribute('aria-expanded', open ? 'true' : 'false')
+    summaryWanted = summaryPop.hidden
+    try { localStorage.setItem(SUMMARY_OPEN_KEY, summaryWanted ? '1' : '0') } catch { /* ignore */ }
+    if (summaryWanted) openSummary()
+    else closeSummary()
   })
-  // 点卡片外任意处 / Esc 收起（与 ctx 面板同交互口径）
-  document.addEventListener('mousedown', (e) => {
-    if (summaryPop.hidden || summaryRoot.contains(e.target)) return
-    closeSummary()
-  })
-  document.addEventListener('keydown', (e) => {
-    if (e.key === 'Escape' && !summaryPop.hidden) closeSummary()
-  })
+
+  // 开合会改滚动层宽度 → 消息折行高度整体变化。贴底时保持贴底；否则以首个可见消息为锚，
+  // 开合前后校正 scrollTop，保持阅读位置。最后 stageSync 按新几何重算占位层（若在场）。
+  function withScrollAnchor(mutate) {
+    const sc = chatScroll
+    if (!sc) { mutate(); return }
+    const atBottom = sc.scrollHeight - sc.scrollTop - sc.clientHeight <= 8
+    const r0 = sc.getBoundingClientRect()
+    let anchor = null
+    let anchorTop = 0
+    for (const child of messagesEl.children) {
+      const r = child.getBoundingClientRect()
+      if (r.bottom > r0.top + 1) { anchor = child; anchorTop = r.top - r0.top; break }
+    }
+    // 消息流宽度与底栏位宽同步做 0.32s 过渡；宽度连续变化期间逐帧校正滚动位置
+    // （读位保持 / 贴底保持），收尾后清标记并按最终几何重算占位层。
+    const prevBehavior = sc.style.scrollBehavior === 'auto' ? '' : sc.style.scrollBehavior
+    sc.style.scrollBehavior = 'auto'
+    chatArea.classList.add('summary-anim')
+    mutate()
+    fixScroll()
+    cancelAnimationFrame(summaryAnimRaf)
+    const deadline = performance.now() + 360
+    const step = () => {
+      fixScroll()
+      if (performance.now() < deadline) summaryAnimRaf = requestAnimationFrame(step)
+      else {
+        chatArea.classList.remove('summary-anim')
+        sc.style.scrollBehavior = prevBehavior
+        stageSync()
+      }
+    }
+    summaryAnimRaf = requestAnimationFrame(step)
+    stageSync()
+
+    function fixScroll() {
+      if (atBottom) sc.scrollTop = sc.scrollHeight
+      else if (anchor && anchor.isConnected) {
+        const top = anchor.getBoundingClientRect().top - sc.getBoundingClientRect().top
+        sc.scrollTop += top - anchorTop
+      }
+    }
+  }
+
+  function openSummary() {
+    withScrollAnchor(() => {
+      summaryPop.hidden = false
+      chatArea.classList.add('has-summary')
+      summaryBtn.setAttribute('aria-expanded', 'true')
+    })
+  }
 
   function closeSummary() {
-    summaryPop.hidden = true
-    summaryBtn.setAttribute('aria-expanded', 'false')
+    if (summaryPop.hidden) {
+      summaryBtn.setAttribute('aria-expanded', 'false')
+      return
+    }
+    withScrollAnchor(() => {
+      summaryPop.hidden = true
+      chatArea.classList.remove('has-summary')
+      summaryBtn.setAttribute('aria-expanded', 'false')
+    })
   }
 
-  // md 链接 URL 侧编码（与插入侧同口径）：空格/括号/#/?/% 会拆坏 `[文](url)` 或 parseFileLink，
-  // 一律百分号编码；展示文本仍用原始路径。
-  function mdUrlPath(p) {
-    return p
-      .replace(/%/g, '%25')
-      .replace(/ /g, '%20')
-      .replace(/\(/g, '%28')
-      .replace(/\)/g, '%29')
-      .replace(/#/g, '%23')
-      .replace(/\?/g, '%3F')
+  // 文件行 = 子代理 tab 同构：类型标签 + 路径 + 行尾计数（整行浅灰，不可点）。
+  function fileRowHtml(kind, p, stat) {
+    return (
+      '<div class="summary-row summary-file">' +
+      '<span class="summary-file-kind">' + kind + '</span>' +
+      '<span class="summary-file-path">' + escHtml(p) + '</span>' +
+      (stat || '') +
+      '</div>'
+    )
   }
 
-  // 行 = md 文件链接 chip（`[`路径`](路径)` → mention-chip + file-icon，点击交 mention-nav）。
-  function fileRowHtml(p) {
-    return '<div class="summary-row">' + mdInlineText('[' + '`' + p + '`' + '](' + mdUrlPath(p) + ')') + '</div>'
+  function pastedRowHtml(p) {
+    return fileRowHtml('粘贴', p, '')
   }
 
-  function changedRowHtml(c) {
-    const stat = c.isNew
-      ? '<span class="chg-add">新增</span>'
-      : '<span class="chg-add">+' + (Number(c.added) || 0) + '</span> <span class="chg-del">-' + (Number(c.removed) || 0) + '</span>'
-    return '<div class="summary-row">' + mdInlineText('[' + '`' + c.path + '`' + '](' + mdUrlPath(c.path) + ')') + '<span class="summary-stat">' + stat + '</span></div>'
+  function newFileRowHtml(c) {
+    const added = Number(c.added) || 0
+    return fileRowHtml('新建', c.path, added > 0 ? '<span class="summary-stat">+' + added + '</span>' : '')
   }
 
   function groupHtml(title, rows) {
@@ -108,29 +165,33 @@ import { mdInlineText } from '../core/markdown.js'
   }
 
   // 快照整份替换：null / 全部分组皆空 → 圆钮与浮层整体隐藏。
+  // 文件只列两类：粘贴/上传（pasted）与新建（changed 里 isNew 的）；改动已有文件不进摘要。
   function renderSummary(fs) {
-    const files = fs && Array.isArray(fs.files) ? fs.files.filter((p) => typeof p === 'string' && p) : []
-    const changed = fs && Array.isArray(fs.changed) ? fs.changed.filter((c) => c && typeof c.path === 'string' && c.path) : []
+    const pasted = fs && Array.isArray(fs.pasted) ? fs.pasted.filter((p) => typeof p === 'string' && p) : []
+    const newFiles = fs && Array.isArray(fs.changed)
+      ? fs.changed.filter((c) => c && c.isNew === true && typeof c.path === 'string' && c.path)
+      : []
     const subagents = fs && Array.isArray(fs.subagents)
       ? fs.subagents.filter((a) => a && typeof a.agentId === 'string' && a.agentId)
       : []
     const teammates = fs && Array.isArray(fs.teammates)
       ? fs.teammates.filter((t) => t && typeof t.agentId === 'string' && t.agentId)
       : []
-    if (!files.length && !changed.length && !subagents.length && !teammates.length) {
+    if (!pasted.length && !newFiles.length && !subagents.length && !teammates.length) {
       summaryRoot.hidden = true
-      summaryPop.hidden = true
+      closeSummary()
       summaryPop.innerHTML = ''
-      summaryBtn.setAttribute('aria-expanded', 'false')
       return
     }
     summaryRoot.hidden = false
     summaryPop.innerHTML =
-      groupHtml('上下文文件', files.map(fileRowHtml)) +
-      groupHtml('变更文件', changed.map(changedRowHtml)) +
+      groupHtml('新建文件', newFiles.map(newFileRowHtml)) +
+      groupHtml('粘贴文件', pasted.map(pastedRowHtml)) +
       groupHtml('组员', teammates.map(teammateRowHtml)) +
       groupHtml('子代理', subagents.map(subagentRowHtml)) +
       sideChatGroupHtml()
+    // 常驻：上次开着且本次有数据 → 换会话 / 刷新后自动展开。
+    if (summaryWanted && summaryPop.hidden) openSummary()
   }
 
   summaryPop.addEventListener('click', (e) => {

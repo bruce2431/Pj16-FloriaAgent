@@ -1,7 +1,8 @@
 /**
  * web 摘要浮层数据源（与 usage-state 同链：CLI 算、网关只传输）：
- * - files = 上下文文件（FileStateCache 的键，与 /files 命令同源）
- * - changed = 本会话文件变更（转录 toolUseResult 聚合，与 /diff 回合视图同一套抽取规则）
+ * - pasted = 本会话用户粘贴/上传的文件（<会话根>/.claude/file-cache/<会话 id>/ 下的文件）
+ * - changed = 本会话文件变更（转录 toolUseResult 聚合，与 /diff 回合视图同一套抽取规则；
+ *   web 只渲染 isNew = 新建文件）
  * - subagents = 本会话子代理清单（subagents/** 落盘的 .meta.json + 运行中任务）
  * 路径统一转成相对 cwd，web 直接展示。整份快照无状态，重连补发一次即可。
  * 子代理转录不随快照下发：web 点开某条时按需经网关 GET /gateway/subagent 向本进程拉取。
@@ -13,7 +14,8 @@ import { collectChangedFiles } from '../hooks/useTurnDiffs.js'
 import type { Message } from '../types/message.js'
 import { getCwd } from './cwd.js'
 import { filterConversationForDisplay } from './conversationDisplay.js'
-import { cacheKeys, type FileStateCache } from './fileStateCache.js'
+import { getSessionFileCacheDir } from './fileCache.js'
+import type { FileStateCache } from './fileStateCache.js'
 import { getAgentTranscriptPath, getProjectDir, getTranscriptPath } from './sessionStorage.js'
 
 export type FilesStateChanged = {
@@ -44,7 +46,7 @@ export type FilesStateTeammate = {
 }
 
 export type FilesState = {
-  files: string[]
+  pasted: string[]
   changed: FilesStateChanged[]
   subagents: FilesStateSubagent[]
   teammates: FilesStateTeammate[]
@@ -333,15 +335,27 @@ function collectTeammates(
     .map(({ spawnedAt: _spawnedAt, ...rest }) => rest)
 }
 
+/** 用户粘贴/上传的文件：本会话 file-cache 目录下的文件（粘贴图片 + 上传附件同目录）。 */
+function collectPastedFiles(cwd: string): string[] {
+  let entries
+  try {
+    entries = readdirSync(getSessionFileCacheDir(), { withFileTypes: true })
+  } catch {
+    return []
+  }
+  return entries
+    .filter((e) => e.isFile() && !e.name.startsWith('.'))
+    .map((e) => toRelative(cwd, join(getSessionFileCacheDir(), e.name)))
+    .sort((a, b) => a.localeCompare(b))
+}
+
 export function buildFilesState(
   messages: readonly Message[],
-  readFileState: FileStateCache,
   cwd: string,
   tasks?: Record<string, unknown>,
   teamContext?: FilesStateTeamContextLike,
 ): FilesState {
-  const files = cacheKeys(readFileState).map((p) => toRelative(cwd, p))
-  files.sort((a, b) => a.localeCompare(b))
+  const pasted = collectPastedFiles(cwd)
   const changed = collectChangedFiles(messages)
     .map((c) => ({
       path: toRelative(cwd, c.filePath),
@@ -354,7 +368,7 @@ export function buildFilesState(
   const teammates = collectTeammates(disk, tasks, teamContext)
   const teammateNames = new Set(teammates.map((t) => t.name).filter((n): n is string => !!n))
   return {
-    files,
+    pasted,
     changed,
     subagents: collectSubagents(disk, tasks, teammateNames),
     teammates,

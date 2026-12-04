@@ -28,7 +28,7 @@
   <!-- UI 基础包（@floria/web，2026-10-24）：主题令牌 + reset + 统一滚动条。须排在业务样式之前，
        app.js 之前另加载其 IIFE（window.FloriaWeb）。源 = SubPj1-FloriaWebUI安装包开发/packages/web/。 -->
   <link rel="stylesheet" href="/webui/floria-web.css?v=13" />
-  <link rel="stylesheet" href="/styles.css?v=754" />
+  <link rel="stylesheet" href="/styles.css?v=759" />
   <!-- 侧边浏览器（GUI 形态）：右列抽屉样式，对照 SubPj6-FloriaGUI；只在 chat 模式由宿主挂载。 -->
   <link rel="stylesheet" href="/browser/floria-sidebar-browser.css?v=3" />
 </head>
@@ -200,12 +200,10 @@
          显隐门见 styles.css：chat 模式 + 会话态 + 会话卡在槽内；work 模式与 token 门不出现。 -->
     <div class="wk-topbar chat-topbar" id="chat-topbar">
       <div class="wk-tb-tabs" id="chat-tb-tabs"></div>
-      <!-- 会话摘要（2026-11-28）：顶栏固定圆钮「摘要」+ 浮层卡。数据 = CLI files-state 快照
-           （上下文文件 / 变更文件，网关只传输）；无文件数据整体 hidden，work 模式与 token 门隐藏。
-           行内文件 = 与消息流相同的 md 链接 chip（icon + 文本，点击走 mention-nav）。 -->
+      <!-- 会话摘要（2026-11-28）：顶栏固定圆钮「摘要」，面板本体在会话卡内（见 #summary-pop）。
+           无文件数据时圆钮整体 hidden；work 模式与 token 门隐藏。 -->
       <div id="summary-root" hidden>
         <button id="summary-btn" type="button" title="摘要" aria-label="摘要" aria-haspopup="dialog" aria-expanded="false"></button>
-        <div id="summary-pop" role="dialog" aria-label="摘要" hidden></div>
       </div>
       <!-- 侧边浏览器开合（2026-11-30）：顶栏右一圆钮，图标 = 浏览器栏右端的收起钮同款面板图标（宿主注入 FloriaSideBrowser.PANEL_LEFT）。 -->
       <button id="browser-btn" class="add" title="侧边浏览器" aria-label="侧边浏览器" aria-pressed="false"></button>
@@ -266,6 +264,10 @@
       </button>
       <img id="char" src="/char/1.jpg" alt="AI 形象" draggable="false" />
       <div id="chat-scroll"><div id="messages"></div></div>
+      <!-- 会话摘要层（2026-12-04）：卡内右侧圆角窗，与 #chat-scroll 同级；展开时 #chat-scroll
+           让出右宽（消息与 .pin-stage 占位随之重算），卡框本身不动。无拖拽、无分隔线。
+           数据 = CLI files-state 快照（上下文文件 / 变更文件 / 组员 / 子代理），渲染见 chat/summary.js。 -->
+      <div id="summary-pop" role="dialog" aria-label="摘要" hidden></div>
       <!-- composer 遮罩（2026-10-03 移植 dsh ConversationRoot .composerSeat 渐隐带）：会话态贴底栏
            区域做全卡宽「透明→底色」渐隐——chat 消息流在底栏上方 36px 内淡出、其下实心遮住滚过的
            消息（底栏两侧与下方）。高度 = 底栏高（--bar-h，core/viewport.js settle 实测）+ 22px 底距
@@ -447,6 +449,6 @@
      装好 fetch/EventSource 垫片，供预览卡 iframe 内嵌（.claude/preview/floria-map）。 -->
 <script src="/demo-data.js?v=4"></script>
 <script src="/demo-mode.js?v=1"></script>
-<script src="/app.js?v=772"></script>
+<script src="/app.js?v=777"></script>
 </body>
 </html>

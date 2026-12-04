@@ -64,10 +64,10 @@ export const sessionQueues = new Map<
 export const sessionTasks = new Map<string, { tasks: GatewayTaskItem[]; updatedAt: number }>()
 // 用量/上下文快照（2026-11-28）：CLI usage-state 上报，网关只存转发 + /gateway/session 附带给 web。
 export const sessionUsageState = new Map<string, { usage: unknown; context: unknown; updatedAt: number }>()
-// 摘要浮层快照（2026-11-28）：CLI files-state 上报（上下文文件 + 变更文件 + 子代理清单），网关只存转发。
+// 摘要浮层快照（2026-11-28）：CLI files-state 上报（粘贴/上传文件 + 变更文件 + 子代理清单），网关只存转发。
 export const sessionFilesState = new Map<
   string,
-  { files: unknown[]; changed: unknown[]; subagents: unknown[]; teammates: unknown[]; updatedAt: number }
+  { pasted: unknown[]; changed: unknown[]; subagents: unknown[]; teammates: unknown[]; updatedAt: number }
 >()
 // 子代理转录按需读取（2026-11-30）：网关 GET /gateway/subagent → 在线 CLI 请求/回执配对。
 export type SubagentTranscriptReply = {

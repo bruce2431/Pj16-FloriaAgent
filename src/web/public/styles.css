@@ -94,6 +94,11 @@ a { text-decoration: none; color: inherit; }
    下沉区的内容卡取白卡底 --chat-bg。--sunken-bg 随内容卡取白（顶栏渐隐板 / #composer-mask 消费它）。
    暗色不变。#chat-area.work 槽本身透明（同 chat 的 #chat-area），卡形由内容格自给。 */
 html:not([data-theme="dark"]) #app.work { background: var(--plane); --sunken-bg: var(--chat-bg); }
+/* 黑夜 chat 对齐 work 配色（2026-12-04 用户定案）：work 暗色是「亮底板 --chat-bg（#1e1e1e）+
+   暗内容卡 --plane（#141414）」。chat 原本相反（暗底板 + 亮卡），此处把暗色 chat 换成与 work
+   同一对色阶：外壳/侧栏取 --chat-bg，内容卡与渐隐板取 --plane。白天不变。 */
+html[data-theme="dark"] #app:not(.work) { background: var(--chat-bg); --sunken-bg: var(--plane); }
+html[data-theme="dark"] #app:not(.work) .view-card { background: var(--plane); }
 /* 键盘节：壳体（body / #app / 侧栏 / 顶栏 / 消息流）**没有任何随键盘变化的几何量**。键盘 reveal 时
    浏览器去滚文档（或平移可视视口）以露出输入框，#app 的 sticky 粘附把它消化在滚动机制内部 ⇒ 画面
    不动；输入栏再按实测屏坐标抬升（engine/viewport.js）。因此这里不需要、也不允许给 #app 加任何
@@ -1950,16 +1955,32 @@ html[data-theme="dark"] .folder-head { color: var(--text-2); }
 /* #sidebar 与 #chat-area 同为 #app 子元素 → 兄弟选择器直取「侧栏展开」这一状态 */
 #sidebar.open ~ #chat-area #menu-btn { display: none; }
 
-/* ---------- 会话摘要浮层 #summary-root（2026-11-28）----------
-   chat 顶栏右端的固定圆钮「摘要」+ 下方浮层卡（作为 #chat-topbar 的 flex 尾项随顶栏同排，
-   不再是槽级绝对定位浮层）；数据 = CLI files-state 快照（上下文文件 / 变更文件）。
-   无数据时根元素 hidden（summary.js 统一切换）；work 模式与 token 门恒隐藏。
-   浮层行 = md 文件链接 chip（.mention-chip，icon + 文本），行尾列变更行数（.chg-add/.chg-del
-   复用 @floria/web delivery 同款配色）。 */
+/* ---------- 会话摘要（2026-11-28；2026-12-04 改为卡内右窗）----------
+   顶栏只留圆钮 #summary-root；面板 #summary-pop 从顶栏移入 #session-card，与 #chat-scroll 同级：
+   卡内右侧圆角窗（不参与 flex 布局，绝对定位），展开时 #chat-scroll 让出右宽——消息与 .pin-stage
+   占位层在卡内重算，会话卡外框不动。无拖拽、无分隔线；窄屏（≤720px）改为覆盖，不压缩消息。
+   数据 = CLI files-state 快照（粘贴/上传文件 / 新建文件 / 组员 / 子代理），无数据时 summary.js
+   把圆钮与面板一并 hidden；work 模式与 token 门恒隐藏。
+   文件行 = 子代理同款 tab（类型标签 + 路径 + 行尾计数），浅灰字；不用 md 链接 chip。 */
 #summary-root { position: relative; flex: none; z-index: 15; }
 #summary-root[hidden] { display: none; }
 #chat-area.work #summary-root,
 body.token-gate #summary-root { display: none; }
+/* 展开态：消息层与底栏共用 --summary-w（面板宽 320 + 左缝 8 + 右缝 8）强绑定，
+   二者用同一时长/缓动同步过渡；.summary-anim 在开合期间把底栏过渡换成同一条曲线。 */
+#chat-area.has-summary:not(.work) { --summary-w: 336px; }
+#chat-scroll { transition: margin-right 0.32s cubic-bezier(0.22, 0.61, 0.36, 1), opacity 0.25s ease; }
+#chat-area.has-summary:not(.work) #chat-scroll { margin-right: var(--summary-w); }
+#chat-area.has-summary:not(.work) #input-wrap.docked {
+  left: calc((100% - var(--summary-w)) / 2);
+  width: max(240px, min(780px, 70vw, calc(100% - var(--summary-w) - 40px)));
+}
+#chat-area.summary-anim #input-wrap.docked {
+  transition: left 0.32s cubic-bezier(0.22, 0.61, 0.36, 1),
+              width 0.32s cubic-bezier(0.22, 0.61, 0.36, 1);
+}
+#chat-area.work #summary-pop,
+body.token-gate #summary-pop { display: none; }
 /* 2026-11-28 用户定案：与 chat 顶栏标题同口径——无边框、无底色、无投影（静息纯图标钮）。 */
 #summary-btn {
   display: grid; place-items: center; flex: none;
@@ -1972,19 +1993,38 @@ body.token-gate #summary-root { display: none; }
 #summary-btn[aria-expanded="true"] { background: var(--hover); color: var(--ink); }
 #summary-btn svg { width: 15px; height: 15px; display: block; }
 #summary-pop {
-  position: absolute; top: calc(100% + 8px); right: 0; z-index: 20;
-  box-sizing: border-box; width: 320px; padding: 10px 12px;
-  max-height: min(420px, 60vh); overflow-y: auto;
+  position: absolute; top: 8px; right: 8px; z-index: 4;
+  box-sizing: border-box; width: min(320px, calc(100% - 16px)); padding: 10px 12px;
+  max-height: min(420px, calc(100% - 16px)); overflow-y: auto;
   border: 1px solid var(--hairline-2); border-radius: 12px; background: var(--bg);
   box-shadow: var(--shadow-sm), 0 12px 32px 0 rgba(0, 0, 0, 0.08);
   font-size: 13px; line-height: 20px; color: var(--ink-2); cursor: default;
 }
 #summary-pop[hidden] { display: none; }
+/* 入场：从卡右缘外滑入并渐显（卡 overflow:hidden 裁掉起点，观感即屏幕外滑入）。 */
+#summary-pop:not([hidden]) { animation: summary-pop-in 0.24s cubic-bezier(0.2, 0.8, 0.2, 1) both; }
+@keyframes summary-pop-in {
+  from { opacity: 0; transform: translateX(calc(100% + 24px)); }
+  to { opacity: 1; transform: translateX(0); }
+}
 #summary-pop .summary-group-title { margin: 8px 0 2px; font-size: 11px; line-height: 16px; color: var(--ink-4); }
 #summary-pop .summary-group-title:first-child { margin-top: 0; }
 #summary-pop .summary-row { display: flex; align-items: center; gap: 8px; min-width: 0; padding: 1px 0; }
-#summary-pop .summary-row > .mention-chip { min-width: 0; max-width: 100%; }
 #summary-pop .summary-stat { margin-left: auto; flex: none; font-size: 12px; font-variant-numeric: tabular-nums; }
+/* 文件行（2026-12-04）：子代理 tab 同构——类型标签 + 路径 + 行尾计数；整行浅灰、不可点。 */
+#summary-pop .summary-file {
+  padding: 3px 4px; margin: 0 -4px; border-radius: 6px;
+  color: var(--ink-3);
+}
+#summary-pop .summary-file-kind {
+  flex: none; font-family: var(--mono, ui-monospace, SFMono-Regular, Menlo, monospace);
+  font-size: 12px; color: var(--ink-4);
+}
+#summary-pop .summary-file-path {
+  min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap;
+  font-family: var(--mono, ui-monospace, SFMono-Regular, Menlo, monospace);
+  font-size: 12px; color: var(--ink-3);
+}
 /* 子代理行（2026-11-30）：整行可点，打开侧边浏览器只读转录 */
 #summary-pop .summary-agent {
   width: 100%; border: 0; background: transparent; font: inherit; color: inherit;
@@ -2006,6 +2046,11 @@ body.token-gate #summary-root { display: none; }
 /* 组员行与子代理行视觉区分：名称在前加粗，左缘身份色条 */
 #summary-pop .summary-teammate .summary-team-name { font-weight: 600; }
 #summary-pop .summary-teammate { border-left: 2px solid var(--hover); padding-left: 6px; }
+/* 窄屏（≤720px，同侧边浏览器档）：面板改为覆盖，不压缩消息流。 */
+@media (max-width: 720px) {
+  #chat-area.has-summary:not(.work) { --summary-w: 0px; }
+  #chat-area.has-summary:not(.work) #input-wrap.docked { left: 50%; width: calc(100% - 32px); }
+}
 
 /* 左缘唤出无对应元素（2026-09-25）：判据「指针到达窗口左缘」由 app.js 的 document 级监听承担
    （mousemove clientX ≤ 8 / mouseout 从左缘出窗口），守卫（折叠态 / 非手机 / 非 token 门）与之同处。
@@ -3029,20 +3074,20 @@ html[data-theme="dark"] {
   #chat-area.work.wk-show-plugins > #wk-plugins-pane { flex: 1 1 auto; }
 }
 
-/* 轮次导航轨（2026-10-02 dsh TurnNavigator 移植）：会话区右侧一列短线刻度，每格=一个轮次。
-   刻度宽 20px 右对齐，scaleX 表达态（默认 .6 / 悬停·预览 .9 / 当前轮 1）；鼠标悬停或触屏按住滑动出左侧预览卡，
+/* 轮次导航轨（2026-10-02 dsh TurnNavigator 移植）：会话区左侧一列短线刻度，每格=一个轮次。
+   刻度宽 20px 左对齐，scaleX 表达态（默认 .6 / 悬停·预览 .9 / 当前轮 1）；鼠标悬停或触屏按住滑动出右侧预览卡，
    触屏松开手指跳到当前预览轮。touch-action:none——否则竖滑被浏览器当滚动手势、起手即 pointercancel 滑不动。
    nav 挂在 #session-card（position:relative）内 absolute 定位，不参与 flex 流；随会话卡 hidden 一起消失。
-   手机竖屏（≤640px）隐藏（平板竖屏 768–834 保留）。 */
-.turn-rail { position: absolute; top: 50%; right: 10px; transform: translateY(-50%); width: 28px; z-index: 7; cursor: pointer; touch-action: none; }
+   chat 与 work 同构。手机竖屏（≤640px）隐藏（平板竖屏 768–834 保留）。 */
+.turn-rail { position: absolute; top: 50%; left: 10px; transform: translateY(-50%); width: 28px; z-index: 7; cursor: pointer; touch-action: none; }
 .turn-rail[hidden] { display: none; }
 /* 轨道**永不滚动**：刻度纵向 flex 均分，装不下时按比例压细（max-height 约束 → flex-shrink），
    故任意多轮次都一屏可见——手指滑动纯逐格预览，不会再有「轨道自己上下滚」把刻度带走。 */
 .tr-marks { position: relative; display: flex; flex-direction: column; max-height: min(420px, 62vh); padding: 6px 0; }
 .tr-mark { position: relative; flex: 0 1 auto; display: block; width: 100%; height: 10px; min-height: 0; padding: 0; border: 0; border-radius: 8px; background: transparent; cursor: pointer; }
 .tr-mark::before {
-  content: ''; position: absolute; top: 50%; right: 0; width: 20px; height: min(2px, 62%); border-radius: 2px;
-  background: var(--border); transform: translateY(-50%) scaleX(0.6); transform-origin: right center;
+  content: ''; position: absolute; top: 50%; left: 0; width: 20px; height: min(2px, 62%); border-radius: 2px;
+  background: var(--border); transform: translateY(-50%) scaleX(0.6); transform-origin: left center;
   transition: transform 0.14s ease, background-color 0.14s ease;
 }
 .tr-mark:hover::before,
@@ -3051,9 +3096,9 @@ html[data-theme="dark"] {
 .tr-mark:focus-visible { outline: none; }
 .tr-mark:focus-visible::before { transform: translateY(-50%) scaleX(1); background: var(--blue); }
 .tr-preview {
-  position: absolute; right: calc(100% + 10px); box-sizing: border-box; width: min(300px, 42vw); max-height: 100px;
+  position: absolute; left: calc(100% + 10px); box-sizing: border-box; width: min(300px, 42vw); max-height: 100px;
   overflow: hidden; padding: 10px 12px; border-radius: 12px; color: var(--text); background: var(--bg);
-  box-shadow: var(--shadow); pointer-events: none; animation: tr-preview-in 0.12s ease-out;
+  box-shadow: var(--shadow); pointer-events: none; animation: tr-preview-in-left 0.12s ease-out;
 }
 .tr-preview[hidden] { display: none; }
 /* 触屏：预览卡可命中（鼠标下 pointer-events:none 不挡消息阅读）。触屏判定同全站约定——
@@ -3063,13 +3108,8 @@ body.touch .turn-rail .tr-preview { pointer-events: auto; cursor: pointer; }
 .tr-prompt { overflow: hidden; font-size: 13px; font-weight: 600; line-height: 1.35; display: -webkit-box; -webkit-box-orient: vertical; -webkit-line-clamp: 1; }
 .tr-resp { overflow: hidden; margin-top: 4px; color: var(--text-2); font-size: 12px; line-height: 1.45; display: -webkit-box; -webkit-box-orient: vertical; -webkit-line-clamp: 3; }
 .tr-resp[hidden] { display: none; }
-@keyframes tr-preview-in { from { opacity: 0; transform: translateX(4px); } to { opacity: 1; transform: translateX(0); } }
 @media (max-width: 640px) { .turn-rail { display: none; } }
-/* work 模式：轨整体贴会话区**左缘**（chat 仍贴右缘）。刻度从左端向内生长，预览卡翻到轨的右侧，
-   入场动画方向同步镜像。 */
-#chat-area.work .turn-rail { right: auto; left: 10px; }
-#chat-area.work .tr-mark::before { right: auto; left: 0; transform-origin: left center; }
-#chat-area.work .tr-preview { right: auto; left: calc(100% + 10px); animation-name: tr-preview-in-left; }
+/* 入场：预览卡自轨右侧滑入。 */
 @keyframes tr-preview-in-left { from { opacity: 0; transform: translateX(-4px); } to { opacity: 1; transform: translateX(0); } }
 
 /* ---------- KaTeX 公式（2026-10-06，见 core/markdown.js 的公式预扫描） ----------
