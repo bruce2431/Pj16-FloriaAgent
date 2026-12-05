@@ -4203,7 +4203,7 @@ function setLastNavHash(v) { lastNavHash = v }
 
   // ---------- 摘要插件清单（按会话，2026-12-05）----------
   // { [sessionHash]: [{n,k,l}] }；n = 名称，k = 'plugin'|'skill'（插件信息页用），l = 项目 label（'' = 全局）。
-  // + 浮窗点选加入，× 移除；发送时 summaryPluginTokens 拼成 [插件:名] 令牌走 @ 同一条热启用链。
+  // + 浮窗点选加入，× 移除；发送时 summaryPluginNames 随 send 帧带外下行，与 @ 点名同一条热启用链，不进正文。
   const SUMMARY_PLUGINS_KEY = 'floria.summary.plugins'
   let lastSummaryFs = null
   let lastSummaryHash = ''
@@ -4244,13 +4244,11 @@ function setLastNavHash(v) { lastNavHash = v }
     writeSummaryPlugins(hash, readSummaryPlugins(hash).filter((e) => e.n !== name))
   }
 
-  // 发送侧令牌：名称含 ] / 换行无法进令牌（CLI 正则不匹配），跳过。
-  function summaryPluginTokens(hash) {
+  // 发送侧清单：带外下行（send 帧的 plugins 字段），不拼进正文；CLI 走与 @ 点名同一登记函数。
+  function summaryPluginNames(hash) {
     return readSummaryPlugins(hash)
       .map((e) => e.n)
       .filter((n) => !/[\n\]]/.test(n))
-      .map((n) => '[插件:' + n + ']')
-      .join(' ')
   }
 
   summaryBtn.innerHTML = I.dshPlan
@@ -4338,21 +4336,25 @@ function setLastNavHash(v) { lastNavHash = v }
   }
 
   // 粘贴/上传行同样可点：与新建文件同一条目预览（编辑标签页看当前内容）。
+  // 只显示文件名；完整相对路径留在 data-file（打开用）与 title（悬停）。
   function pastedRowHtml(p) {
+    const name = p.split(/[\\/]/).pop() || p
     return (
-      '<button type="button" class="summary-row summary-file summary-file-open" data-file="' + escHtml(p) + '">' +
+      '<button type="button" class="summary-row summary-file summary-file-open" data-file="' + escHtml(p) + '" title="' + escHtml(p) + '">' +
       '<span class="summary-file-kind">粘贴</span>' +
-      '<span class="summary-file-path">' + escHtml(p) + '</span>' +
+      '<span class="summary-file-path">' + escHtml(name) + '</span>' +
       '</button>'
     )
   }
 
   // 新建文件行可点：同子代理行打开侧边浏览器，落 edit 内部页看当前内容/本轮改动。
+  // 只显示文件名；完整相对路径留在 data-file（打开用）与 title（悬停）。
   function newFileRowHtml(c) {
     const added = Number(c.added) || 0
+    const name = String(c.path).split(/[\\/]/).pop() || c.path
     return (
-      '<button type="button" class="summary-row summary-file summary-file-open" data-file="' + escHtml(c.path) + '">' +
-      '<span class="summary-file-path">' + escHtml(c.path) + '</span>' +
+      '<button type="button" class="summary-row summary-file summary-file-open" data-file="' + escHtml(c.path) + '" title="' + escHtml(c.path) + '">' +
+      '<span class="summary-file-path">' + escHtml(name) + '</span>' +
       (added > 0 ? '<span class="summary-stat">+' + added + '</span>' : '') +
       '</button>'
     )
@@ -19233,11 +19235,11 @@ async function addImageUrls(urls, target, filePath) {
   if (files.length) await addImageFiles(files, target, filePath)
 }
 
-  // 摘要插件清单（按会话）→ 每条消息尾部追加 [插件:名] 令牌：与 @ 点名同一解析链，
-  // CLI 在本回合登记热启用（utils/plugins/turnPlugins.ts）。
-  function withSummaryPlugins(text, hash) {
-    const tok = summaryPluginTokens(hash)
-    return tok ? (text ? text + ' ' + tok : tok) : text
+  // 摘要插件清单（按会话）→ send 帧带外字段 plugins：CLI 走与 @ 点名同一登记函数，
+  // 正文不出现任何 [插件:名] 令牌（utils/plugins/turnPlugins.ts）。
+  function summaryPluginsField(hash) {
+    const names = summaryPluginNames(hash)
+    return names.length ? { plugins: names } : {}
   }
 
   async function gwSend() {
@@ -19327,8 +19329,8 @@ async function addImageUrls(urls, target, filePath) {
       // sid 立即返回、spawn+注册后台进行），补投时目标 CLI 尚未注册 → routeToClient 恒 miss 400，
       // 「启动后仍用默认模型」即此竞速；--model 从出生固化，无时序问题。
       const fph = files.map((f) => `[文件:${relUploadPath(f.abs)}]`).join(' ')
-      const sendText = withSummaryPlugins(fph ? (text ? text + ' ' + fph : fph) : text, d.hash)
-      gws.send(JSON.stringify({ type: 'send', text: sendText, sessionId: d.hash, ...imgPayload }))
+      const sendText = fph ? (text ? text + ' ' + fph : fph) : text
+      gws.send(JSON.stringify({ type: 'send', text: sendText, sessionId: d.hash, ...imgPayload, ...summaryPluginsField(d.hash) }))
       // 主张折叠已由 addUser → renderTransient 上屏（事务期乐观 DOM 是权威），此处无需再挂
       return true
     }
@@ -19344,11 +19346,10 @@ async function addImageUrls(urls, target, filePath) {
       const fph = files.map((f) => `[文件:${relUploadPath(f.abs)}]`).join(' ')
       text = text ? text + ' ' + fph : fph
     }
-    text = withSummaryPlugins(text, state.currentHash || '')
     addUser(text, imgs, files)
     // 2026-08-17 网关独立化：带当前会话 hash，网关按 sessionId 精确路由给对应 CLI 进程
     // （未在具体会话时 currentHash 为 null → 字段省略，网关广播兜底）
-    gws.send(JSON.stringify({ type: 'send', text, sessionId: state.currentHash || undefined, ...imgPayload }))
+    gws.send(JSON.stringify({ type: 'send', text, sessionId: state.currentHash || undefined, ...imgPayload, ...summaryPluginsField(state.currentHash || '') }))
     // 2026-09-07 两区重构：乐观「正在处理」主张折叠由 renderTransient 从 pendingUserMsgs
     // 统一渲染（回合间隙发送 = 开启主张气泡+主张折叠；回合运行中 = 排队成员，不开折叠）——
     // 原 procOpen 直挂 DOM 链退役（幻影折叠根源：proc 变量跨整页重建悬挂，收养/幂等皆失灵）。
