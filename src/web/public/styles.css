@@ -1650,6 +1650,20 @@ body.token-gate #input-wrap { display: none; }
    实报「侧栏怎么成一个卡片了」）。width 多出的 4px 被 2px padding 吃掉，内容列宽仍是 --panel-w（全局
    border-box）；折叠态 width:0 且 padding:0，不留白条。 */
 #sidebar.open { width: calc(var(--panel-w) + 4px); padding: 2px; background: transparent; overflow: hidden; }
+/* 2026-12-05 黑夜 chat 侧栏按摘要参考图取样：底 #2B2E2D、亮区 #3C3E3D、分隔 #3C3F3E、文字 #B5BEBA。
+   仅 chat（:not(.work)）；work 侧栏仍随底板。令牌落 #sidebar，行/浮层在子树内自动跟随。 */
+html[data-theme="dark"] #app:not(.work) #sidebar {
+  --hover: #3c3e3d;
+  --selected: #474a49;
+  --hairline: #3c3f3e;
+  --hairline-2: #3c3f3e;
+  --text-2: #b9c0bd;
+  --text-3: #939a97;
+}
+/* 2026-12-05 黑夜 chat 外壳整体化（用户定案）：侧栏 + 顶栏同属底板，读作一张圆角大面；
+   内容卡（#session-card，--sunken-bg 暗面）内缩成右下角圆角空缺。侧栏不再单独着色。 */
+html[data-theme="dark"] #app:not(.work) { background: #2b2e2d; }
+html[data-theme="dark"] #app:not(.work) #sidebar.open { background: transparent; }
 /* 2026-10-08 根治（用户「侧栏怎么成了一个卡片了」+「除了颜色有个性化，形态是一样的」）：
    侧栏**在两种模式下都不着色**——它是底板的一部分，work 的「白」来自 `#app.work` 的底板色
    （见上条），不来自任何 `#app.work #sidebar.open` 覆盖。任何「按模式给侧栏加 fill / 加几何」的
@@ -1995,11 +2009,24 @@ body.token-gate #summary-pop { display: none; }
 #summary-btn svg { width: 15px; height: 15px; display: block; }
 #summary-pop {
   position: absolute; top: 8px; right: 8px; z-index: 4;
-  box-sizing: border-box; width: min(320px, calc(100% - 16px)); padding: 10px 12px;
+  box-sizing: border-box; width: min(320px, calc(100% - 16px)); padding: 14px 14px 12px;
   max-height: min(420px, calc(100% - 16px)); overflow-y: auto;
   border: 1px solid var(--hairline-2); border-radius: 12px; background: var(--bg);
   box-shadow: var(--shadow-sm), 0 12px 32px 0 rgba(0, 0, 0, 0.08);
-  font-size: 13px; line-height: 20px; color: var(--ink-2); cursor: default;
+  font-size: 14px; line-height: 21px; color: var(--ink-2); cursor: default;
+}
+/* 黑夜亮区（2026-12-05 按参考图取样）：面板 #2B2E2D、亮区 #3C3E3D、分隔线 #3C3F3E、
+   正文 #B5BEBA。作用域只限摘要面板与其 + 浮窗，不动全局主题令牌。 */
+html[data-theme="dark"] #summary-pop,
+html[data-theme="dark"] .summary-add-pop {
+  --bg: #2b2e2d;
+  --hover: #3c3e3d;
+  --hairline: #3c3f3e;
+  --hairline-2: #3c3f3e;
+  --ink: #c7cecb;
+  --ink-2: #b9c0bd;
+  --ink-3: #b5beba;
+  --ink-4: #939a97;
 }
 #summary-pop[hidden] { display: none; }
 /* 入场：从卡右缘外滑入并渐显（卡 overflow:hidden 裁掉起点，观感即屏幕外滑入）。 */
@@ -2010,9 +2037,10 @@ body.token-gate #summary-pop { display: none; }
 }
 #summary-pop .summary-group-title {
   display: flex; align-items: center; justify-content: space-between; gap: 8px;
-  margin: 10px 0 3px; font-size: 14px; line-height: 19px; font-weight: 500; color: var(--ink);
+  margin: 14px 0 6px; padding-top: 12px; border-top: 1px solid var(--hairline);
+  font-size: 15px; line-height: 21px; font-weight: 500; color: var(--ink);
 }
-#summary-pop .summary-group-title:first-child { margin-top: 0; }
+#summary-pop .summary-group-title:first-child { margin-top: 0; padding-top: 0; border-top: 0; }
 /* 分组「+」（2026-12-04）：新建/上传菜单与项目插件清单入口 */
 #summary-pop .summary-add {
   display: grid; place-items: center; flex: none;
@@ -2024,52 +2052,54 @@ body.token-gate #summary-pop { display: none; }
 /* 分组「+」浮窗：挂 body 的 fixed 面板（摘要面板 overflow 会裁切，故独立定位） */
 .summary-add-pop {
   position: fixed; z-index: 60; box-sizing: border-box;
-  min-width: 200px; max-width: min(300px, calc(100vw - 16px)); max-height: min(420px, 70vh);
-  padding: 4px; overflow-y: auto;
-  border: 1px solid var(--hairline-2); border-radius: 10px; background: var(--bg);
+  width: min(320px, calc(100vw - 16px)); max-height: min(460px, 70vh);
+  padding: 6px; overflow-y: auto;
+  border: 1px solid var(--hairline-2); border-radius: 12px; background: var(--bg);
   box-shadow: var(--shadow-sm), 0 12px 32px 0 rgba(0, 0, 0, 0.1);
-  font-size: 13px; line-height: 20px; color: var(--ink-2);
+  font-size: 13px; line-height: 22px; color: var(--ink-2);
 }
 .summary-add-pop[hidden] { display: none; }
 /* 插件浮窗搜索：贴顶吸住，行列表在下方独立滚动 */
 .summary-add-search {
-  position: sticky; top: -4px; z-index: 1;
-  display: flex; align-items: center; gap: 6px;
-  margin: 0 0 4px; padding: 5px 8px;
+  position: sticky; top: -6px; z-index: 1;
+  display: flex; align-items: center; gap: 8px;
+  margin: 0 0 6px; padding: 8px 10px;
   border-bottom: 1px solid var(--hairline); background: inherit;
 }
-.summary-add-search svg { width: 13px; height: 13px; flex: none; color: var(--ink-4); display: block; }
+.summary-add-search svg { width: 14px; height: 14px; flex: none; color: var(--ink-4); display: block; }
 .summary-add-input {
-  flex: 1 1 auto; min-width: 0; height: 20px; padding: 0;
+  flex: 1 1 auto; min-width: 0; height: 22px; padding: 0;
   border: 0; background: transparent; outline: none;
-  font: inherit; font-size: 12px; color: var(--ink);
+  font: inherit; font-size: 13px; color: var(--ink);
 }
 .summary-add-input::placeholder { color: var(--ink-4); }
+/* 行 = 名称列（定宽对齐）+ 描述列：描述左缘逐行同一条竖线，不再随名称长度参差。 */
 .summary-add-row {
-  display: flex; align-items: center; gap: 8px; width: 100%;
-  padding: 5px 8px; border: 0; border-radius: 6px; background: transparent;
-  font: inherit; color: inherit; text-align: left; cursor: pointer;
+  display: grid; grid-template-columns: 150px minmax(0, 1fr); align-items: center;
+  column-gap: 12px; width: 100%;
+  padding: 7px 10px; border: 0; border-radius: 8px; background: transparent;
+  font: inherit; color: inherit; text-align: left; text-decoration: none; cursor: pointer;
 }
 .summary-add-row:hover { background: var(--hover); }
 .summary-add-row[disabled] { cursor: default; opacity: 0.55; }
 .summary-add-row[disabled]:hover { background: transparent; }
 .summary-add-title {
-  padding: 6px 8px 2px; font-size: 12px; font-weight: 500; color: var(--ink-4);
+  padding: 12px 10px 4px; font-size: 12px; font-weight: 500; letter-spacing: 0.02em; color: var(--ink-4);
 }
 .summary-add-name {
-  flex: none; max-width: 100%;
-  font-family: var(--mono, ui-monospace, SFMono-Regular, Menlo, monospace); font-size: 12px; color: var(--ink-2);
+  min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap;
+  font-family: var(--mono, ui-monospace, SFMono-Regular, Menlo, monospace); font-size: 13px; color: var(--ink-2);
 }
 .summary-add-desc {
   min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap;
-  font-size: 12px; color: var(--ink-4);
+  font-size: 12.5px; color: var(--ink-3);
 }
-.summary-add-empty { padding: 8px; color: var(--ink-4); font-size: 12px; }
-#summary-pop .summary-row { display: flex; align-items: center; gap: 8px; min-width: 0; padding: 1px 0; }
+.summary-add-empty { padding: 10px; color: var(--ink-4); font-size: 13px; }
+#summary-pop .summary-row { display: flex; align-items: center; gap: 10px; min-width: 0; padding: 1px 0; }
 #summary-pop .summary-stat { margin-left: auto; flex: none; font-size: 12px; font-variant-numeric: tabular-nums; }
 /* 文件行（2026-12-04）：子代理 tab 同构——路径 + 行尾计数；仅粘贴/上传行带类型标签，新建行无标签。整行浅灰、不可点。 */
 #summary-pop .summary-file {
-  padding: 3px 4px; margin: 0 -4px; border-radius: 6px;
+  padding: 5px 8px; margin: 0 -8px; border-radius: 8px;
   color: var(--ink-3);
 }
 #summary-pop .summary-file-kind {
@@ -2077,7 +2107,7 @@ body.token-gate #summary-pop { display: none; }
   font-size: 12px; color: var(--ink-4);
 }
 /* 插件行（2026-12-05）：清单内条目；点名称打开插件信息页，右侧 × 移除（不改磁盘启停）。 */
-#summary-pop .summary-plugin { padding: 3px 4px; margin: 0 -4px; border-radius: 6px; }
+#summary-pop .summary-plugin { padding: 5px 8px; margin: 0 -8px; border-radius: 8px; }
 #summary-pop .summary-plugin:hover { background: var(--hover); }
 #summary-pop .summary-plugin-open {
   flex: 1 1 auto; min-width: 0; border: 0; background: transparent; font: inherit;
@@ -2094,7 +2124,7 @@ body.token-gate #summary-pop { display: none; }
 #summary-pop .summary-plugin-name {
   min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap;
   font-family: var(--mono, ui-monospace, SFMono-Regular, Menlo, monospace);
-  font-size: 12px; color: var(--ink-3);
+  font-size: 13px; color: var(--ink-3);
 }
 /* 新建文件行可点（同子代理行）：还原 button 外观，hover 反馈，点击打开侧栏编辑页预览。 */
 #summary-pop .summary-file-open {
@@ -2105,20 +2135,20 @@ body.token-gate #summary-pop { display: none; }
 #summary-pop .summary-file-path {
   min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap;
   font-family: var(--mono, ui-monospace, SFMono-Regular, Menlo, monospace);
-  font-size: 12px; color: var(--ink-3);
+  font-size: 13px; color: var(--ink-3);
 }
 /* 子代理行（2026-11-30）：整行可点，打开侧边浏览器只读转录 */
 #summary-pop .summary-agent {
   width: 100%; border: 0; background: transparent; font: inherit; color: inherit;
-  text-align: left; padding: 3px 4px; margin: 0 -4px; border-radius: 6px; cursor: pointer;
+  text-align: left; padding: 5px 8px; margin: 0 -8px; border-radius: 8px; cursor: pointer;
 }
 #summary-pop .summary-agent:hover { background: var(--hover); }
 #summary-pop .summary-agent-type {
   flex: none; max-width: 90px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap;
-  font-family: var(--mono, ui-monospace, SFMono-Regular, Menlo, monospace); font-size: 12px; color: var(--ink-3);
+  font-family: var(--mono, ui-monospace, SFMono-Regular, Menlo, monospace); font-size: 13px; color: var(--ink-3);
 }
 #summary-pop .summary-agent-desc { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-#summary-pop .summary-agent-status { margin-left: auto; flex: none; font-size: 11px; color: var(--ink-4); }
+#summary-pop .summary-agent-status { margin-left: auto; flex: none; font-size: 12px; color: var(--ink-4); }
 #summary-pop .summary-agent-status.running { color: var(--accent, #3b82f6); }
 #summary-pop .summary-agent-status.failed { color: var(--danger, #dc2626); }
 /* 组员颜色点（2026-11-30）：成员身份色，与类型名同一行首 */
@@ -2779,6 +2809,12 @@ body.token-gate #chat-area > .chat-topbar { display: none; }
 #chat-area:not(.work) .chat-topbar .chat-tb-title .wk-tb-name { flex: 1 1 auto; min-width: 0; }
 #chat-area:not(.work) .chat-tb-title:hover { background: transparent; color: var(--text); }
 #sidebar:not(.open) ~ #chat-area:not(.work) > .chat-topbar { padding-left: 46px; }
+/* 2026-12-05 黑夜 chat：顶栏不单独着色，透出外壳底板（与侧栏同一张面）；只同步悬停/次文字令牌。 */
+html[data-theme="dark"] #app:not(.work) #chat-area:not(.work) > .chat-topbar {
+  --hover: #3c3e3d;
+  --text-2: #b9c0bd;
+  --text-3: #939a97;
+}
 #sidebar:not(.open) ~ #chat-area:not(.work).in-session:has(> #session-card:not([hidden])) #menu-btn {
   top: 8px; left: 10px; width: 30px; height: 30px; border-radius: 8px;
   background: transparent; border: 0; box-shadow: none;
