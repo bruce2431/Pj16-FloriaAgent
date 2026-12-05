@@ -199,6 +199,9 @@ const PIECES: { file: string; part: number }[] = [
   // 均须排在启动序列之前。
   { file: 'inputbar/quote.js', part: 1 },
   { file: 'chat/turn-rail.js', part: 1 },
+  // 新建会话下栏（2026-12-05）：项目/文件/插件三入口弹层；只依赖 state/util/mgr-data 与
+  // feature/project-picker 同口径数据（state.projects），initHeroBar 由启动序列调用。
+  { file: 'inputbar/hero-bar.js', part: 1 },
   // 启动序列（入口第二段）恒居末：异步引导链最后执行。
   { file: '__app__', part: 2 },
 ]

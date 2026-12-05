@@ -1,5 +1,6 @@
 // 编辑卡外部改动实时同步（Obsidian 式）：0.5s HEAD 探测当前文件 mtime → 无脏直接换内容、
-// 有脏走行级三方合并（work-merge.js）后写回；只有真正重叠才给非模态提示条。
+// 有脏走行级三方合并（work-merge.js）后留在编辑器等 Ctrl+S（自动保存停用期间不写回）；
+// 只有真正重叠才给非模态提示条。
 // 真源始终是磁盘：AI/外部编辑器写文件后编辑器随之呈现，不再需要手动重开。
 /* @module sidebar/work/work-live.js */
 
@@ -154,6 +155,14 @@
       wkEdDirty = wkEdDocText() !== wkEdText
     }
     wkEdMtime = baseMtime
+    if (!WK_AUTOSAVE) {
+      // 自动保存停用：合并结果只进编辑器，落盘等用户 Ctrl+S
+      wkEdDirty = wkEdDocText() !== wkEdText
+      wkEdConflict = false
+      wkEdState()
+      wkLiveReset()
+      return
+    }
     const r = await wkEdSave({})
     if (r === 'ok' || r === 'clean') {
       wkLiveReset()

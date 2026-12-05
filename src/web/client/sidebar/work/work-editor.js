@@ -408,21 +408,21 @@ import { cmtRangesFor } from '../../feature/comment/comment-data.js'
     await readFile(p)
   }
 
-  // 切文件 / 切项目 / 退 work 前 flush：把 pending 编辑立即落盘
+  // 切文件 / 切项目 / 退 work 前的 hook：自动保存停用期间不落盘，只认 Ctrl+S。
   async function wkEdFlush() {
     if (wkEdTimer) {
       clearTimeout(wkEdTimer)
       wkEdTimer = 0
     }
-    if (!wkEdDirty || wkEdConflict) return
-    await wkEdSave({})
   }
 
   // 保存：默认带 baseMtime（磁盘已变 → 409，不静默覆盖）；force = 无基线强制覆盖。
   // 返回 'ok' | 'clean' | 'conflict' | 'error' | 'busy'：409 不再弹模态，统一标记后交给实时合并链
   // （work-live.js）——无重叠自动三方合并写回，只有真正重叠才落到非模态提示条。
+  // 绝对只认显式动作：Ctrl+S（manual）或提示条「保留我的版本」（force）；自动路径一律不落盘。
   async function wkEdSave(opts) {
     const force = !!(opts && opts.force)
+    if (!force && !(opts && opts.manual)) return 'clean'
     if (!state.workFile || !state.workProj) return 'clean'
     if (wkEdSaving) return 'busy'
     if (!wkEdDirty && !force) return 'clean'
@@ -491,7 +491,7 @@ import { cmtRangesFor } from '../../feature/comment/comment-data.js'
       return
     }
     if (p !== state.workFile) {
-      // 切文件前先记住**旧文件**的滚动位置（键取自此刻仍有效的 state.workFile），再 flush 旧文件编辑
+      // 切文件前先记住**旧文件**的滚动位置；wkEdFlush 保留为钩子（自动保存停用期间不落盘）
       wkEdCaptureScroll()
       if (wkEdDirty) await wkEdFlush()
     }

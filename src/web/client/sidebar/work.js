@@ -37,6 +37,7 @@ import { clearWkFrameTools, registerWkFrameTools, registerWkTool, wkToolDef, wkT
   const IMG_EXT = /\.(png|jpe?g|webp|gif|svg|bmp|ico|avif)$/i
   const MD_EXT = /\.(md|markdown)$/i
   const WK_SAVE_MS = 1000 // 编辑区自动保存去抖（停止输入后多久落盘）
+  const WK_AUTOSAVE = false // 自动保存开关：暂时停用，仅 Ctrl+S 手动落盘
   // 空路由（currentHash ''）的**激活哨兵键**：只用于「当前激活哪一项」的判定，**绝不进入** state.wkChats
   // ——空对话不占顶栏胶囊（2026-10-17 待办 2；状态源仍只有 state.wkChats 一处）。
   const WK_NEW_TAB = 'new'

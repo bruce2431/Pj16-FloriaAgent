@@ -7,6 +7,9 @@
 // 文件行 = 子代理同款 tab（路径 + 行尾计数，浅灰字）；新建行不带类型标签，粘贴/上传行保留类型标签。只渲染 md 链接之外的文本。
 // 子代理行点击 → 侧边浏览器内部页 subagent（只读转录，主对话不变）。
 // 新建文件行点击 → 侧边浏览器内部页 edit（文件预览/本轮 diff，同文件链接口径）。
+// 插件组（2026-12-05）：清单由「插件」标题右侧 + 浮窗点选加入（按会话存 localStorage）；发送每条消息时
+// 追加 [插件:名] 令牌 → CLI 与 @ 点名同一解析链（utils/plugins/turnPlugins.ts），清单内的插件每回合热启用。
+// 行右侧 × 只从清单移除，不改磁盘启停态。
 import { cardBus } from '../engine/card-bus.js'
 import { apiUrl } from '../engine/gateway.js'
 import { state, messagesEl, chatArea } from '../engine/state.js'
@@ -27,6 +30,57 @@ import { stageSync } from './stage.js'
   const SUMMARY_OPEN_KEY = 'floria.summary.open'
   let summaryWanted = false
   try { summaryWanted = localStorage.getItem(SUMMARY_OPEN_KEY) === '1' } catch { /* 私密模式忽略 */ }
+
+  // ---------- 摘要插件清单（按会话，2026-12-05）----------
+  // { [sessionHash]: [{n,k,l}] }；n = 名称，k = 'plugin'|'skill'（插件信息页用），l = 项目 label（'' = 全局）。
+  // + 浮窗点选加入，× 移除；发送时 summaryPluginTokens 拼成 [插件:名] 令牌走 @ 同一条热启用链。
+  const SUMMARY_PLUGINS_KEY = 'floria.summary.plugins'
+  let lastSummaryFs = null
+
+  function readAllSummaryPlugins() {
+    try {
+      const all = JSON.parse(localStorage.getItem(SUMMARY_PLUGINS_KEY) || '{}')
+      return all && typeof all === 'object' && !Array.isArray(all) ? all : {}
+    } catch { return {} }
+  }
+
+  function readSummaryPlugins(hash) {
+    if (!hash) return []
+    const list = readAllSummaryPlugins()[hash]
+    if (!Array.isArray(list)) return []
+    return list.filter((e) => e && typeof e.n === 'string' && e.n).map((e) => ({
+      n: e.n,
+      k: e.k === 'skill' ? 'skill' : 'plugin',
+      l: typeof e.l === 'string' ? e.l : '',
+    }))
+  }
+
+  function writeSummaryPlugins(hash, list) {
+    if (!hash) return
+    const all = readAllSummaryPlugins()
+    if (list.length) all[hash] = list
+    else delete all[hash]
+    try { localStorage.setItem(SUMMARY_PLUGINS_KEY, JSON.stringify(all)) } catch { /* 私密模式忽略 */ }
+  }
+
+  function addSummaryPlugin(hash, entry) {
+    const list = readSummaryPlugins(hash)
+    if (!list.some((e) => e.n === entry.n)) list.push(entry)
+    writeSummaryPlugins(hash, list)
+  }
+
+  function removeSummaryPlugin(hash, name) {
+    writeSummaryPlugins(hash, readSummaryPlugins(hash).filter((e) => e.n !== name))
+  }
+
+  // 发送侧令牌：名称含 ] / 换行无法进令牌（CLI 正则不匹配），跳过。
+  function summaryPluginTokens(hash) {
+    return readSummaryPlugins(hash)
+      .map((e) => e.n)
+      .filter((n) => !/[\n\]]/.test(n))
+      .map((n) => '[插件:' + n + ']')
+      .join(' ')
+  }
 
   summaryBtn.innerHTML = I.dshPlan
   summaryBtn.addEventListener('click', () => {
@@ -145,13 +199,18 @@ import { stageSync } from './stage.js'
     return '<div class="summary-group-title"><span class="summary-group-name">' + title + '</span>' + btn + '</div>' + rows.join('')
   }
 
-  // 插件行（2026-12-04）：本回合模型可见（已启用）的插件/技能命令名；点击在侧边浏览器打开插件信息页。
-  function pluginRowHtml(name) {
+  // 插件行（2026-12-05）：清单内条目，点名称打开插件信息页，右侧 × 从清单移除（不改磁盘启停）。
+  // 名字带 summary 前缀：hero-bar.js 另有 pluginRowHtml，同一 IIFE 内后定义会覆盖（名称断案）。
+  function summaryPluginRowHtml(e) {
     return (
-      '<button type="button" class="summary-row summary-plugin summary-plugin-open" data-plugin-name="' +
-      escHtml(name) + '">' +
-      '<span class="summary-plugin-name">' + escHtml(name) + '</span>' +
-      '</button>'
+      '<div class="summary-row summary-plugin">' +
+      '<button type="button" class="summary-plugin-open" data-plugin-name="' + escHtml(e.n) + '"' +
+      ' data-plugin-kind="' + escHtml(e.k) + '" data-plugin-label="' + escHtml(e.l) + '">' +
+      '<span class="summary-plugin-name">' + escHtml(e.n) + '</span>' +
+      '</button>' +
+      '<button type="button" class="summary-plugin-remove" data-plugin-remove="' + escHtml(e.n) +
+      '" title="移除" aria-label="移除">' + I.dshClose + '</button>' +
+      '</div>'
     )
   }
 
@@ -165,7 +224,8 @@ import { stageSync } from './stage.js'
 
   // ---------- 分组「+」浮窗（2026-12-04）----------
   // 新建文件 = work 同款四项菜单（创建文件/文件夹、上传文件/文件夹，落项目根）；插件 = 当前会话所属
-  // 项目（全局会话取工作区根）的已安装插件/技能清单，已启用项点击在侧边浏览器打开插件信息页。
+  // 项目（全局会话取工作区根）的已安装插件/技能清单，点击任一项加入摘要插件清单（停用项同样可点，
+  // 按 @ 点名同路径在后续回合热启用）。
   // 浮窗挂 body + fixed 定位：摘要面板自身 overflow 会裁切，锚点取「+」按钮矩形。
   const addPop = document.createElement('div')
   addPop.className = 'summary-add-pop'
@@ -205,6 +265,7 @@ import { stageSync } from './stage.js'
     placeAddPop(anchor)
   }
 
+  // 停用项同样可点：点击加入摘要即按 @ 点名同路径热启用（is-off 仅作视觉弱化）。
   function pluginGroupHtml(title, list, kind, label) {
     const rows = (Array.isArray(list) ? list : []).map((x) => {
       const name = x && x.n
@@ -212,10 +273,8 @@ import { stageSync } from './stage.js'
       const on = x.en !== 0
       return (
         '<button type="button" class="summary-add-row summary-add-plugin' + (on ? '' : ' is-off') + '"' +
-        (on
-          ? ' data-plugin-name="' + escHtml(name) + '" data-plugin-kind="' + kind + '"' +
-            ' data-plugin-label="' + escHtml(label) + '"'
-          : ' disabled') + '>' +
+        ' data-plugin-name="' + escHtml(name) + '" data-plugin-kind="' + kind + '"' +
+        ' data-plugin-label="' + escHtml(label) + '">' +
         '<span class="summary-add-name">' + escHtml(name) + '</span>' +
         (x.d ? '<span class="summary-add-desc">' + escHtml(String(x.d)) + '</span>' : '') +
         '</button>'
@@ -341,7 +400,14 @@ import { stageSync } from './stage.js'
     const name = row.getAttribute('data-plugin-name')
     if (!name) return
     closeAddPop()
-    openPluginInfo(name, row.getAttribute('data-plugin-kind') || '', row.getAttribute('data-plugin-label') || '')
+    const hash = state.currentHash || ''
+    if (!hash) return
+    addSummaryPlugin(hash, {
+      n: name,
+      k: row.getAttribute('data-plugin-kind') === 'skill' ? 'skill' : 'plugin',
+      l: row.getAttribute('data-plugin-label') || '',
+    })
+    if (lastSummaryFs) renderSummary(lastSummaryFs)
   })
 
   document.addEventListener('pointerdown', (e) => {
@@ -400,11 +466,13 @@ import { stageSync } from './stage.js'
   // 文件只列两类：粘贴/上传（pasted）与新建（changed 里 isNew 的）；改动已有文件不进摘要。
   function renderSummary(fs) {
     if (!fs) {
+      lastSummaryFs = null
       summaryRoot.hidden = true
       closeSummary()
       summaryPop.innerHTML = ''
       return
     }
+    lastSummaryFs = fs
     const pasted = Array.isArray(fs.pasted) ? fs.pasted.filter((p) => typeof p === 'string' && p) : []
     const newFiles = Array.isArray(fs.changed)
       ? fs.changed.filter(
@@ -417,12 +485,12 @@ import { stageSync } from './stage.js'
     const teammates = Array.isArray(fs.teammates)
       ? fs.teammates.filter((t) => t && typeof t.agentId === 'string' && t.agentId)
       : []
-    const plugins = Array.isArray(fs.plugins) ? fs.plugins.filter((n) => typeof n === 'string' && n) : []
+    const plugins = readSummaryPlugins(state.currentHash || '')
     summaryRoot.hidden = false
     closeAddPop()
     summaryPop.innerHTML =
       groupHtml('新建文件', newFiles.map(newFileRowHtml), true, 'files') +
-      groupHtml('插件', plugins.map(pluginRowHtml), true, 'plugins') +
+      groupHtml('插件', plugins.map(summaryPluginRowHtml), true, 'plugins') +
       groupHtml('粘贴文件', pasted.map(pastedRowHtml)) +
       groupHtml('组员', teammates.map(teammateRowHtml)) +
       groupHtml('子代理', subagents.map(subagentRowHtml)) +
@@ -455,10 +523,25 @@ import { stageSync } from './stage.js'
       if (path) openSummaryFile(path)
       return
     }
+    const rm = e.target && e.target.closest ? e.target.closest('[data-plugin-remove]') : null
+    if (rm) {
+      const name = rm.getAttribute('data-plugin-remove')
+      if (name) {
+        removeSummaryPlugin(state.currentHash || '', name)
+        if (lastSummaryFs) renderSummary(lastSummaryFs)
+      }
+      return
+    }
     const pluginRow = e.target && e.target.closest ? e.target.closest('[data-plugin-name]') : null
     if (pluginRow) {
       const name = pluginRow.getAttribute('data-plugin-name')
-      if (name) openPluginInfo(name, '', currentProjLabel())
+      if (name) {
+        openPluginInfo(
+          name,
+          pluginRow.getAttribute('data-plugin-kind') || '',
+          pluginRow.getAttribute('data-plugin-label') || '',
+        )
+      }
       return
     }
     const row = e.target && e.target.closest ? e.target.closest('[data-agent]') : null
@@ -476,4 +559,4 @@ import { stageSync } from './stage.js'
     }).catch(() => { /* 卡不在场时静默（开合按钮自可重开） */ })
   })
 
-export { renderSummary }
+export { renderSummary, summaryPluginTokens }

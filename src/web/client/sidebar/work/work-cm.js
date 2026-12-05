@@ -6,7 +6,7 @@ import { setAssetFreshBusyHook } from '../../engine/live.js'
   // 所有可编辑文本文件（markdown 与代码/纯文本一视同仁）都是常驻 CodeMirror 6 编辑器：整篇恒可编辑，
   // 无阅读/编辑两态、无模式按钮；markdown 走 Obsidian 式 Live Preview，其余按扩展名加载语言高亮。
   // 真源 = EditorView.state.doc（wkEdText 仅作上次落盘基线）。
-  // 保存 = 停止输入 1s 自动（去抖）+ Ctrl+S 立即；写回带 ETag 基线 wkEdMtime，外部改过 → 409，不静默覆盖。
+  // 编辑卡当前只读（WK_EDIT_READONLY）：仅查看，不接受输入、不落盘；恢复编辑时落盘只认 Ctrl+S。
   let wkEdFile = ''     // 已载入编辑缓冲的路径（与 wkEdMeta/wkEdText 同拍）；'' = 未载入
   let wkEdMeta = null   // { isImg, editable, msg? }；null = 未载入
   let wkEdText = ''     // 上次落盘/读入的文件正文（实时真源在编辑器 doc；保存基线）
@@ -43,13 +43,16 @@ import { setAssetFreshBusyHook } from '../../engine/live.js'
     return wkEdPrefs
   }
 
+  // 编辑卡只读开关：暂时关闭编辑功能（可看不可改）；恢复编辑时置 false 并重建 view 所在页面。
+  const WK_EDIT_READONLY = true
+
   // ---------- CM6 引擎实例（包内惰性建单 view，跨文件复用） ----------
   const wkEditor = FloriaCM6.createWorkEditor({
     prefs: wkEdPrefs,
     apiUrl: (p) => apiUrl(p),
     getWorkProj: () => state.workProj,
     getWorkFile: () => wkEdFile,
-    isEditable: () => !!(wkEdMeta && wkEdMeta.editable),
+    isEditable: () => !WK_EDIT_READONLY && !!(wkEdMeta && wkEdMeta.editable),
     mdInlineText: (nodes) => mdInlineText(nodes),
     getCanvasExt: (CM, hlStyle) => wkCvExt(CM, hlStyle),
     onUserEdit: () => { wkEdDirty = true; wkEdState(); wkEdScheduleSave() },
@@ -84,9 +87,11 @@ import { setAssetFreshBusyHook } from '../../engine/live.js'
   function wkEdGetView() { return wkEditor.getView() }
 
   // 去抖自动保存（冲突未决时暂停，交 Ctrl+S 显式处置，避免覆盖外部改动）。
+  // 暂时停用（WK_AUTOSAVE=false）：编辑只置脏，唯一落盘入口 = Ctrl+S。
   // 2026-10-25 补回：CM6 包化（v3.45.0）把本函数连同 updateListener 一起删了，而 onUserEdit 与
   // wkEdSave 结尾仍在调用 ⇒ 每次编辑抛 ReferenceError，自动保存永不排程（iPad 无 Ctrl+S 则完全无法落盘）。
   function wkEdScheduleSave() {
+    if (!WK_AUTOSAVE) return
     if (wkEdConflict) return
     if (wkEdTimer) clearTimeout(wkEdTimer)
     wkEdTimer = setTimeout(() => { wkEdTimer = 0; wkEdSave({}) }, WK_SAVE_MS)

@@ -4201,6 +4201,57 @@ function setLastNavHash(v) { lastNavHash = v }
   let summaryWanted = false
   try { summaryWanted = localStorage.getItem(SUMMARY_OPEN_KEY) === '1' } catch { /* 私密模式忽略 */ }
 
+  // ---------- 摘要插件清单（按会话，2026-12-05）----------
+  // { [sessionHash]: [{n,k,l}] }；n = 名称，k = 'plugin'|'skill'（插件信息页用），l = 项目 label（'' = 全局）。
+  // + 浮窗点选加入，× 移除；发送时 summaryPluginTokens 拼成 [插件:名] 令牌走 @ 同一条热启用链。
+  const SUMMARY_PLUGINS_KEY = 'floria.summary.plugins'
+  let lastSummaryFs = null
+
+  function readAllSummaryPlugins() {
+    try {
+      const all = JSON.parse(localStorage.getItem(SUMMARY_PLUGINS_KEY) || '{}')
+      return all && typeof all === 'object' && !Array.isArray(all) ? all : {}
+    } catch { return {} }
+  }
+
+  function readSummaryPlugins(hash) {
+    if (!hash) return []
+    const list = readAllSummaryPlugins()[hash]
+    if (!Array.isArray(list)) return []
+    return list.filter((e) => e && typeof e.n === 'string' && e.n).map((e) => ({
+      n: e.n,
+      k: e.k === 'skill' ? 'skill' : 'plugin',
+      l: typeof e.l === 'string' ? e.l : '',
+    }))
+  }
+
+  function writeSummaryPlugins(hash, list) {
+    if (!hash) return
+    const all = readAllSummaryPlugins()
+    if (list.length) all[hash] = list
+    else delete all[hash]
+    try { localStorage.setItem(SUMMARY_PLUGINS_KEY, JSON.stringify(all)) } catch { /* 私密模式忽略 */ }
+  }
+
+  function addSummaryPlugin(hash, entry) {
+    const list = readSummaryPlugins(hash)
+    if (!list.some((e) => e.n === entry.n)) list.push(entry)
+    writeSummaryPlugins(hash, list)
+  }
+
+  function removeSummaryPlugin(hash, name) {
+    writeSummaryPlugins(hash, readSummaryPlugins(hash).filter((e) => e.n !== name))
+  }
+
+  // 发送侧令牌：名称含 ] / 换行无法进令牌（CLI 正则不匹配），跳过。
+  function summaryPluginTokens(hash) {
+    return readSummaryPlugins(hash)
+      .map((e) => e.n)
+      .filter((n) => !/[\n\]]/.test(n))
+      .map((n) => '[插件:' + n + ']')
+      .join(' ')
+  }
+
   summaryBtn.innerHTML = I.dshPlan
   summaryBtn.addEventListener('click', () => {
     if (summaryRoot.hidden) return
@@ -4318,13 +4369,18 @@ function setLastNavHash(v) { lastNavHash = v }
     return '<div class="summary-group-title"><span class="summary-group-name">' + title + '</span>' + btn + '</div>' + rows.join('')
   }
 
-  // 插件行（2026-12-04）：本回合模型可见（已启用）的插件/技能命令名；点击在侧边浏览器打开插件信息页。
-  function pluginRowHtml(name) {
+  // 插件行（2026-12-05）：清单内条目，点名称打开插件信息页，右侧 × 从清单移除（不改磁盘启停）。
+  // 名字带 summary 前缀：hero-bar.js 另有 pluginRowHtml，同一 IIFE 内后定义会覆盖（名称断案）。
+  function summaryPluginRowHtml(e) {
     return (
-      '<button type="button" class="summary-row summary-plugin summary-plugin-open" data-plugin-name="' +
-      escHtml(name) + '">' +
-      '<span class="summary-plugin-name">' + escHtml(name) + '</span>' +
-      '</button>'
+      '<div class="summary-row summary-plugin">' +
+      '<button type="button" class="summary-plugin-open" data-plugin-name="' + escHtml(e.n) + '"' +
+      ' data-plugin-kind="' + escHtml(e.k) + '" data-plugin-label="' + escHtml(e.l) + '">' +
+      '<span class="summary-plugin-name">' + escHtml(e.n) + '</span>' +
+      '</button>' +
+      '<button type="button" class="summary-plugin-remove" data-plugin-remove="' + escHtml(e.n) +
+      '" title="移除" aria-label="移除">' + I.dshClose + '</button>' +
+      '</div>'
     )
   }
 
@@ -4338,7 +4394,8 @@ function setLastNavHash(v) { lastNavHash = v }
 
   // ---------- 分组「+」浮窗（2026-12-04）----------
   // 新建文件 = work 同款四项菜单（创建文件/文件夹、上传文件/文件夹，落项目根）；插件 = 当前会话所属
-  // 项目（全局会话取工作区根）的已安装插件/技能清单，已启用项点击在侧边浏览器打开插件信息页。
+  // 项目（全局会话取工作区根）的已安装插件/技能清单，点击任一项加入摘要插件清单（停用项同样可点，
+  // 按 @ 点名同路径在后续回合热启用）。
   // 浮窗挂 body + fixed 定位：摘要面板自身 overflow 会裁切，锚点取「+」按钮矩形。
   const addPop = document.createElement('div')
   addPop.className = 'summary-add-pop'
@@ -4378,6 +4435,7 @@ function setLastNavHash(v) { lastNavHash = v }
     placeAddPop(anchor)
   }
 
+  // 停用项同样可点：点击加入摘要即按 @ 点名同路径热启用（is-off 仅作视觉弱化）。
   function pluginGroupHtml(title, list, kind, label) {
     const rows = (Array.isArray(list) ? list : []).map((x) => {
       const name = x && x.n
@@ -4385,10 +4443,8 @@ function setLastNavHash(v) { lastNavHash = v }
       const on = x.en !== 0
       return (
         '<button type="button" class="summary-add-row summary-add-plugin' + (on ? '' : ' is-off') + '"' +
-        (on
-          ? ' data-plugin-name="' + escHtml(name) + '" data-plugin-kind="' + kind + '"' +
-            ' data-plugin-label="' + escHtml(label) + '"'
-          : ' disabled') + '>' +
+        ' data-plugin-name="' + escHtml(name) + '" data-plugin-kind="' + kind + '"' +
+        ' data-plugin-label="' + escHtml(label) + '">' +
         '<span class="summary-add-name">' + escHtml(name) + '</span>' +
         (x.d ? '<span class="summary-add-desc">' + escHtml(String(x.d)) + '</span>' : '') +
         '</button>'
@@ -4514,7 +4570,14 @@ function setLastNavHash(v) { lastNavHash = v }
     const name = row.getAttribute('data-plugin-name')
     if (!name) return
     closeAddPop()
-    openPluginInfo(name, row.getAttribute('data-plugin-kind') || '', row.getAttribute('data-plugin-label') || '')
+    const hash = state.currentHash || ''
+    if (!hash) return
+    addSummaryPlugin(hash, {
+      n: name,
+      k: row.getAttribute('data-plugin-kind') === 'skill' ? 'skill' : 'plugin',
+      l: row.getAttribute('data-plugin-label') || '',
+    })
+    if (lastSummaryFs) renderSummary(lastSummaryFs)
   })
 
   document.addEventListener('pointerdown', (e) => {
@@ -4573,11 +4636,13 @@ function setLastNavHash(v) { lastNavHash = v }
   // 文件只列两类：粘贴/上传（pasted）与新建（changed 里 isNew 的）；改动已有文件不进摘要。
   function renderSummary(fs) {
     if (!fs) {
+      lastSummaryFs = null
       summaryRoot.hidden = true
       closeSummary()
       summaryPop.innerHTML = ''
       return
     }
+    lastSummaryFs = fs
     const pasted = Array.isArray(fs.pasted) ? fs.pasted.filter((p) => typeof p === 'string' && p) : []
     const newFiles = Array.isArray(fs.changed)
       ? fs.changed.filter(
@@ -4590,12 +4655,12 @@ function setLastNavHash(v) { lastNavHash = v }
     const teammates = Array.isArray(fs.teammates)
       ? fs.teammates.filter((t) => t && typeof t.agentId === 'string' && t.agentId)
       : []
-    const plugins = Array.isArray(fs.plugins) ? fs.plugins.filter((n) => typeof n === 'string' && n) : []
+    const plugins = readSummaryPlugins(state.currentHash || '')
     summaryRoot.hidden = false
     closeAddPop()
     summaryPop.innerHTML =
       groupHtml('新建文件', newFiles.map(newFileRowHtml), true, 'files') +
-      groupHtml('插件', plugins.map(pluginRowHtml), true, 'plugins') +
+      groupHtml('插件', plugins.map(summaryPluginRowHtml), true, 'plugins') +
       groupHtml('粘贴文件', pasted.map(pastedRowHtml)) +
       groupHtml('组员', teammates.map(teammateRowHtml)) +
       groupHtml('子代理', subagents.map(subagentRowHtml)) +
@@ -4628,10 +4693,25 @@ function setLastNavHash(v) { lastNavHash = v }
       if (path) openSummaryFile(path)
       return
     }
+    const rm = e.target && e.target.closest ? e.target.closest('[data-plugin-remove]') : null
+    if (rm) {
+      const name = rm.getAttribute('data-plugin-remove')
+      if (name) {
+        removeSummaryPlugin(state.currentHash || '', name)
+        if (lastSummaryFs) renderSummary(lastSummaryFs)
+      }
+      return
+    }
     const pluginRow = e.target && e.target.closest ? e.target.closest('[data-plugin-name]') : null
     if (pluginRow) {
       const name = pluginRow.getAttribute('data-plugin-name')
-      if (name) openPluginInfo(name, '', currentProjLabel())
+      if (name) {
+        openPluginInfo(
+          name,
+          pluginRow.getAttribute('data-plugin-kind') || '',
+          pluginRow.getAttribute('data-plugin-label') || '',
+        )
+      }
       return
     }
     const row = e.target && e.target.closest ? e.target.closest('[data-agent]') : null
@@ -7802,6 +7882,7 @@ function setFirstSendHash(v) { firstSendHash = v }
   const IMG_EXT = /\.(png|jpe?g|webp|gif|svg|bmp|ico|avif)$/i
   const MD_EXT = /\.(md|markdown)$/i
   const WK_SAVE_MS = 1000 // 编辑区自动保存去抖（停止输入后多久落盘）
+  const WK_AUTOSAVE = false // 自动保存开关：暂时停用，仅 Ctrl+S 手动落盘
   // 空路由（currentHash ''）的**激活哨兵键**：只用于「当前激活哪一项」的判定，**绝不进入** state.wkChats
   // ——空对话不占顶栏胶囊（2026-10-17 待办 2；状态源仍只有 state.wkChats 一处）。
   const WK_NEW_TAB = 'new'
@@ -9370,7 +9451,7 @@ function setFirstSendHash(v) { firstSendHash = v }
   // 所有可编辑文本文件（markdown 与代码/纯文本一视同仁）都是常驻 CodeMirror 6 编辑器：整篇恒可编辑，
   // 无阅读/编辑两态、无模式按钮；markdown 走 Obsidian 式 Live Preview，其余按扩展名加载语言高亮。
   // 真源 = EditorView.state.doc（wkEdText 仅作上次落盘基线）。
-  // 保存 = 停止输入 1s 自动（去抖）+ Ctrl+S 立即；写回带 ETag 基线 wkEdMtime，外部改过 → 409，不静默覆盖。
+  // 编辑卡当前只读（WK_EDIT_READONLY）：仅查看，不接受输入、不落盘；恢复编辑时落盘只认 Ctrl+S。
   let wkEdFile = ''     // 已载入编辑缓冲的路径（与 wkEdMeta/wkEdText 同拍）；'' = 未载入
   let wkEdMeta = null   // { isImg, editable, msg? }；null = 未载入
   let wkEdText = ''     // 上次落盘/读入的文件正文（实时真源在编辑器 doc；保存基线）
@@ -9407,13 +9488,16 @@ function setFirstSendHash(v) { firstSendHash = v }
     return wkEdPrefs
   }
 
+  // 编辑卡只读开关：暂时关闭编辑功能（可看不可改）；恢复编辑时置 false 并重建 view 所在页面。
+  const WK_EDIT_READONLY = true
+
   // ---------- CM6 引擎实例（包内惰性建单 view，跨文件复用） ----------
   const wkEditor = FloriaCM6.createWorkEditor({
     prefs: wkEdPrefs,
     apiUrl: (p) => apiUrl(p),
     getWorkProj: () => state.workProj,
     getWorkFile: () => wkEdFile,
-    isEditable: () => !!(wkEdMeta && wkEdMeta.editable),
+    isEditable: () => !WK_EDIT_READONLY && !!(wkEdMeta && wkEdMeta.editable),
     mdInlineText: (nodes) => mdInlineText(nodes),
     getCanvasExt: (CM, hlStyle) => wkCvExt(CM, hlStyle),
     onUserEdit: () => { wkEdDirty = true; wkEdState(); wkEdScheduleSave() },
@@ -9448,9 +9532,11 @@ function setFirstSendHash(v) { firstSendHash = v }
   function wkEdGetView() { return wkEditor.getView() }
 
   // 去抖自动保存（冲突未决时暂停，交 Ctrl+S 显式处置，避免覆盖外部改动）。
+  // 暂时停用（WK_AUTOSAVE=false）：编辑只置脏，唯一落盘入口 = Ctrl+S。
   // 2026-10-25 补回：CM6 包化（v3.45.0）把本函数连同 updateListener 一起删了，而 onUserEdit 与
   // wkEdSave 结尾仍在调用 ⇒ 每次编辑抛 ReferenceError，自动保存永不排程（iPad 无 Ctrl+S 则完全无法落盘）。
   function wkEdScheduleSave() {
+    if (!WK_AUTOSAVE) return
     if (wkEdConflict) return
     if (wkEdTimer) clearTimeout(wkEdTimer)
     wkEdTimer = setTimeout(() => { wkEdTimer = 0; wkEdSave({}) }, WK_SAVE_MS)
@@ -12925,21 +13011,21 @@ function wkMerge3(base, local, remote) {
     await readFile(p)
   }
 
-  // 切文件 / 切项目 / 退 work 前 flush：把 pending 编辑立即落盘
+  // 切文件 / 切项目 / 退 work 前的 hook：自动保存停用期间不落盘，只认 Ctrl+S。
   async function wkEdFlush() {
     if (wkEdTimer) {
       clearTimeout(wkEdTimer)
       wkEdTimer = 0
     }
-    if (!wkEdDirty || wkEdConflict) return
-    await wkEdSave({})
   }
 
   // 保存：默认带 baseMtime（磁盘已变 → 409，不静默覆盖）；force = 无基线强制覆盖。
   // 返回 'ok' | 'clean' | 'conflict' | 'error' | 'busy'：409 不再弹模态，统一标记后交给实时合并链
   // （work-live.js）——无重叠自动三方合并写回，只有真正重叠才落到非模态提示条。
+  // 绝对只认显式动作：Ctrl+S（manual）或提示条「保留我的版本」（force）；自动路径一律不落盘。
   async function wkEdSave(opts) {
     const force = !!(opts && opts.force)
+    if (!force && !(opts && opts.manual)) return 'clean'
     if (!state.workFile || !state.workProj) return 'clean'
     if (wkEdSaving) return 'busy'
     if (!wkEdDirty && !force) return 'clean'
@@ -13008,7 +13094,7 @@ function wkMerge3(base, local, remote) {
       return
     }
     if (p !== state.workFile) {
-      // 切文件前先记住**旧文件**的滚动位置（键取自此刻仍有效的 state.workFile），再 flush 旧文件编辑
+      // 切文件前先记住**旧文件**的滚动位置；wkEdFlush 保留为钩子（自动保存停用期间不落盘）
       wkEdCaptureScroll()
       if (wkEdDirty) await wkEdFlush()
     }
@@ -13233,6 +13319,14 @@ function wkMerge3(base, local, remote) {
       wkEdDirty = wkEdDocText() !== wkEdText
     }
     wkEdMtime = baseMtime
+    if (!WK_AUTOSAVE) {
+      // 自动保存停用：合并结果只进编辑器，落盘等用户 Ctrl+S
+      wkEdDirty = wkEdDocText() !== wkEdText
+      wkEdConflict = false
+      wkEdState()
+      wkLiveReset()
+      return
+    }
     const r = await wkEdSave({})
     if (r === 'ok' || r === 'clean') {
       wkLiveReset()
@@ -14062,7 +14156,7 @@ function wkMerge3(base, local, remote) {
       if (!(e.ctrlKey || e.metaKey) || e.altKey) return
       if (e.key.toLowerCase() === 's') {
         e.preventDefault()
-        wkEdSave({})
+        wkEdSave({ manual: true })
       }
     })
     // 外部改动提示条：保留本地（强制覆盖） / 载入磁盘版本（404 时按文件消失语义收口）
@@ -19105,6 +19199,13 @@ async function addImageUrls(urls, target, filePath) {
   if (files.length) await addImageFiles(files, target, filePath)
 }
 
+  // 摘要插件清单（按会话）→ 每条消息尾部追加 [插件:名] 令牌：与 @ 点名同一解析链，
+  // CLI 在本回合登记热启用（utils/plugins/turnPlugins.ts）。
+  function withSummaryPlugins(text, hash) {
+    const tok = summaryPluginTokens(hash)
+    return tok ? (text ? text + ' ' + tok : tok) : text
+  }
+
   async function gwSend() {
     if (!GATEWAY) return false
     closeMentionPop()
@@ -19192,7 +19293,7 @@ async function addImageUrls(urls, target, filePath) {
       // sid 立即返回、spawn+注册后台进行），补投时目标 CLI 尚未注册 → routeToClient 恒 miss 400，
       // 「启动后仍用默认模型」即此竞速；--model 从出生固化，无时序问题。
       const fph = files.map((f) => `[文件:${relUploadPath(f.abs)}]`).join(' ')
-      const sendText = fph ? (text ? text + ' ' + fph : fph) : text
+      const sendText = withSummaryPlugins(fph ? (text ? text + ' ' + fph : fph) : text, d.hash)
       gws.send(JSON.stringify({ type: 'send', text: sendText, sessionId: d.hash, ...imgPayload }))
       // 主张折叠已由 addUser → renderTransient 上屏（事务期乐观 DOM 是权威），此处无需再挂
       return true
@@ -19209,6 +19310,7 @@ async function addImageUrls(urls, target, filePath) {
       const fph = files.map((f) => `[文件:${relUploadPath(f.abs)}]`).join(' ')
       text = text ? text + ' ' + fph : fph
     }
+    text = withSummaryPlugins(text, state.currentHash || '')
     addUser(text, imgs, files)
     // 2026-08-17 网关独立化：带当前会话 hash，网关按 sessionId 精确路由给对应 CLI 进程
     // （未在具体会话时 currentHash 为 null → 字段省略，网关广播兜底）
@@ -20007,6 +20109,425 @@ function setGatewayPorts(p) { gwApproval = p.approval; gwSendPort = p.send; gwMe
   }
   railInit()
 
+
+  const heroBar = $('hero-bar')
+  const HERO_TABS = [...heroBar.querySelectorAll('[data-hb]')]
+  const projTab = HERO_TABS.find((b) => b.dataset.hb === 'project')
+
+  // work 模式判据取 state.sbMode（不能看输入栏父节点：work 空态/未开文件时 #input-wrap 仍停在
+  // 空态台面 stage，不在 #work-editor 内，按父节点判会把工作项目误当 chat 目标项目）。
+  function inWorkMode() {
+    return state.sbMode === 'work'
+  }
+
+  // 项目 tab 字样 = 当前目标项目；chat = state.newProject，work = state.workProj；
+  // 未选（全局）回「选择项目」。state.newProject 有多处写入方（本弹层 / 侧栏项目 + /
+  // 发送消费），故除主动调用外，点击后补一次同步。
+  function refreshHeroProject() {
+    if (!projTab) return
+    const work = inWorkMode()
+    const label = work ? state.workProj || '' : state.newProject || ''
+    const txt = projTab.querySelector('.hb-txt')
+    const next = label || '选择项目'
+    if (txt && txt.textContent !== next) txt.textContent = next
+    projTab.title = work && label ? label + '（工作项目，在侧栏切换）' : next
+    projTab.classList.toggle('has-proj', !!label)
+    projTab.classList.toggle('is-work', work)
+  }
+
+  // 弹层（挂 body + fixed 定位：输入卡内 overflow 会裁切；锚点取 tab 矩形）。
+  const heroPop = document.createElement('div')
+  heroPop.className = 'hb-pop'
+  heroPop.hidden = true
+  document.body.appendChild(heroPop)
+  const heroSub = document.createElement('div')
+  heroSub.className = 'hb-pop hb-sub'
+  heroSub.hidden = true
+  document.body.appendChild(heroSub)
+  let heroFor = ''
+  let heroAnchor = null
+
+  // ---------- 工具 ----------
+  function closeHeroPop() {
+    if (!heroPop.hidden) heroPop.hidden = true
+    if (!heroSub.hidden) heroSub.hidden = true
+    heroFor = ''
+    heroAnchor = null
+    HERO_TABS.forEach((b) => b.classList.remove('on'))
+  }
+
+  function placeHeroPop(anchor) {
+    heroPop.hidden = false
+    const r = anchor.getBoundingClientRect()
+    const w = Math.min(360, window.innerWidth - 16)
+    const left = Math.max(8, Math.min(r.left, window.innerWidth - w - 8))
+    const room = window.innerHeight - r.bottom - 12
+    const h = Math.max(220, Math.min(460, room))
+    heroPop.style.width = w + 'px'
+    heroPop.style.left = left + 'px'
+    heroPop.style.top = r.bottom + 8 + 'px'
+    heroPop.style.maxHeight = h + 'px'
+    // 侧栏（连接插件）贴主弹层右侧；右侧放不下就翻到左侧。
+    if (!heroSub.hidden) {
+      const pr = heroPop.getBoundingClientRect()
+      const sw = heroSub.offsetWidth || 300
+      const sx = pr.right + 8 + sw > window.innerWidth - 8 ? Math.max(8, pr.left - sw - 8) : pr.right + 8
+      heroSub.style.left = sx + 'px'
+      heroSub.style.top = pr.top + 'px'
+      heroSub.style.maxHeight = Math.max(200, Math.min(420, window.innerHeight - pr.top - 12)) + 'px'
+    }
+  }
+
+  function fmtTime(ms) {
+    const d = new Date(Number(ms) || 0)
+    if (isNaN(d.getTime())) return ''
+    const p = (n) => String(n).padStart(2, '0')
+    return `${d.getMonth() + 1}月${d.getDate()}日 ${p(d.getHours())}:${p(d.getMinutes())}`
+  }
+
+  // ---------- 项目 ----------
+  // 排序与底栏项目选择器同口径：按项目最近会话时间降序，无会话的排末尾。
+  function projectLatestAt() {
+    const at = new Map()
+    for (const s of ALL) {
+      const label = s.projectLabel
+      if (!label) continue
+      const t = s.updatedAt || s.createdAt || 0
+      if (!(at.get(label) >= t)) at.set(label, t)
+    }
+    return at
+  }
+
+  function projectGroups() {
+    const at = projectLatestAt()
+    return (state.projects || [])
+      .filter((g) => g && g.label && g.scope === 'project')
+      .sort((a, b) => (at.get(b.label) || 0) - (at.get(a.label) || 0))
+  }
+
+  function projectRowHtml(label, text) {
+    const on = (newSessionProject() || '') === label
+    return (
+      '<button type="button" class="hb-row" data-pk="' + esc(label) + '" title="' + esc(text) + '">' +
+      '<span class="hb-row-ico">' + I.dshFolder + '</span>' +
+      '<span class="hb-name">' + esc(text) + '</span>' +
+      (on ? '<span class="hb-check">' + I.dshCheck + '</span>' : '') +
+      '</button>'
+    )
+  }
+
+  function openProjectPop(anchor) {
+    heroPop.innerHTML =
+      '<div class="hb-search"><span class="hb-search-ico">' + I.mag + '</span>' +
+      '<input class="hb-search-inp" type="text" placeholder="搜索项目" aria-label="搜索项目"></div>' +
+      '<button type="button" class="hb-row hb-newproj">' +
+      '<span class="hb-row-ico hb-newico">' + I.dshFolder + '</span><span class="hb-name">新建项目</span></button>' +
+      '<div class="hb-list"></div>'
+    const list = heroPop.querySelector('.hb-list')
+    const draw = (q) => {
+      const kw = String(q || '').trim().toLowerCase()
+      const rows = [projectRowHtml('', '全局（默认）')]
+      for (const g of projectGroups()) {
+        if (kw && !g.label.toLowerCase().includes(kw)) continue
+        rows.push(projectRowHtml(g.label, g.label))
+      }
+      list.innerHTML = rows.length > 1 || !kw ? rows.join('') : '<div class="hb-empty">未发现项目</div>'
+    }
+    draw('')
+    const inp = heroPop.querySelector('.hb-search-inp')
+    inp.addEventListener('input', () => draw(inp.value))
+    heroPop.querySelector('.hb-newproj').addEventListener('click', () => toast('只读预览：新建项目暂不可用'))
+    list.addEventListener('click', (e) => {
+      const b = e.target.closest('[data-pk]')
+      if (!b) return
+      state.newProject = b.dataset.pk || null
+      refreshHeroProject()
+      closeHeroPop()
+    })
+    inp.focus()
+  }
+
+  // ---------- 文件（历史 file-cache） ----------
+  // 数据：.claude/file-cache/<会话 uuid>/<文件>。只列图片（列表缩略图 + 网格图墙都靠它）。
+  const IMG_RE = /\.(png|jpe?g|webp|gif)$/i
+  let libCache = { at: 0, items: [] }
+
+  async function loadLibrary(force) {
+    if (!force && libCache.items.length && Date.now() - libCache.at < 60000) return libCache.items
+    const base = '.claude/file-cache'
+    const res = await fetch(apiUrl('/gateway/fs?path=' + encodeURIComponent(base)))
+    const data = await res.json().catch(() => ({}))
+    if (!res.ok || !Array.isArray(data.entries)) throw new Error((data && data.error) || '读取资料库失败')
+    const dirs = data.entries
+      .filter((e) => e && e.type === 'dir' && e.name && e.name !== '_pending')
+      .sort((a, b) => (b.mtime || 0) - (a.mtime || 0))
+      .slice(0, 24)
+    const items = []
+    for (const d of dirs) {
+      try {
+        const r = await fetch(apiUrl('/gateway/fs?path=' + encodeURIComponent(base + '/' + d.name)))
+        const dd = await r.json().catch(() => ({}))
+        if (!r.ok || !Array.isArray(dd.entries)) continue
+        for (const f of dd.entries) {
+          if (!f || f.type !== 'file' || !f.name || !IMG_RE.test(f.name)) continue
+          items.push({
+            name: f.name,
+            session: d.name,
+            mtime: f.mtime || d.mtime || 0,
+            // 文件字节接口按 sid 解会话启动根；目录名即会话 uuid，可直接当 sid。
+            url: apiUrl('/gateway/file-cache/' + encodeURIComponent(d.name) + '/' + encodeURIComponent(f.name) + '?sid=' + encodeURIComponent(d.name)),
+          })
+        }
+      } catch { /* 单目录失败跳过 */ }
+    }
+    items.sort((a, b) => (b.mtime || 0) - (a.mtime || 0))
+    libCache = { at: Date.now(), items }
+    return items
+  }
+
+  function fileRowHtml(f) {
+    return (
+      '<button type="button" class="hb-row hb-file">' +
+      '<img class="hb-thumb" src="' + esc(f.url) + '" alt="" loading="lazy">' +
+      '<span class="hb-name">' + esc(f.name) + '</span>' +
+      '</button>'
+    )
+  }
+
+  function openFilesPop(anchor) {
+    heroPop.innerHTML =
+      '<div class="hb-search"><span class="hb-search-ico">' + I.mag + '</span>' +
+      '<input class="hb-search-inp" type="text" placeholder="搜索资料库中的文件…" aria-label="搜索资料库中的文件"></div>' +
+      '<div class="hb-list"><div class="hb-empty">加载中…</div></div>' +
+      '<button type="button" class="hb-foot" data-lib-open>' +
+      '<span class="hb-foot-ico">' + I.dshBook + '</span><span class="hb-name">浏览全部</span>' +
+      '<span class="hb-foot-arrow">' + I.dshExplorer + '</span></button>'
+    const list = heroPop.querySelector('.hb-list')
+    const inp = heroPop.querySelector('.hb-search-inp')
+    let items = []
+    const draw = (q) => {
+      const kw = String(q || '').trim().toLowerCase()
+      const rows = items.filter((f) => !kw || f.name.toLowerCase().includes(kw))
+      list.innerHTML = rows.length
+        ? rows.slice(0, 20).map(fileRowHtml).join('')
+        : '<div class="hb-empty">' + (items.length ? '未找到匹配文件' : '资料库暂无图片') + '</div>'
+    }
+    loadLibrary(false)
+      .then((list0) => { items = list0; draw(inp.value) })
+      .catch((e) => { list.innerHTML = '<div class="hb-empty">' + esc(e && e.message || e) + '</div>' })
+    inp.addEventListener('input', () => draw(inp.value))
+    heroPop.querySelector('[data-lib-open]').addEventListener('click', () => { closeHeroPop(); openLibModal() })
+    inp.focus()
+  }
+
+  // 资料库模态（「浏览全部」）：列表 / 网格两种视图，只读渲染。
+  let libModal = null
+  let libView = 'list'
+
+  function ensureLibModal() {
+    if (libModal) return libModal
+    libModal = document.createElement('div')
+    libModal.className = 'lib-modal'
+    libModal.hidden = true
+    libModal.innerHTML =
+      '<div class="lib-mask"></div>' +
+      '<div class="lib-dialog" role="dialog" aria-modal="true" aria-label="从资料库添加">' +
+      '<div class="lib-head"><h2>从资料库添加</h2>' +
+      '<button type="button" class="lib-close" aria-label="关闭">' + I.dshClose + '</button></div>' +
+      '<div class="lib-tools"><div class="hb-search">' +
+      '<span class="hb-search-ico">' + I.mag + '</span>' +
+      '<input class="hb-search-inp lib-search-inp" type="text" placeholder="搜索资料库" aria-label="搜索资料库"></div>' +
+      '<button type="button" class="lib-view" title="切换视图" aria-label="切换视图"></button></div>' +
+      '<div class="lib-body"></div>' +
+      '</div>'
+    document.body.appendChild(libModal)
+    libModal.querySelector('.lib-mask').addEventListener('click', closeLibModal)
+    libModal.querySelector('.lib-close').addEventListener('click', closeLibModal)
+    libModal.querySelector('.lib-view').addEventListener('click', () => {
+      libView = libView === 'grid' ? 'list' : 'grid'
+      renderLibBody()
+    })
+    libModal.querySelector('.lib-search-inp').addEventListener('input', renderLibBody)
+    return libModal
+  }
+
+  function closeLibModal() {
+    if (!libModal || libModal.hidden) return
+    libModal.hidden = true
+  }
+
+  function libTileHtml(f) {
+    return '<figure class="lib-tile"><img src="' + esc(f.url) + '" alt="' + esc(f.name) + '" loading="lazy"></figure>'
+  }
+
+  function libGridHtml(items) {
+    return items.length ? '<div class="lib-grid">' + items.map(libTileHtml).join('') + '</div>'
+      : '<div class="hb-empty">资料库暂无图片</div>'
+  }
+
+  function libListHtml(items) {
+    if (!items.length) return '<div class="hb-empty">资料库暂无图片</div>'
+    return '<div class="lib-list">' + items.map((f) =>
+      '<div class="lib-row"><img class="lib-thumb" src="' + esc(f.url) + '" alt="" loading="lazy">' +
+      '<div class="lib-meta"><div class="lib-name">' + esc(f.name) + '</div>' +
+      '<div class="lib-date">' + esc(fmtTime(f.mtime)) + '</div></div></div>').join('') + '</div>'
+  }
+
+  let libItems = []
+
+  function renderLibBody() {
+    if (!libModal) return
+    const inp = libModal.querySelector('.lib-search-inp')
+    const kw = String((inp && inp.value) || '').trim().toLowerCase()
+    const items = libItems.filter((f) => !kw || f.name.toLowerCase().includes(kw))
+    const body = libModal.querySelector('.lib-body')
+    body.className = 'lib-body ' + (libView === 'grid' ? 'is-grid' : 'is-list')
+    body.innerHTML = libView === 'grid' ? libGridHtml(items) : libListHtml(items)
+    const vbtn = libModal.querySelector('.lib-view')
+    vbtn.innerHTML = libView === 'grid' ? I.toggle : I.dshFile
+    vbtn.setAttribute('aria-pressed', libView === 'grid' ? 'true' : 'false')
+  }
+
+  function openLibModal() {
+    ensureLibModal()
+    libModal.hidden = false
+    const body = libModal.querySelector('.lib-body')
+    body.innerHTML = '<div class="hb-empty">加载中…</div>'
+    const inp = libModal.querySelector('.lib-search-inp')
+    inp.value = ''
+    libItems = []
+    loadLibrary(false)
+      .then((items) => { libItems = items; renderLibBody() })
+      .catch((e) => { body.innerHTML = '<div class="hb-empty">' + esc(e && e.message || e) + '</div>' })
+    inp.focus()
+  }
+
+  // ---------- 插件 ----------
+  const PLUGIN_ICON = { github: I.github }
+  let pluginCache = { at: 0, items: [] }
+
+  function pluginIcon(name) {
+    return PLUGIN_ICON[String(name || '').toLowerCase()] || I.dshPlugin
+  }
+
+  async function loadPluginItems(force) {
+    if (!force && pluginCache.items.length && Date.now() - pluginCache.at < 30000) return pluginCache.items
+    const label = newSessionProject() || ''
+    const out = []
+    const seen = new Set()
+    const push = (x, scope) => {
+      const n = x && (x.n || x.k)
+      if (typeof n !== 'string' || !n || seen.has(n)) return
+      seen.add(n)
+      out.push({ name: n, desc: x.d || '', enabled: x.en !== 0, scope })
+    }
+    try {
+      const proj = label ? await loadProjectPlugins(label) : { plugins: [] }
+      for (const x of proj.plugins || []) push(x, 'project')
+    } catch { /* 项目清单失败不影响全局清单 */ }
+    const m = await loadMgrData()
+    const per = (m && m.plugins && m.plugins.personal) || []
+    for (const x of per) push(x, 'global')
+    pluginCache = { at: Date.now(), items: out }
+    return out
+  }
+
+  function pluginRowHtml(p, withPlus) {
+    return (
+      '<button type="button" class="hb-row hb-plugin"' + (withPlus ? ' aria-disabled="true"' : '') + '>' +
+      '<span class="hb-row-ico">' + pluginIcon(p.name) + '</span>' +
+      '<span class="hb-name">' + esc(p.name) + '</span>' +
+      (withPlus ? '<span class="hb-plus">' + I.dshPlus + '</span>' : '') +
+      '</button>'
+    )
+  }
+
+  function openPluginsPop(anchor) {
+    heroPop.innerHTML =
+      '<div class="hb-search"><span class="hb-search-ico">' + I.mag + '</span>' +
+      '<input class="hb-search-inp" type="text" placeholder="搜索插件…" aria-label="搜索插件"></div>' +
+      '<div class="hb-list"><div class="hb-empty">加载中…</div></div>' +
+      '<button type="button" class="hb-foot" data-plug-connect>' +
+      '<span class="hb-foot-ico">' + I.dshPlugin + '</span><span class="hb-name">连接插件</span>' +
+      '<span class="hb-foot-arrow">' + I.dshChevRight + '</span></button>'
+    const list = heroPop.querySelector('.hb-list')
+    const inp = heroPop.querySelector('.hb-search-inp')
+    let items = []
+    const draw = (q) => {
+      const kw = String(q || '').trim().toLowerCase()
+      const on = items.filter((p) => p.enabled && (!kw || p.name.toLowerCase().includes(kw)))
+      list.innerHTML = on.length ? on.map((p) => pluginRowHtml(p, false)).join('') : '<div class="hb-empty">暂无已启用插件</div>'
+    }
+    loadPluginItems(false)
+      .then((all) => { items = all; draw(inp.value) })
+      .catch((e) => { list.innerHTML = '<div class="hb-empty">' + esc(e && e.message || e) + '</div>' })
+    inp.addEventListener('input', () => draw(inp.value))
+    heroPop.querySelector('[data-plug-connect]').addEventListener('click', (e) => {
+      e.stopPropagation()
+      openConnectFlyout(items)
+    })
+    inp.focus()
+  }
+
+  // 连接插件 = 目录 .disabled 的未启用项（只读展示，+ 不落盘）。
+  function openConnectFlyout(items) {
+    const off = (items || []).filter((p) => !p.enabled)
+    heroSub.hidden = false
+    heroSub.innerHTML =
+      '<div class="hb-list hb-sub-list">' +
+      (off.length ? off.map((p) => pluginRowHtml(p, true)).join('') : '<div class="hb-empty">没有未启用的插件</div>') +
+      '</div>' +
+      '<button type="button" class="hb-foot hb-sub-foot" data-plug-all>' +
+      '<span class="hb-name">浏览所有插件</span><span class="hb-foot-arrow">' + I.dshExplorer + '</span></button>'
+    heroSub.querySelector('[data-plug-all]').addEventListener('click', () => toast('只读预览：插件清单暂不可用'))
+    placeHeroPop(heroAnchor)
+  }
+
+  // ---------- 弹层开合 ----------
+  function openHero(kind, anchor) {
+    // work 模式项目只读：工作项目只能从侧栏切换，此处不弹选择列表。
+    if (kind === 'project' && inWorkMode()) { refreshHeroProject(); toast('工作项目请在侧栏切换'); return }
+    if (heroFor === kind && !heroPop.hidden) { closeHeroPop(); return }
+    closeHeroPop()
+    heroFor = kind
+    heroAnchor = anchor
+    anchor.classList.add('on')
+    if (kind === 'project') { refreshHeroProject(); openProjectPop(anchor) }
+    else if (kind === 'files') openFilesPop(anchor)
+    else openPluginsPop(anchor)
+    placeHeroPop(anchor)
+  }
+
+  function initHeroBar() {
+    if (!heroBar) return
+    refreshHeroProject()
+    const ico = { project: I.dshFolder, files: I.dshBook, plugins: I.dshPlugin }
+    for (const b of HERO_TABS) {
+      const k = b.dataset.hb
+      b.querySelector('.hb-ico').innerHTML = ico[k] || ''
+      b.addEventListener('click', (e) => {
+        e.stopPropagation()
+        openHero(k, b)
+      })
+    }
+    // 侧栏项目「+」、新建会话「笔」等其它写入 state.newProject 的入口：点击落定后补同步一次。
+    document.addEventListener('click', () => { setTimeout(refreshHeroProject, 0) }, true)
+    document.addEventListener('pointerdown', (e) => {
+      if (heroPop.hidden) return
+      const t = e.target
+      if (heroPop.contains(t) || heroSub.contains(t)) return
+      if (t && t.closest && t.closest('#hero-bar')) return
+      if (libModal && !libModal.hidden && libModal.contains(t)) return
+      closeHeroPop()
+    }, true)
+    document.addEventListener('keydown', (e) => {
+      if (e.key !== 'Escape') return
+      if (libModal && !libModal.hidden) closeLibModal()
+      else closeHeroPop()
+    })
+    window.addEventListener('hashchange', () => { closeHeroPop(); closeLibModal() })
+  }
+
   // ---------- 启动 ----------
   ;(async () => {
     await detectGateway()
@@ -20059,6 +20580,7 @@ function setGatewayPorts(p) { gwApproval = p.approval; gwSendPort = p.send; gwMe
     bootRegistry()
     initWork()
     initSideBrowser() // 侧边浏览器（chat 模式右缘抽屉）：挂载 + inline 卡注册
+    initHeroBar() // 新建会话下栏（项目/文件/插件）：只读渲染，空态显示
     route()
     if (GATEWAY) initGateway()
     else if (window.__FLORIA_DEMO__) composerPlaceholder('输入消息，Enter 发送') // ?demo=1：无后端但界面按可编辑态展示

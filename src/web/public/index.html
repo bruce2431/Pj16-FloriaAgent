@@ -28,7 +28,7 @@
   <!-- UI 基础包（@floria/web，2026-10-24）：主题令牌 + reset + 统一滚动条。须排在业务样式之前，
        app.js 之前另加载其 IIFE（window.FloriaWeb）。源 = SubPj1-FloriaWebUI安装包开发/packages/web/。 -->
   <link rel="stylesheet" href="/webui/floria-web.css?v=13" />
-  <link rel="stylesheet" href="/styles.css?v=759" />
+  <link rel="stylesheet" href="/styles.css?v=760" />
   <!-- 侧边浏览器（GUI 形态）：右列抽屉样式，对照 SubPj6-FloriaGUI；只在 chat 模式由宿主挂载。 -->
   <link rel="stylesheet" href="/browser/floria-sidebar-browser.css?v=3" />
 </head>
@@ -330,6 +330,16 @@
                   <button id="send-btn" class="primary" title="只读查看 · 无法发送" aria-label="发送"></button>
                 </div>
               </div>
+              <!-- 新建会话下栏（2026-12-05）：项目 / 文件 / 插件三入口。项目入口复用
+                   state.newProject 选择语义（原输入行目标项目 seat 在空态隐藏）；文件列历史
+                   .claude/file-cache（网关 /gateway/fs 只读列举）；插件按 .disabled 标记分
+                   「启用」与「连接插件」两栏。本阶段只读渲染，不接挂载/启停动作。
+                   会话态（#input-wrap.docked）隐藏。 -->
+              <div id="hero-bar" class="hero-bar" aria-label="新建会话选项">
+                <button type="button" class="hb-tab" data-hb="project" aria-haspopup="dialog"><span class="hb-ico"></span><span class="hb-txt">选择项目</span></button>
+                <button type="button" class="hb-tab" data-hb="files" aria-haspopup="dialog"><span class="hb-ico"></span><span class="hb-txt">文件</span></button>
+                <button type="button" class="hb-tab" data-hb="plugins" aria-haspopup="dialog"><span class="hb-ico"></span><span class="hb-txt">插件</span></button>
+              </div>
               <!-- composer takeover（2026-10-24 用户定案：底栏不再变形）：审批/提问卡是浮在输入栏
                    上方的独立图层（absolute bottom:100%，覆盖消息流、不推聊天区），从底栏背后上滑出/
                    下滑回；输入栏本体保持原样（可输入、草稿不受影响） -->
@@ -449,6 +459,6 @@
      装好 fetch/EventSource 垫片，供预览卡 iframe 内嵌（.claude/preview/floria-map）。 -->
 <script src="/demo-data.js?v=4"></script>
 <script src="/demo-mode.js?v=1"></script>
-<script src="/app.js?v=777"></script>
+<script src="/app.js?v=778"></script>
 </body>
 </html>

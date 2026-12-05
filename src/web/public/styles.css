@@ -1285,7 +1285,8 @@ body.kb-open #input-wrap { transition: none; }
    空态=目标项目选择（可点切换）；会话态（#chat-area.in-session）=工作文件夹标识保留显示
    但锁定不可改（.locked 去箭头/禁 hover，白底常驻）；管理/预览态挂载点不在 chat-area 自动隐藏 */
 #proj-root { position: relative; display: none; min-width: 0; }
-#empty-hint #proj-root { display: flex; }
+/* 空态目标项目选择已迁入 #hero-bar（2026-12-05）：原工具行 seat 在空态隐藏，会话态保留工作文件夹标识。 */
+#empty-hint #proj-root { display: none; }
 #chat-area.in-session #proj-root { display: flex; }
 #proj-seat {
   display: inline-flex; align-items: center; gap: 4px;
@@ -2061,13 +2062,21 @@ body.token-gate #summary-pop { display: none; }
   flex: none; font-family: var(--mono, ui-monospace, SFMono-Regular, Menlo, monospace);
   font-size: 12px; color: var(--ink-4);
 }
-/* 插件行（2026-12-04）：本回合模型可见（已启用）的插件/技能命令名；点击打开侧栏插件信息页。 */
+/* 插件行（2026-12-05）：清单内条目；点名称打开插件信息页，右侧 × 移除（不改磁盘启停）。 */
 #summary-pop .summary-plugin { padding: 3px 4px; margin: 0 -4px; border-radius: 6px; }
+#summary-pop .summary-plugin:hover { background: var(--hover); }
 #summary-pop .summary-plugin-open {
-  width: 100%; border: 0; background: transparent; font: inherit; text-align: left; cursor: pointer;
+  flex: 1 1 auto; min-width: 0; border: 0; background: transparent; font: inherit;
+  text-align: left; cursor: pointer;
 }
-#summary-pop .summary-plugin-open:hover { background: var(--hover); }
 #summary-pop .summary-plugin-open:hover .summary-plugin-name { color: var(--ink); }
+#summary-pop .summary-plugin-remove {
+  display: grid; place-items: center; flex: none;
+  width: 18px; height: 18px; margin-left: auto; padding: 0; border: 0; border-radius: 5px;
+  background: transparent; color: var(--ink-4); cursor: pointer;
+}
+#summary-pop .summary-plugin-remove:hover { background: var(--hover); color: var(--ink); }
+#summary-pop .summary-plugin-remove svg { width: 10px; height: 10px; display: block; }
 #summary-pop .summary-plugin-name {
   min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap;
   font-family: var(--mono, ui-monospace, SFMono-Regular, Menlo, monospace);
@@ -3306,3 +3315,148 @@ body.touch .turn-rail .tr-preview { pointer-events: auto; cursor: pointer; }
 .wk-doc-dtable { border-collapse: collapse; width: 100%; margin: 0.6em 0; font-size: 13px; }
 .wk-doc-dtable td { border: 1px solid var(--border); padding: 4px 8px; vertical-align: top; }
 .wk-doc-dtable p { margin: 0; }
+
+/* ===== 新建会话下栏 #hero-bar（2026-12-05，参考 ChatGPT Work）=====
+   三个入口（选择项目 / 文件 / 插件）挂在输入卡下方。absolute top:100% ⇒ 不参与 #input-wrap
+   盒高，底栏相对图形的落点不动。会话态（#input-wrap.docked）隐藏；弹层固定定位挂 body，
+   由 inputbar/hero-bar.js 计算位置。只读阶段：行点击仅渲染，不接挂载/启停。 */
+#hero-bar {
+  position: absolute; top: 100%; left: 50%; transform: translateX(-50%); margin-top: 10px;
+  display: flex; align-items: center; gap: 2px; padding: 3px;
+  width: max-content; max-width: calc(100vw - 24px);
+  border: 1px solid var(--hairline); border-radius: 999px;
+  background: var(--bg); box-shadow: var(--shadow-sm), 0 2px 8px 0 rgba(0, 0, 0, 0.04);
+}
+#input-wrap.docked #hero-bar, #chat-area.in-session #hero-bar { display: none; }
+/* work 模式：输入栏在 #work-editor 流内贴底，下栏一并随流排布（不浮出卡外）；
+   项目入口只读显示当前工作项目，切换仍走侧栏。 */
+#work-editor > #input-wrap #hero-bar {
+  display: flex; position: static; transform: none; margin: 10px auto 0;
+}
+.hb-tab {
+  display: inline-flex; align-items: center; gap: 6px; flex: none;
+  height: 30px; padding: 0 12px; border: none; border-radius: 999px;
+  background: transparent; color: var(--ink-2);
+  font: inherit; font-size: 13px; font-weight: 500; line-height: 20px;
+  white-space: nowrap; cursor: pointer;
+}
+.hb-tab:hover { background: var(--hover); color: var(--ink); }
+.hb-tab.on { background: var(--hover); color: var(--ink); }
+/* 已选项目时字样换成项目名：限宽省略，完整名走 title */
+.hb-tab .hb-txt { max-width: 180px; overflow: hidden; text-overflow: ellipsis; }
+.hb-tab.has-proj { color: var(--ink); }
+.hb-tab.has-proj .hb-ico { color: var(--ink-2); }
+.hb-tab .hb-ico { display: inline-flex; flex: none; color: var(--ink-3); }
+.hb-tab.on .hb-ico { color: var(--ink); }
+.hb-tab .hb-ico svg { width: 15px; height: 15px; display: block; }
+
+/* 弹层（项目 / 文件 / 插件）与「连接插件」侧栏。fixed 由 JS 落坐标；表面同 #proj-pop 族。 */
+.hb-pop {
+  position: fixed; z-index: 120;
+  display: flex; flex-direction: column; overflow: hidden;
+  border: 1px solid var(--hairline); border-radius: 14px;
+  background: var(--bg); color: var(--ink);
+  box-shadow: var(--shadow-sm), 0 12px 32px 0 rgba(0, 0, 0, 0.1);
+}
+.hb-pop[hidden] { display: none; }
+.hb-sub { width: 264px; }
+.hb-search { display: flex; align-items: center; gap: 8px; height: 36px; padding: 0 10px; flex: none; }
+.hb-pop > .hb-search { border-bottom: 1px solid var(--hairline); }
+.hb-search-ico { display: inline-flex; flex: none; color: var(--ink-3); }
+.hb-search-ico svg { width: 14px; height: 14px; display: block; }
+.hb-search-inp {
+  flex: 1 1 auto; min-width: 0; height: 100%; padding: 0;
+  border: none; background: transparent; outline: none;
+  font: inherit; font-size: 13px; color: var(--ink);
+}
+.hb-search-inp::placeholder { color: var(--ink-3); }
+.hb-list {
+  display: flex; flex-direction: column; min-height: 0; padding: 4px;
+  overflow-y: auto; overflow-x: hidden;
+  scrollbar-width: none; -ms-overflow-style: none;
+}
+.hb-list::-webkit-scrollbar { display: none; }
+.hb-row {
+  display: flex; align-items: center; gap: 8px; width: 100%;
+  padding: 7px 8px; border: none; border-radius: 8px;
+  background: transparent; color: var(--ink);
+  font: inherit; font-size: 13px; line-height: 20px; text-align: left;
+  white-space: nowrap; cursor: pointer;
+  user-select: none; -webkit-user-select: none; -webkit-touch-callout: none;
+}
+.hb-row:hover { background: var(--hover); }
+.hb-row-ico { display: inline-flex; flex: none; color: var(--ink-3); }
+.hb-row-ico svg { width: 15px; height: 15px; display: block; }
+.hb-name { flex: 1 1 auto; min-width: 0; overflow: hidden; text-overflow: ellipsis; }
+.hb-check { display: inline-flex; flex: none; color: var(--ink); }
+.hb-check svg { width: 16px; height: 16px; display: block; }
+.hb-plus { display: inline-flex; flex: none; margin-left: auto; color: var(--ink-3); }
+.hb-plus svg { width: 14px; height: 14px; display: block; }
+.hb-thumb {
+  flex: none; width: 28px; height: 28px; border-radius: 6px;
+  object-fit: cover; background: var(--field-2);
+}
+.hb-file { padding: 5px 8px; }
+.hb-empty { padding: 16px 10px; font-size: 12.5px; color: var(--ink-3); text-align: center; }
+.hb-foot {
+  display: flex; align-items: center; gap: 8px; width: 100%; flex: none;
+  padding: 9px 12px; border: none; border-top: 1px solid var(--hairline);
+  background: transparent; color: var(--ink-2);
+  font: inherit; font-size: 13px; line-height: 20px; text-align: left; cursor: pointer;
+}
+.hb-foot:hover { background: var(--hover); color: var(--ink); }
+.hb-foot-ico { display: inline-flex; flex: none; color: var(--ink-3); }
+.hb-foot-ico svg, .hb-foot-arrow svg { width: 15px; height: 15px; display: block; }
+.hb-foot-arrow { display: inline-flex; flex: none; margin-left: auto; color: var(--ink-3); }
+.hb-sub-foot { border-radius: 0 0 14px 14px; }
+
+/* 资料库模态（「浏览全部 / 从资料库添加」）：列表 + 网格两视图，只读渲染。 */
+.lib-modal {
+  position: fixed; inset: 0; z-index: 200;
+  display: flex; align-items: center; justify-content: center; padding: 16px;
+}
+.lib-modal[hidden] { display: none; }
+.lib-mask { position: absolute; inset: 0; background: rgba(0, 0, 0, 0.28); backdrop-filter: blur(2px); }
+.lib-dialog {
+  position: relative; display: flex; flex-direction: column;
+  width: min(720px, calc(100vw - 32px)); max-height: min(760px, calc(100vh - 32px));
+  border-radius: 18px; background: var(--bg); color: var(--ink);
+  box-shadow: 0 24px 64px 0 rgba(0, 0, 0, 0.24); overflow: hidden;
+}
+.lib-head { display: flex; align-items: center; justify-content: space-between; gap: 12px; padding: 16px 20px 6px; flex: none; }
+.lib-head h2 { margin: 0; font-size: 15px; font-weight: 600; line-height: 22px; }
+.lib-close {
+  display: inline-flex; align-items: center; justify-content: center; flex: none;
+  width: 28px; height: 28px; border: none; border-radius: 8px;
+  background: transparent; color: var(--ink-2); cursor: pointer;
+}
+.lib-close:hover { background: var(--hover); color: var(--ink); }
+.lib-close svg { width: 14px; height: 14px; display: block; }
+.lib-tools { display: flex; align-items: center; gap: 10px; padding: 8px 20px 12px; flex: none; }
+.lib-tools .hb-search {
+  flex: 1 1 auto; min-width: 0; height: 36px;
+  border: 1px solid var(--hairline); border-radius: 10px; background: var(--field-2);
+}
+.lib-view {
+  display: inline-flex; align-items: center; justify-content: center; flex: none;
+  width: 36px; height: 36px; border: 1px solid var(--hairline); border-radius: 10px;
+  background: transparent; color: var(--ink-2); cursor: pointer;
+}
+.lib-view:hover { background: var(--hover); color: var(--ink); }
+.lib-view svg { width: 16px; height: 16px; display: block; }
+.lib-body { flex: 1 1 auto; min-height: 120px; overflow-y: auto; padding: 0 20px 20px; }
+.lib-list { display: flex; flex-direction: column; gap: 2px; }
+.lib-row { display: flex; align-items: center; gap: 12px; padding: 8px; border-radius: 8px; }
+.lib-row:hover { background: var(--hover); }
+.lib-thumb { flex: none; width: 40px; height: 40px; border-radius: 8px; object-fit: cover; background: var(--field-2); }
+.lib-meta { min-width: 0; }
+.lib-name { font-size: 13px; line-height: 20px; color: var(--ink); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.lib-date { font-size: 11.5px; line-height: 16px; color: var(--ink-3); }
+.lib-grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(110px, 1fr)); gap: 8px; }
+.lib-tile { margin: 0; aspect-ratio: 1 / 1; border-radius: 10px; overflow: hidden; background: var(--field-2); }
+.lib-tile img { display: block; width: 100%; height: 100%; object-fit: cover; }
+@media (max-width: 560px) {
+  .hb-tab { padding: 0 9px; gap: 5px; font-size: 12.5px; }
+  .hb-sub { width: 240px; }
+  .lib-grid { grid-template-columns: repeat(2, 1fr); }
+}

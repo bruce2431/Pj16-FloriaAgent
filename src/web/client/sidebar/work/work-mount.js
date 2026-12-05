@@ -324,7 +324,7 @@ import { resetWorkPreviewOnBoot } from '../../core/storage.js'
       if (!(e.ctrlKey || e.metaKey) || e.altKey) return
       if (e.key.toLowerCase() === 's') {
         e.preventDefault()
-        wkEdSave({})
+        wkEdSave({ manual: true })
       }
     })
     // 外部改动提示条：保留本地（强制覆盖） / 载入磁盘版本（404 时按文件消失语义收口）
