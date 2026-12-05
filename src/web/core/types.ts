@@ -81,6 +81,8 @@ export interface BackendProc {
   startedAt: number
   lastActive: number
   child: ChildProcess | null
+  /** 从注册表收养（pid 可能是已退出的启动器 shim），存活以端口就绪探测为准 */
+  adopted?: boolean
 }
 
 export interface BpSession {

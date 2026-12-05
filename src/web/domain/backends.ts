@@ -1,4 +1,4 @@
-import { spawn } from 'node:child_process'
+import { spawn, spawnSync } from 'node:child_process'
 import { closeSync, existsSync, mkdirSync, openSync, statSync, truncateSync } from 'node:fs'
 import { request as httpRequest, type ClientRequest, type IncomingMessage, type ServerResponse } from 'node:http'
 import { createConnection as netCreateConnection, createServer as netCreateServer } from 'node:net'
@@ -89,7 +89,15 @@ function rotateBackendLogIfNeeded(p: string): void {
 }
 
 export function backendProcAlive(p: BackendProc): boolean {
-  return p.child ? p.child.exitCode === null && !p.child.killed : isPidAlive(p.pid)
+  if (p.pid > 0 && isPidAlive(p.pid)) return true
+  return !!p.child && p.child.exitCode === null && !p.child.killed
+}
+
+/** 端口实际监听者 pid（绕过启动器 shim；解析失败返回 0） */
+function listenerPidOnPort(port: number): number {
+  const out = spawnSync('netstat', ['-ano', '-p', 'TCP'], { encoding: 'utf8', windowsHide: true, timeout: 3000 }).stdout ?? ''
+  const m = new RegExp(`^\\s*TCP\\s+\\S+:${port}\\s+\\S+\\s+LISTENING\\s+(\\d+)`, 'm').exec(out)
+  return m ? Number(m[1]) : 0
 }
 
 function backendRuntimeDirs(): string[] {
@@ -136,7 +144,8 @@ async function doSpawnBackend(label: string, cfg: BackendCfg): Promise<BackendPr
     } catch {
       /* 忽略 */
     }
-    if (backendProcesses.get(label) === proc) {
+    // 启动器 shim 退出不代表后端消失：真实监听 pid 不同则保留登记，等待按端口收养/回收。
+    if (proc.pid === child.pid && backendProcesses.get(label) === proc) {
       backendProcesses.delete(label)
       persistBackendRegistry()
     }
@@ -167,6 +176,7 @@ async function doSpawnBackend(label: string, cfg: BackendCfg): Promise<BackendPr
     }
     throw new Error(`backend ${label}: 端口 ${port} 就绪探测失败（${cfg.readyPath}），详见日志 ${backendLogPath(cfg)}`)
   }
+  proc.pid = listenerPidOnPort(port) || proc.pid
   backendProcesses.set(label, proc)
   persistBackendRegistry()
   return proc
@@ -174,31 +184,39 @@ async function doSpawnBackend(label: string, cfg: BackendCfg): Promise<BackendPr
 
 export async function ensureBackend(label: string, cfg: BackendCfg): Promise<BackendProc> {
   const existing = backendProcesses.get(label)
-  if (existing && backendProcAlive(existing)) {
-    existing.lastActive = Date.now()
-    return existing
-  }
   if (existing) {
+    if (existing.adopted ? await backendReady(existing.port, cfg.readyPath) : backendProcAlive(existing)) {
+      existing.lastActive = Date.now()
+      return existing
+    }
     backendProcesses.delete(label)
     persistBackendRegistry()
   }
-  const rec = readBackendRegistry()[label]
-  if (rec && rec.pid > 0 && rec.port > 0 && isPidAlive(rec.pid)) {
+  const registry = readBackendRegistry()
+  const rec = registry[label]
+  // 端口已登记给其他项目时不收养，避免把别人的后端当成自己。
+  const portOwnedByOther = rec ? Object.entries(registry).some(([l, r]) => l !== label && r.port === rec.port) : false
+  if (rec && rec.port > 0 && !portOwnedByOther) {
+    // 登记 pid 可能是启动器 shim（真实监听进程是其子进程），pid 存活不等于端口可服务；以端口就绪为准。
     if (await backendReady(rec.port, cfg.readyPath)) {
+      const pid = rec.pid > 0 && isPidAlive(rec.pid) ? rec.pid : listenerPidOnPort(rec.port) || rec.pid
       const proc: BackendProc = {
-        pid: rec.pid,
+        pid,
         port: rec.port,
         cfg,
         startedAt: rec.startedAt,
         lastActive: Date.now(),
         child: null,
+        adopted: true,
       }
       backendProcesses.set(label, proc)
       persistBackendRegistry()
-      console.log(`[gateway] backend ${label}: 收养存活进程 pid=${rec.pid} port=${rec.port}（网关重启不重启后端）`)
+      console.log(
+        `[gateway] backend ${label}: 收养存活进程 pid=${pid} port=${rec.port}（按端口就绪收养，网关重启不重启后端）`,
+      )
       return proc
     }
-    killTree(rec.pid)
+    if (rec.pid > 0 && isPidAlive(rec.pid)) killTree(rec.pid)
   }
   const pending = backendPending.get(label)
   if (pending) return pending
