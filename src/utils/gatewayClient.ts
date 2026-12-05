@@ -525,12 +525,17 @@ function openSocket(token: string): void {
         // 与本地粘贴图片完全同链路（enqueue → handlePromptSubmit：仅当文本 [Image #N] 占位与
         // 图片 id 匹配才发送、孤儿图片被过滤兜底）。2026-08-31 P3 起 >2MB 图先压缩再入链。
         const pasted = await compressPastedContentsFromImages(msg.images)
+        // 2026-12-05 摘要插件清单带外下行：与 @ 点名同一登记链，不拼进正文。
+        const turnPlugins = Array.isArray(msg.plugins)
+          ? msg.plugins.filter((n): n is string => typeof n === 'string' && !!n.trim().length)
+          : []
         enqueue({
           value: msg.text,
           mode: 'prompt',
           skipSlashCommands: true,
           bridgeOrigin: true,
           ...(pasted ? { pastedContents: pasted } : {}),
+          ...(turnPlugins.length ? { turnPlugins } : {}),
         } as QueuedCommand)
       }
     } catch {

@@ -8,7 +8,7 @@
 // 子代理行点击 → 侧边浏览器内部页 subagent（只读转录，主对话不变）。
 // 新建文件行点击 → 侧边浏览器内部页 edit（文件预览/本轮 diff，同文件链接口径）。
 // 插件组（2026-12-05）：清单由「插件」标题右侧 + 浮窗点选加入（按会话存 localStorage）；发送每条消息时
-// 追加 [插件:名] 令牌 → CLI 与 @ 点名同一解析链（utils/plugins/turnPlugins.ts），清单内的插件每回合热启用。
+// 随 send 帧带外下行（plugins 字段）→ CLI 走与 @ 点名同一登记链（utils/plugins/turnPlugins.ts），清单内的插件每回合热启用。
 // 行右侧 × 只从清单移除，不改磁盘启停态。
 import { cardBus } from '../engine/card-bus.js'
 import { apiUrl } from '../engine/gateway.js'
@@ -33,7 +33,7 @@ import { stageSync } from './stage.js'
 
   // ---------- 摘要插件清单（按会话，2026-12-05）----------
   // { [sessionHash]: [{n,k,l}] }；n = 名称，k = 'plugin'|'skill'（插件信息页用），l = 项目 label（'' = 全局）。
-  // + 浮窗点选加入，× 移除；发送时 summaryPluginTokens 拼成 [插件:名] 令牌走 @ 同一条热启用链。
+  // + 浮窗点选加入，× 移除；发送时 summaryPluginNames 随 send 帧带外下行，与 @ 点名同一条热启用链，不进正文。
   const SUMMARY_PLUGINS_KEY = 'floria.summary.plugins'
   let lastSummaryFs = null
   let lastSummaryHash = ''
@@ -74,13 +74,11 @@ import { stageSync } from './stage.js'
     writeSummaryPlugins(hash, readSummaryPlugins(hash).filter((e) => e.n !== name))
   }
 
-  // 发送侧令牌：名称含 ] / 换行无法进令牌（CLI 正则不匹配），跳过。
-  function summaryPluginTokens(hash) {
+  // 发送侧清单：带外下行（send 帧的 plugins 字段），不拼进正文；CLI 走与 @ 点名同一登记函数。
+  function summaryPluginNames(hash) {
     return readSummaryPlugins(hash)
       .map((e) => e.n)
       .filter((n) => !/[\n\]]/.test(n))
-      .map((n) => '[插件:' + n + ']')
-      .join(' ')
   }
 
   summaryBtn.innerHTML = I.dshPlan
@@ -168,21 +166,25 @@ import { stageSync } from './stage.js'
   }
 
   // 粘贴/上传行同样可点：与新建文件同一条目预览（编辑标签页看当前内容）。
+  // 只显示文件名；完整相对路径留在 data-file（打开用）与 title（悬停）。
   function pastedRowHtml(p) {
+    const name = p.split(/[\\/]/).pop() || p
     return (
-      '<button type="button" class="summary-row summary-file summary-file-open" data-file="' + escHtml(p) + '">' +
+      '<button type="button" class="summary-row summary-file summary-file-open" data-file="' + escHtml(p) + '" title="' + escHtml(p) + '">' +
       '<span class="summary-file-kind">粘贴</span>' +
-      '<span class="summary-file-path">' + escHtml(p) + '</span>' +
+      '<span class="summary-file-path">' + escHtml(name) + '</span>' +
       '</button>'
     )
   }
 
   // 新建文件行可点：同子代理行打开侧边浏览器，落 edit 内部页看当前内容/本轮改动。
+  // 只显示文件名；完整相对路径留在 data-file（打开用）与 title（悬停）。
   function newFileRowHtml(c) {
     const added = Number(c.added) || 0
+    const name = String(c.path).split(/[\\/]/).pop() || c.path
     return (
-      '<button type="button" class="summary-row summary-file summary-file-open" data-file="' + escHtml(c.path) + '">' +
-      '<span class="summary-file-path">' + escHtml(c.path) + '</span>' +
+      '<button type="button" class="summary-row summary-file summary-file-open" data-file="' + escHtml(c.path) + '" title="' + escHtml(c.path) + '">' +
+      '<span class="summary-file-path">' + escHtml(name) + '</span>' +
       (added > 0 ? '<span class="summary-stat">+' + added + '</span>' : '') +
       '</button>'
     )
@@ -593,4 +595,4 @@ import { stageSync } from './stage.js'
     }).catch(() => { /* 卡不在场时静默（开合按钮自可重开） */ })
   })
 
-export { renderSummary, summaryPluginTokens }
+export { renderSummary, summaryPluginNames }

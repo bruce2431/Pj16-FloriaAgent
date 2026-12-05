@@ -465,10 +465,12 @@ async function executeUserInput(params: ExecuteUserInputParams): Promise<void> {
     // 时其启用判据短路为真（utils/customizationToggle.ts），随后走与 `/reload-plugins`
     // 同一条装配链 refreshActivePlugins —— 命令/技能/agents/hooks/MCP/LSP 一并进
     // enabled 集，而不是只清命令缓存。回合结束（下方 finally）撤销登记再装配一次。
+    // 带外清单（web 摘要插件组）与正文令牌同路：extraNames 不落消息文本。
     const turnCandidates = await resolveTurnExposedPaths(
       commands
         .map(c => (typeof c.value === 'string' ? c.value : ''))
         .join('\n'),
+      commands.flatMap(c => c.turnPlugins ?? []),
     )
     // 只在真的点到停用项时重装配——@ 已启用插件/技能本来就在暴露面内，走原路即可。
     const turnDirs = turnCandidates.filter(dir => !isCustomizationDirEnabled(dir))

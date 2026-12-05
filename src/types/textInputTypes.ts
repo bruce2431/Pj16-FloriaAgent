@@ -321,6 +321,11 @@ export type QueuedCommand = {
    */
   skipSlashCommands?: boolean
   /**
+   * 带外插件/技能点名（web 摘要清单随 send 帧下行）：与正文里的 `[插件:名]` 令牌走
+   * 同一条回合热启用解析链（utils/plugins/turnPlugins.ts），但不进入消息正文。
+   */
+  turnPlugins?: readonly string[]
+  /**
    * When true, slash commands are dispatched but filtered through
    * isBridgeSafeCommand() — 'local-jsx' and terminal-only commands return
    * a helpful error instead of executing. Set by the Remote Control bridge

@@ -73,8 +73,15 @@ async function readSkillName(dir: string): Promise<string | null> {
  * 已启用的目录也照常返回：调用方先按启用判据筛掉它们，只有停用项才需要登记 +
  * 重装配（避免每条 @ 插件消息都触发一次全量 reload）。
  */
-export async function resolveTurnExposedPaths(text: string): Promise<string[]> {
+export async function resolveTurnExposedPaths(
+  text: string,
+  extraNames: readonly string[] = [],
+): Promise<string[]> {
   const names = new Set(parseTurnExposedNames(text))
+  for (const raw of extraNames) {
+    const name = raw.trim()
+    if (name) names.add(name)
+  }
   if (names.size === 0) return []
 
   const found = new Set<string>()

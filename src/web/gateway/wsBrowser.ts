@@ -24,6 +24,20 @@ function sanitizeInboundImages(
   return out
 }
 
+/** 带外插件/技能点名：仅收非空短字符串，去重，上限 50。 */
+function sanitizeInboundPluginNames(raw: unknown): string[] {
+  if (!Array.isArray(raw)) return []
+  const out = new Set<string>()
+  for (const item of raw) {
+    if (typeof item !== 'string') continue
+    const name = item.trim()
+    if (!name || name.length > 200 || /[\n\]]/.test(name)) continue
+    out.add(name)
+    if (out.size >= 50) break
+  }
+  return [...out]
+}
+
 export function handleWsMessage(ws: WebSocket, raw: string): void {
   let data: {
     type?: string
@@ -38,6 +52,8 @@ export function handleWsMessage(ws: WebSocket, raw: string): void {
     /** deny 时的拒绝原因/修改意见（计划审批「告诉应该怎么改」） */
     message?: string
     images?: unknown
+    /** 带外插件/技能点名（摘要清单）：原样透传给 CLI，不进正文。 */
+    plugins?: unknown
     caps?: unknown
     callId?: string
     ok?: boolean
@@ -54,7 +70,13 @@ export function handleWsMessage(ws: WebSocket, raw: string): void {
       const text = data.text ?? ''
       if (!text.trim()) break
       const images = sanitizeInboundImages(data.images)
-      const sendPayload = images.length ? { type: 'send', text, images } : { type: 'send', text }
+      const plugins = sanitizeInboundPluginNames(data.plugins)
+      const sendPayload = {
+        type: 'send',
+        text,
+        ...(images.length ? { images } : {}),
+        ...(plugins.length ? { plugins } : {}),
+      }
       if (data.sessionId) {
         const status = (state: string): void => {
           try {

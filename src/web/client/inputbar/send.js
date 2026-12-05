@@ -11,15 +11,15 @@ import { sessionCwd, setSessionCwd } from '../engine/sessions.js'
 import { renderTransient, turnLive, setBtnMode } from './approval.js'
 import { pendingImages, pendingFiles, clearPendingImages, clearPendingFiles } from './images.js'
 import { serializeInput, closeMentionPop } from './mention.js'
-import { summaryPluginTokens } from '../chat/summary.js'
+import { summaryPluginNames } from '../chat/summary.js'
 import { webCreating, firstSendHash, newWebSession, getNewSessionAgentTeams, setNewSessionAgentTeams } from '../sidebar/recent.js'
 import { getNewSessionModel, setNewSessionModel, getNewSessionProvider, setNewSessionProvider } from './model-select.js'
 /* @module inputbar/send.js */
-  // 摘要插件清单（按会话）→ 每条消息尾部追加 [插件:名] 令牌：与 @ 点名同一解析链，
-  // CLI 在本回合登记热启用（utils/plugins/turnPlugins.ts）。
-  function withSummaryPlugins(text, hash) {
-    const tok = summaryPluginTokens(hash)
-    return tok ? (text ? text + ' ' + tok : tok) : text
+  // 摘要插件清单（按会话）→ send 帧带外字段 plugins：CLI 走与 @ 点名同一登记函数，
+  // 正文不出现任何 [插件:名] 令牌（utils/plugins/turnPlugins.ts）。
+  function summaryPluginsField(hash) {
+    const names = summaryPluginNames(hash)
+    return names.length ? { plugins: names } : {}
   }
 
   async function gwSend() {
@@ -109,8 +109,8 @@ import { getNewSessionModel, setNewSessionModel, getNewSessionProvider, setNewSe
       // sid 立即返回、spawn+注册后台进行），补投时目标 CLI 尚未注册 → routeToClient 恒 miss 400，
       // 「启动后仍用默认模型」即此竞速；--model 从出生固化，无时序问题。
       const fph = files.map((f) => `[文件:${relUploadPath(f.abs)}]`).join(' ')
-      const sendText = withSummaryPlugins(fph ? (text ? text + ' ' + fph : fph) : text, d.hash)
-      gws.send(JSON.stringify({ type: 'send', text: sendText, sessionId: d.hash, ...imgPayload }))
+      const sendText = fph ? (text ? text + ' ' + fph : fph) : text
+      gws.send(JSON.stringify({ type: 'send', text: sendText, sessionId: d.hash, ...imgPayload, ...summaryPluginsField(d.hash) }))
       // 主张折叠已由 addUser → renderTransient 上屏（事务期乐观 DOM 是权威），此处无需再挂
       return true
     }
@@ -126,11 +126,10 @@ import { getNewSessionModel, setNewSessionModel, getNewSessionProvider, setNewSe
       const fph = files.map((f) => `[文件:${relUploadPath(f.abs)}]`).join(' ')
       text = text ? text + ' ' + fph : fph
     }
-    text = withSummaryPlugins(text, state.currentHash || '')
     addUser(text, imgs, files)
     // 2026-08-17 网关独立化：带当前会话 hash，网关按 sessionId 精确路由给对应 CLI 进程
     // （未在具体会话时 currentHash 为 null → 字段省略，网关广播兜底）
-    gws.send(JSON.stringify({ type: 'send', text, sessionId: state.currentHash || undefined, ...imgPayload }))
+    gws.send(JSON.stringify({ type: 'send', text, sessionId: state.currentHash || undefined, ...imgPayload, ...summaryPluginsField(state.currentHash || '') }))
     // 2026-09-07 两区重构：乐观「正在处理」主张折叠由 renderTransient 从 pendingUserMsgs
     // 统一渲染（回合间隙发送 = 开启主张气泡+主张折叠；回合运行中 = 排队成员，不开折叠）——
     // 原 procOpen 直挂 DOM 链退役（幻影折叠根源：proc 变量跨整页重建悬挂，收养/幂等皆失灵）。
