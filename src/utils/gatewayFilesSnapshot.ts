@@ -7,6 +7,7 @@
  * 路径统一转成相对 cwd，web 直接展示。整份快照无状态，重连补发一次即可。
  * 子代理转录不随快照下发：web 点开某条时按需经网关 GET /gateway/subagent 向本进程拉取。
  */
+import { createHash } from 'crypto'
 import { closeSync, existsSync, openSync, readFileSync, readSync, readdirSync, statSync } from 'fs'
 import { basename, dirname, join, relative, resolve } from 'path'
 import { getSessionId } from '../bootstrap/state.js'
@@ -337,7 +338,28 @@ function collectTeammates(
     .map(({ spawnedAt: _spawnedAt, ...rest }) => rest)
 }
 
-/** 用户粘贴/上传的文件：本会话 file-cache 目录下的文件（粘贴图片 + 上传附件同目录）。 */
+// 内容哈希缓存（path → mtime:size + sha1）：同一附件每块消息刷新都会重算，命中即免读盘。
+const pastedHashCache = new Map<string, { key: string; hash: string }>()
+
+function fileContentHash(file: string): string | null {
+  try {
+    const st = statSync(file)
+    const key = `${st.mtimeMs}:${st.size}`
+    const cached = pastedHashCache.get(file)
+    if (cached && cached.key === key) return cached.hash
+    const hash = createHash('sha1').update(readFileSync(file)).digest('hex')
+    pastedHashCache.set(file, { key, hash })
+    return hash
+  } catch {
+    return null
+  }
+}
+
+/**
+ * 用户粘贴/上传的文件：本会话 file-cache 目录下的文件（粘贴图片 + 上传附件同目录）。
+ * 同一图片会落两份同字节文件（CLI storeImages 的 <id>.<ext> + 网关上传的 <原名>-<时间戳>.<ext>），
+ * 摘要按内容哈希去重，只留一份；优先保留原名不是纯数字 id 的那份。
+ */
 function collectPastedFiles(cwd: string): string[] {
   let entries
   try {
@@ -345,10 +367,31 @@ function collectPastedFiles(cwd: string): string[] {
   } catch {
     return []
   }
-  return entries
+  const files = entries
     .filter((e) => e.isFile() && !e.name.startsWith('.'))
-    .map((e) => toRelative(cwd, join(getSessionFileCacheDir(), e.name)))
-    .sort((a, b) => a.localeCompare(b))
+    .map((e) => ({ name: e.name, abs: join(getSessionFileCacheDir(), e.name) }))
+    .sort((a, b) => a.name.localeCompare(b.name))
+  const byHash = new Map<string, { name: string; abs: string }>()
+  const kept: { name: string; abs: string }[] = []
+  for (const f of files) {
+    const hash = fileContentHash(f.abs)
+    if (!hash) {
+      kept.push(f)
+      continue
+    }
+    const prev = byHash.get(hash)
+    if (!prev) {
+      byHash.set(hash, f)
+      kept.push(f)
+      continue
+    }
+    const isNumericId = (name: string) => /^\d+\.[^.]+$/.test(name)
+    if (isNumericId(prev.name) && !isNumericId(f.name)) {
+      byHash.set(hash, f)
+      kept[kept.indexOf(prev)] = f
+    }
+  }
+  return kept.map((f) => toRelative(cwd, f.abs)).sort((a, b) => a.localeCompare(b))
 }
 
 export function buildFilesState(
