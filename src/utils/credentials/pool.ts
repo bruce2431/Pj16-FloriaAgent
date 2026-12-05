@@ -430,6 +430,58 @@ export function findModelProvider(model: string): string | null {
   return pickModelProvider(model)
 }
 
+/**
+ * 模型的显式上下文窗口（tokens），取自所属 provider 的 `modelContextWindows`
+ * （键大小写不敏感，值须 ≥1000）。undefined = 未声明，调用方走后续回落。
+ */
+export function getModelContextWindow(model: string): number | undefined {
+  if (!model) return undefined
+  const providerName = findModelProvider(model)
+  if (!providerName) return undefined
+  const table = loadCredentials().providers[providerName]?.modelContextWindows
+  if (!table || typeof table !== 'object') return undefined
+  const wanted = model.toLowerCase()
+  for (const [key, value] of Object.entries(table)) {
+    if (key.toLowerCase() === wanted && typeof value === 'number' && value >= 1000) {
+      return value
+    }
+  }
+  return undefined
+}
+
+/**
+ * 把模型卡片爬到的上下文窗口回填进凭据池：只补缺失键，已有键（手工或历史自动值）
+ * 一律不动。返回是否发生写入。
+ */
+export function fillModelContextWindows(
+  updates: Record<string, Record<string, number>>,
+): boolean {
+  const providers = Object.keys(updates)
+  if (providers.length === 0) return false
+  const creds = loadCredentials()
+  let changed = false
+  for (const providerName of providers) {
+    const provider = creds.providers[providerName]
+    if (!provider) continue
+    const table = provider.modelContextWindows ?? {}
+    const existing = new Set(Object.keys(table).map(k => k.toLowerCase()))
+    let providerChanged = false
+    for (const [model, window] of Object.entries(updates[providerName])) {
+      if (!Number.isFinite(window) || window < 1000) continue
+      if (existing.has(model.toLowerCase())) continue
+      table[model] = Math.round(window)
+      existing.add(model.toLowerCase())
+      providerChanged = true
+    }
+    if (providerChanged) {
+      provider.modelContextWindows = table
+      changed = true
+    }
+  }
+  if (changed) saveCredentials(creds)
+  return changed
+}
+
 /** 该供应商存在且其模型清单包含该模型。用于显式指定供应商的路由。 */
 export function isModelInProvider(provider: string, model: string): boolean {
   if (!provider || !model) return false

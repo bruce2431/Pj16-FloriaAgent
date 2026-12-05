@@ -69,6 +69,12 @@ export interface ProviderConfig {
    */
   modelVision?: Record<string, boolean>
   /**
+   * 每个模型的上下文窗口（输入 tokens），键 = 模型 id（大小写不敏感）。
+   * 手工填写优先，解析时直接作为 `getContextWindowForModel` 的显式值；
+   * 缺失项由 models.dev 模型卡片（`limit.context`）在价目刷新时自动回填，已有键不覆盖。
+   */
+  modelContextWindows?: Record<string, number>
+  /**
    * Model capabilities this provider's endpoint actually accepts, consumed by
    * get3PModelCapabilityOverride (modelSupportOverrides.ts): 'effort' |
    * 'max_effort' | 'thinking' | 'adaptive_thinking' | 'interleaved_thinking'.

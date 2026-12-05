@@ -2,6 +2,7 @@
 import { CONTEXT_1M_BETA_HEADER } from '../constants/betas.js'
 import { getGlobalConfig } from './config.js'
 import { isEnvTruthy } from './envUtils.js'
+import { getModelContextWindow } from './credentials/pool.js'
 import { getCanonicalName } from './model/model.js'
 import { getModelCapability } from './model/modelCapabilities.js'
 
@@ -65,6 +66,11 @@ export function getContextWindowForModel(
       return override
     }
   }
+
+  // 凭据池按模型声明（credentials.json `modelContextWindows`）：每个模型可不同，
+  // 显式配置优先于名称启发；模型卡片（models.dev）值由价目刷新回填。
+  const poolWindow = getModelContextWindow(model)
+  if (poolWindow !== undefined) return poolWindow
 
   // [1m] suffix — explicit client-side opt-in, respected over all detection
   if (has1mContext(model)) {

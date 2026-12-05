@@ -31,7 +31,7 @@ import { readFileSync } from 'fs'
 import { mkdir, rename, writeFile } from 'fs/promises'
 import { join } from 'path'
 import { z } from 'zod/v4'
-import { loadCredentials, getActiveProviderConfig, getSessionProviderName } from './credentials/pool.js'
+import { loadCredentials, getActiveProviderConfig, getSessionProviderName, fillModelContextWindows } from './credentials/pool.js'
 import type { PricingConfig } from './credentials/types.js'
 import { logForDebugging } from './debug.js'
 import { getClaudeConfigHomeDir } from './envUtils.js'
@@ -114,6 +114,12 @@ type Section = {
   models: Record<string, ModelEntry>
 }
 
+/** 模型卡片上的上限（models.dev `limit`）：context = 输入窗口，output = 最大输出 */
+type ModelLimits = {
+  context?: number
+  output?: number
+}
+
 type PricingTable = {
   fetchedAt: number
   /** USD → CNY；null = 未知 */
@@ -122,6 +128,11 @@ type PricingTable = {
   official: Record<string, Section>
   /** 目录价目，key = models.dev provider id */
   catalog: Record<string, Section>
+  /**
+   * 目录模型卡片上限，key = models.dev provider id → 模型 id（小写）。
+   * 与价目分开存：订阅制全 0 价目段会被丢弃，但上下文窗口仍要保留。
+   */
+  catalogLimits?: Record<string, Record<string, ModelLimits>>
   /** 法定节假日（`YYYY-MM-DD`，升序）；缺省 = 未取到，只按周末判空闲 */
   holidays?: string[]
 }
@@ -151,11 +162,19 @@ const SectionSchema = z.object({
   ),
 })
 
+const LimitsSchema = z.object({
+  context: z.number().optional(),
+  output: z.number().optional(),
+})
+
 const TableSchema = z.object({
   fetchedAt: z.number(),
   rate: z.number().nullable(),
   official: z.record(z.string(), SectionSchema),
   catalog: z.record(z.string(), SectionSchema),
+  catalogLimits: z
+    .record(z.string(), z.record(z.string(), LimitsSchema))
+    .optional(),
   holidays: z.array(z.string()).optional(),
 })
 
@@ -433,6 +452,39 @@ function parseCatalog(
       continue
     }
     if (Object.keys(section.models).length > 0) out[id] = section
+  }
+  return out
+}
+
+/**
+ * 同一份 models.dev 目录里的模型卡片上限：`models.<id>.limit.context / output`。
+ * 与价目分离解析——订阅制全 0 价目的厂商会被 parseCatalog 丢弃，上下文窗口不能跟着丢。
+ */
+function parseCatalogLimits(
+  payload: unknown,
+  ids: readonly string[],
+): Record<string, Record<string, ModelLimits>> {
+  const out: Record<string, Record<string, ModelLimits>> = {}
+  if (!payload || typeof payload !== 'object') return out
+  const root = payload as Record<string, unknown>
+
+  for (const id of ids) {
+    const provider = root[id] as { models?: Record<string, unknown> } | undefined
+    const models = provider?.models
+    if (!models || typeof models !== 'object') continue
+    const limits: Record<string, ModelLimits> = {}
+    for (const [name, raw] of Object.entries(models)) {
+      const limit = (raw as { limit?: Record<string, unknown> } | null)?.limit
+      if (!limit || typeof limit !== 'object') continue
+      const context = num(limit.context)
+      const output = num(limit.output)
+      if (context === null && output === null) continue
+      limits[name.toLowerCase()] = {
+        ...(context !== null && context >= 1000 ? { context } : {}),
+        ...(output !== null && output > 0 ? { output } : {}),
+      }
+    }
+    if (Object.keys(limits).length > 0) out[id] = limits
   }
   return out
 }
@@ -805,13 +857,62 @@ export function refreshModelPricing(): Promise<void> {
   return refreshing
 }
 
+/**
+ * 把目录模型卡片的上下文窗口回填进凭据池（只补缺失键，手工值不覆盖）。
+ * 匹配顺序：模型 id 精确（小写）→ 目录 id 为模型名子串（取最长命中）。
+ */
+function syncContextWindows(
+  table: PricingTable | null,
+  routes: { key: string; route: Route }[],
+): void {
+  const limitsByCatalog = table?.catalogLimits
+  if (!limitsByCatalog) return
+  const creds = loadCredentials()
+  const updates: Record<string, Record<string, number>> = {}
+  for (const { key, route } of routes) {
+    const catalogId = route.catalogId
+    const provider = creds.providers[key]
+    if (!catalogId || !provider || !Array.isArray(provider.models)) continue
+    const limits = limitsByCatalog[catalogId]
+    if (!limits) continue
+    const entries = Object.entries(limits)
+    for (const model of provider.models) {
+      const lower = String(model).toLowerCase()
+      let hit = limits[lower]
+      if (!hit) {
+        let bestId = ''
+        for (const [id, lim] of entries) {
+          if (!lower.includes(id) || id.length <= bestId.length) continue
+          bestId = id
+          hit = lim
+        }
+      }
+      const context = hit?.context
+      if (typeof context === 'number' && context >= 1000) {
+        ;(updates[key] ??= {})[model] = context
+      }
+    }
+  }
+  if (fillModelContextWindows(updates)) {
+    logForDebugging('[modelPricing] 已把模型卡片上下文窗口回填到凭据池')
+  }
+}
+
 async function doRefresh(): Promise<void> {
   try {
     const cached = loadTable()
-    if (cached && Date.now() - cached.fetchedAt < CACHE_TTL_MS) return
-
     const cfg = pricingConfig()
     const routes = activeRoutes()
+    // 旧版缓存没有 catalogLimits：即使仍在 TTL 内也重刷一次，让模型卡片窗口可用
+    if (
+      cached &&
+      Date.now() - cached.fetchedAt < CACHE_TTL_MS &&
+      cached.catalogLimits
+    ) {
+      // 缓存新鲜：不联网，但仍用已缓存的模型卡片补齐凭据池里新增模型的窗口
+      syncContextWindows(cached, routes)
+      return
+    }
     const officialIds = [
       ...new Set(routes.map(r => r.route.officialId).filter(Boolean)),
     ] as string[]
@@ -846,6 +947,9 @@ async function doRefresh(): Promise<void> {
     })
 
     let catalog: Record<string, Section> = { ...cached?.catalog }
+    let catalogLimits: Record<string, Record<string, ModelLimits>> = {
+      ...cached?.catalogLimits,
+    }
     if (catalogPayload) {
       let parsed: unknown = null
       try {
@@ -856,6 +960,10 @@ async function doRefresh(): Promise<void> {
       const sections = parseCatalog(parsed, catalogIds)
       if (Object.keys(sections).length > 0) {
         catalog = { ...catalog, ...sections }
+      }
+      const fetchedLimits = parseCatalogLimits(parsed, catalogIds)
+      if (Object.keys(fetchedLimits).length > 0) {
+        catalogLimits = { ...catalogLimits, ...fetchedLimits }
       }
     }
 
@@ -871,9 +979,12 @@ async function doRefresh(): Promise<void> {
       rate: cfg.usdCnyRate ?? fx ?? cached?.rate ?? null,
       official,
       catalog,
+      ...(Object.keys(catalogLimits).length > 0 ? { catalogLimits } : {}),
       ...(holidays ? { holidays } : {}),
     }
     await saveTable(next)
+    // 目录模型卡片 → 凭据池每模型上下文窗口（只补缺失键，手工值不覆盖）
+    syncContextWindows(next, routes)
     logForDebugging(
       `[modelPricing] 价目已更新：官网 ${Object.keys(official).join(',') || '无'}；目录 ${Object.keys(catalog).join(',') || '无'}；汇率 ${next.rate ?? '未知'}；节假日 ${next.holidays?.length ?? 0} 天（${HOLIDAY_SOURCE}）`,
     )
