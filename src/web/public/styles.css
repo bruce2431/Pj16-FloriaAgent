@@ -2031,6 +2031,20 @@ body.token-gate #summary-pop { display: none; }
   font-size: 13px; line-height: 20px; color: var(--ink-2);
 }
 .summary-add-pop[hidden] { display: none; }
+/* 插件浮窗搜索：贴顶吸住，行列表在下方独立滚动 */
+.summary-add-search {
+  position: sticky; top: -4px; z-index: 1;
+  display: flex; align-items: center; gap: 6px;
+  margin: 0 0 4px; padding: 5px 8px;
+  border-bottom: 1px solid var(--hairline); background: inherit;
+}
+.summary-add-search svg { width: 13px; height: 13px; flex: none; color: var(--ink-4); display: block; }
+.summary-add-input {
+  flex: 1 1 auto; min-width: 0; height: 20px; padding: 0;
+  border: 0; background: transparent; outline: none;
+  font: inherit; font-size: 12px; color: var(--ink);
+}
+.summary-add-input::placeholder { color: var(--ink-4); }
 .summary-add-row {
   display: flex; align-items: center; gap: 8px; width: 100%;
   padding: 5px 8px; border: 0; border-radius: 6px; background: transparent;

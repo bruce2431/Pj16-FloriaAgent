@@ -36,6 +36,7 @@ import { stageSync } from './stage.js'
   // + 浮窗点选加入，× 移除；发送时 summaryPluginTokens 拼成 [插件:名] 令牌走 @ 同一条热启用链。
   const SUMMARY_PLUGINS_KEY = 'floria.summary.plugins'
   let lastSummaryFs = null
+  let lastSummaryHash = ''
 
   function readAllSummaryPlugins() {
     try {
@@ -266,21 +267,35 @@ import { stageSync } from './stage.js'
   }
 
   // 停用项同样可点：点击加入摘要即按 @ 点名同路径热启用（is-off 仅作视觉弱化）。
-  function pluginGroupHtml(title, list, kind, label) {
-    const rows = (Array.isArray(list) ? list : []).map((x) => {
-      const name = x && x.n
-      if (typeof name !== 'string' || !name) return ''
-      const on = x.en !== 0
-      return (
-        '<button type="button" class="summary-add-row summary-add-plugin' + (on ? '' : ' is-off') + '"' +
-        ' data-plugin-name="' + escHtml(name) + '" data-plugin-kind="' + kind + '"' +
-        ' data-plugin-label="' + escHtml(label) + '">' +
-        '<span class="summary-add-name">' + escHtml(name) + '</span>' +
-        (x.d ? '<span class="summary-add-desc">' + escHtml(String(x.d)) + '</span>' : '') +
-        '</button>'
-      )
+  function pluginAddRowHtml(x, kind, label) {
+    const name = x && x.n
+    if (typeof name !== 'string' || !name) return ''
+    const on = x.en !== 0
+    return (
+      '<button type="button" class="summary-add-row summary-add-plugin' + (on ? '' : ' is-off') + '"' +
+      ' data-plugin-name="' + escHtml(name) + '" data-plugin-kind="' + kind + '"' +
+      ' data-plugin-label="' + escHtml(label) + '">' +
+      '<span class="summary-add-name">' + escHtml(name) + '</span>' +
+      (x.d ? '<span class="summary-add-desc">' + escHtml(String(x.d)) + '</span>' : '') +
+      '</button>'
+    )
+  }
+
+  // 搜索：按名称 + 描述过滤，命中组才显示标题；全无命中给空态。
+  function pluginsMenuHtml(groups, keyword) {
+    const q = String(keyword || '').trim().toLowerCase()
+    let any = false
+    const html = groups.map((g) => {
+      const rows = (Array.isArray(g.list) ? g.list : []).filter((x) => {
+        if (!x || typeof x.n !== 'string' || !x.n) return false
+        if (!q) return true
+        return x.n.toLowerCase().includes(q) || String(x.d || '').toLowerCase().includes(q)
+      }).map((x) => pluginAddRowHtml(x, g.kind, g.label)).join('')
+      if (!rows) return ''
+      any = true
+      return '<div class="summary-add-title">' + g.title + '</div>' + rows
     }).join('')
-    return '<div class="summary-add-title">' + title + '</div>' + (rows || '<div class="summary-add-empty">（无）</div>')
+    return any ? html : '<div class="summary-add-empty">无匹配项</div>'
   }
 
   async function openPluginsMenu(anchor) {
@@ -289,19 +304,25 @@ import { stageSync } from './stage.js'
     placeAddPop(anchor)
     const label = currentProjLabel()
     try {
-      let html = ''
+      const groups = []
       // 项目本地清单（该项目的插件/技能）在前；全局（工作区根）清单在后，本项目没有本地项时仍有内容可看。
       if (label) {
         const p = await loadProjectPlugins(label)
-        html += pluginGroupHtml('项目插件', p.plugins, 'plugin', label) +
-          pluginGroupHtml('项目技能', p.skills, 'skill', label)
+        groups.push({ title: '项目插件', list: p.plugins, kind: 'plugin', label })
+        groups.push({ title: '项目技能', list: p.skills, kind: 'skill', label })
       }
       const m = await loadMgrData()
       const per = (k) => (m && m[k] && m[k].personal) || []
-      html += pluginGroupHtml(label ? '全局插件' : '插件', per('plugins'), 'plugin', '') +
-        pluginGroupHtml(label ? '全局技能' : '技能', per('skills'), 'skill', '')
+      groups.push({ title: label ? '全局插件' : '插件', list: per('plugins'), kind: 'plugin', label: '' })
+      groups.push({ title: label ? '全局技能' : '技能', list: per('skills'), kind: 'skill', label: '' })
       if (addPopFor !== 'plugins' || addPop.hidden) return
-      addPop.innerHTML = html
+      addPop.innerHTML =
+        '<div class="summary-add-search">' + I.mag +
+        '<input class="summary-add-input" type="search" placeholder="搜索插件 / 技能" aria-label="搜索插件技能"></div>' +
+        '<div class="summary-add-body">' + pluginsMenuHtml(groups, '') + '</div>'
+      const body = addPop.querySelector('.summary-add-body')
+      const inp = addPop.querySelector('.summary-add-input')
+      inp.addEventListener('input', () => { body.innerHTML = pluginsMenuHtml(groups, inp.value) })
       placeAddPop(anchor)
     } catch (e) {
       if (addPopFor !== 'plugins' || addPop.hidden) return
@@ -473,6 +494,13 @@ import { stageSync } from './stage.js'
       return
     }
     lastSummaryFs = fs
+    // 消息流刷新会整份重建摘要 DOM：换会话才收起浮窗，同会话保留并在重建后重新锚定。
+    const hash = state.currentHash || ''
+    if (hash !== lastSummaryHash) {
+      lastSummaryHash = hash
+      closeAddPop()
+    }
+    const keepAddFor = addPop.hidden ? '' : addPopFor
     const pasted = Array.isArray(fs.pasted) ? fs.pasted.filter((p) => typeof p === 'string' && p) : []
     const newFiles = Array.isArray(fs.changed)
       ? fs.changed.filter(
@@ -485,9 +513,8 @@ import { stageSync } from './stage.js'
     const teammates = Array.isArray(fs.teammates)
       ? fs.teammates.filter((t) => t && typeof t.agentId === 'string' && t.agentId)
       : []
-    const plugins = readSummaryPlugins(state.currentHash || '')
+    const plugins = readSummaryPlugins(hash)
     summaryRoot.hidden = false
-    closeAddPop()
     summaryPop.innerHTML =
       groupHtml('新建文件', newFiles.map(newFileRowHtml), true, 'files') +
       groupHtml('插件', plugins.map(summaryPluginRowHtml), true, 'plugins') +
@@ -495,6 +522,13 @@ import { stageSync } from './stage.js'
       groupHtml('组员', teammates.map(teammateRowHtml)) +
       groupHtml('子代理', subagents.map(subagentRowHtml)) +
       sideChatGroupHtml()
+    if (keepAddFor) {
+      const anchor = summaryPop.querySelector('[data-add="' + keepAddFor + '"]')
+      if (anchor) {
+        addPopFor = keepAddFor
+        placeAddPop(anchor)
+      } else closeAddPop()
+    }
     // 常驻：上次开着且本次有数据 → 换会话 / 刷新后自动展开。
     if (summaryWanted && summaryPop.hidden) openSummary()
   }
