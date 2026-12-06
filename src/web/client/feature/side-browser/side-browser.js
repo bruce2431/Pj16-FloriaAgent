@@ -1072,6 +1072,23 @@ const FloriaSideBrowser = (function () {
         return snapshot()
       }
       if (!target || isHomeTarget(target)) return snapshot()
+      // 同源帧原地 reload：保留 iframe 当前 path/hash（如 app.html#/detail…）与地址栏，
+      // 避免重建回初始磁贴 URL 丢位置。跨源按历史桥上报的当前 URL 重载。
+      if (tab.kind === 'web' && tab.frame) {
+        try {
+          var frameWin = tab.frame.contentWindow
+          if (frameWin && frameWin.location && frameWin.location.href) {
+            // 同一 revision 下把状态切回 loading，避免 reload 的 load 事件被误判成站外跳转。
+            tab.nav = { status: 'loading', revision: tab.revision }
+            frameWin.location.reload()
+            return snapshot()
+          }
+        } catch (_crossOrigin) { /* 退回当前 URL 重建 */ }
+        if (tab.frameUrl) {
+          beginLoad(tab, { url: tab.frameUrl, title: target.title, label: target.label, localName: target.localName })
+          return snapshot()
+        }
+      }
       beginLoad(tab, target)
       return snapshot()
     }
