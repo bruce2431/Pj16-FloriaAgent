@@ -20,6 +20,20 @@
       "url": "PluginCard/index.html",
       "ns": "floria-plugin-card",
       "openCmd": "open"
+    },
+    {
+      "id": "task",
+      "title": "shell标签页",
+      "url": "TaskCard/index.html",
+      "ns": "floria-task-card",
+      "openCmd": "open"
+    },
+    {
+      "id": "files",
+      "title": "文件",
+      "url": "FileCard/index.html",
+      "ns": "floria-file-card",
+      "openCmd": "open"
     }
   ]
 }

@@ -1,0 +1,41 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>shell标签页</title>
+<link rel="stylesheet" href="/webui/floria-web.css?v=13">
+<link rel="stylesheet" href="/styles.css?v=765">
+<link rel="stylesheet" href="task-card.css?v=9">
+<style>
+  /* 卡片页自持壳层几何（styles.css 的 body/#app 规则不适用） */
+  html, body { height: 100%; margin: 0; padding: 0; overflow: hidden; background: var(--chat-bg, #fff); }
+  html[data-theme="dark"], html[data-theme="dark"] body { background: var(--chat-bg, #1e1e1e); }
+  #task-app { height: 100%; }
+</style>
+</head>
+<body>
+<div id="task-app"></div>
+<script src="task-card.js?v=9"></script>
+<script>
+(function () {
+  var params = new URLSearchParams(location.search)
+  // 主题：优先 URL 传入的 theme（宿主给确定值），退回读父文档；亮色不设属性（宿主约定）。
+  var theme = params.get('theme')
+  if (!theme) {
+    try { theme = parent.document.documentElement.getAttribute('data-theme') } catch (_e) { /* 跨源宿主忽略 */ }
+  }
+  if (theme === 'dark') document.documentElement.setAttribute('data-theme', 'dark')
+  window.UIDesignTaskCard.mount(document.getElementById('task-app'), {
+    taskId: params.get('taskId') || '',
+    session: params.get('session') || '',
+    label: params.get('label') || '',
+    outputFile: params.get('outputFile') || '',
+    command: params.get('command') || '',
+    kind: params.get('kind') || '',
+    status: params.get('status') || ''
+  })
+})()
+</script>
+</body>
+</html>

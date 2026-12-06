@@ -167,6 +167,8 @@ export async function generateTaskAttachments(state: AppState): Promise<{
   const updatedTaskOffsets: Record<string, number> = {}
   const evictedTaskIds: string[] = []
   const tasks = state.tasks ?? {}
+  // 后台 shell 的终态行保留在任务表里给摘要展示（web「后台任务」组）；只保留最近 N 条，多出的回收。
+  const terminalShells: TaskState[] = []
 
   for (const taskState of Object.values(tasks)) {
     if (taskState.notified) {
@@ -174,6 +176,10 @@ export async function generateTaskAttachments(state: AppState): Promise<{
         case 'completed':
         case 'failed':
         case 'killed':
+          if (taskState.type === 'local_bash') {
+            terminalShells.push(taskState)
+            continue
+          }
           // Evict terminal tasks — they've been consumed and can be GC'd
           evictedTaskIds.push(taskState.id)
           continue
@@ -202,8 +208,17 @@ export async function generateTaskAttachments(state: AppState): Promise<{
     // dual delivery (one inline attachment + one separate API turn).
   }
 
+  if (terminalShells.length > MAX_TERMINAL_SHELLS) {
+    terminalShells
+      .sort((a, b) => b.startTime - a.startTime)
+      .slice(MAX_TERMINAL_SHELLS)
+      .forEach((t) => evictedTaskIds.push(t.id))
+  }
+
   return { attachments, updatedTaskOffsets, evictedTaskIds }
 }
+
+const MAX_TERMINAL_SHELLS = 20
 
 /**
  * Apply the outputOffset patches and evictions from generateTaskAttachments.

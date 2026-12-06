@@ -1,6 +1,6 @@
 /* 遥测 · 会话查看器 — Service Worker（静态资源缓存 + 离线兜底） */
 /* 2026-08-28 CORE 改绝对路径：SPA 路径路由（/session/<hash>）下 SW scope=/，相对路径等价但显式绝对防歧义 */
-const CACHE = 'floria-v852'
+const CACHE = 'floria-v876'
 // /vendor/katex/*（2026-10-06 公式渲染）：js+css+woff2 字体一并预缓存，保证离线时公式仍可排版
 // /cm6/*（2026-10-24）：@floria/cm6 全局 IIFE（CM6 依赖全内联）随包预缓存，离线编辑可用
 const CORE = ['/', '/index.html', '/styles.css', '/app.js', '/manifest.json', '/icon.ico',
@@ -10,6 +10,8 @@ const CORE = ['/', '/index.html', '/styles.css', '/app.js', '/manifest.json', '/
   '/browser/Config/EditCard/index.html', '/browser/Config/EditCard/edit-card.js', '/browser/Config/EditCard/edit-card.css',
   '/browser/Config/SubagentCard/index.html', '/browser/Config/SubagentCard/subagent-card.js', '/browser/Config/SubagentCard/subagent-card.css',
   '/browser/Config/PluginCard/index.html', '/browser/Config/PluginCard/plugin-card.js', '/browser/Config/PluginCard/plugin-card.css',
+  '/browser/Config/TaskCard/index.html', '/browser/Config/TaskCard/task-card.js', '/browser/Config/TaskCard/task-card.css',
+  '/browser/Config/FileCard/index.html', '/browser/Config/FileCard/file-card.js', '/browser/Config/FileCard/file-card.css',
   // UI 基础包（2026-10-24 @floria/web）：全局 IIFE + 主题令牌/基础样式
   '/webui/floria-web.iife.js', '/webui/floria-web.css',
   // 解压组件（2026-10-24）：xlsx/docx 预览依赖 window.fflate

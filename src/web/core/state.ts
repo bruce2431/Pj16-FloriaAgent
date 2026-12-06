@@ -72,6 +72,7 @@ export const sessionFilesState = new Map<
     changed: unknown[]
     subagents: unknown[]
     teammates: unknown[]
+    shells: unknown[]
     plugins: unknown[]
     updatedAt: number
   }

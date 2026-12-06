@@ -1982,11 +1982,12 @@ html[data-theme="dark"] .folder-head { color: var(--text-2); }
 #chat-area.work #summary-root,
 body.token-gate #summary-root { display: none; }
 /* 展开态：消息层与底栏共用 --summary-w（面板宽 320 + 左缝 8 + 右缝 8）强绑定，
-   二者用同一时长/缓动同步过渡；.summary-anim 在开合期间把底栏过渡换成同一条曲线。 */
+   二者用同一时长/缓动同步过渡；.summary-anim 在开合期间把底栏过渡换成同一条曲线。
+   侧边浏览器开启（.has-browser）时改为悬浮覆盖：只出面板，不右缩消息流与底栏。 */
 #chat-area.has-summary:not(.work) { --summary-w: 336px; }
 #chat-scroll { transition: margin-right 0.32s cubic-bezier(0.22, 0.61, 0.36, 1), opacity 0.25s ease; }
-#chat-area.has-summary:not(.work) #chat-scroll { margin-right: var(--summary-w); }
-#chat-area.has-summary:not(.work) #input-wrap.docked {
+#chat-area.has-summary:not(.work):not(.has-browser) #chat-scroll { margin-right: var(--summary-w); }
+#chat-area.has-summary:not(.work):not(.has-browser) #input-wrap.docked {
   left: calc((100% - var(--summary-w)) / 2);
   width: max(240px, min(780px, 70vw, calc(100% - var(--summary-w) - 40px)));
 }
@@ -2034,6 +2035,12 @@ html[data-theme="dark"] .summary-add-pop {
 @keyframes summary-pop-in {
   from { opacity: 0; transform: translateX(calc(100% + 24px)); }
   to { opacity: 1; transform: translateX(0); }
+}
+/* 退场（2026-12-06）：滑回卡右缘外并渐隐；.summary-closing 由 summary.js 在收起时挂上，动画后 hidden。 */
+#summary-pop.summary-closing { animation: summary-pop-out 0.2s cubic-bezier(0.4, 0, 1, 1) both; }
+@keyframes summary-pop-out {
+  from { opacity: 1; transform: translateX(0); }
+  to { opacity: 0; transform: translateX(calc(100% + 24px)); }
 }
 #summary-pop .summary-group-title {
   display: flex; align-items: center; justify-content: space-between; gap: 8px;
@@ -2151,6 +2158,25 @@ html[data-theme="dark"] .summary-add-pop {
 #summary-pop .summary-agent-status { margin-left: auto; flex: none; font-size: 12px; color: var(--ink-4); }
 #summary-pop .summary-agent-status.running { color: var(--accent, #3b82f6); }
 #summary-pop .summary-agent-status.failed { color: var(--danger, #dc2626); }
+/* 后台任务行（2026-12-06）：运行中的本地 shell——类型标签 + 命令截断 + 运行中；
+   点击打开侧边浏览器「shell标签页」（自动刷新输出）。 */
+#summary-pop .summary-shell {
+  width: 100%; padding: 5px 8px; margin: 0 -8px; border-radius: 8px;
+  border: 0; background: transparent; font: inherit; color: inherit;
+  text-align: left; cursor: pointer;
+}
+#summary-pop .summary-shell:hover { background: var(--hover); }
+/* 终态任务（已完成/失败/已停止）弱化显示，运行中保持常规对比。 */
+#summary-pop .summary-shell.is-done { opacity: 0.75; }
+#summary-pop .summary-shell-kind {
+  flex: none; font-family: var(--mono, ui-monospace, SFMono-Regular, Menlo, monospace);
+  font-size: 12px; color: var(--ink-4);
+}
+#summary-pop .summary-shell-cmd {
+  min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap;
+  font-family: var(--mono, ui-monospace, SFMono-Regular, Menlo, monospace);
+  font-size: 13px; color: var(--ink-3);
+}
 /* 组员颜色点（2026-11-30）：成员身份色，与类型名同一行首 */
 #summary-pop .summary-team-dot {
   flex: none; width: 8px; height: 8px; border-radius: 50%; background: var(--ink-4);

@@ -188,6 +188,10 @@ export function attachCliSocket(ws: WebSocket, sid: string, root: string): void 
             const teammates = Array.isArray(m.teammates) ? m.teammates : []
             // 2026-12-04 插件列：本回合模型可见的插件/技能命令名（CLI 派生，网关只转发）。
             const plugins = Array.isArray(m.plugins) ? m.plugins.filter((p) => typeof p === 'string' && p) : []
+            // 2026-12-06 后台任务列：运行中的本地 shell（CLI 收集 local_bash 运行态，网关只转发）。
+            const shells = Array.isArray(m.shells)
+              ? m.shells.filter((s) => s && typeof s === 'object' && typeof (s as { taskId?: unknown }).taskId === 'string')
+              : []
             // 组员转录以子代理 sidechain 文件落盘（meta.agentType = 组员名、description 空），
             // 网关按组员名剔除，避免同一组员在「子代理」组重复出现（与 CLI 侧过滤同口径）。
             const teammateNames = new Set(
@@ -205,9 +209,9 @@ export function attachCliSocket(ws: WebSocket, sid: string, root: string): void 
                 (description === '' || description === undefined)
               )
             })
-            sessionFilesState.set(sid, { pasted, changed, subagents, teammates, plugins, updatedAt: Date.now() })
+            sessionFilesState.set(sid, { pasted, changed, subagents, teammates, shells, plugins, updatedAt: Date.now() })
             sweepStaleMaps()
-            const s = `data: ${JSON.stringify({ type: 'files-state', session: sid, pasted, changed, subagents, teammates, plugins })}\n\n`
+            const s = `data: ${JSON.stringify({ type: 'files-state', session: sid, pasted, changed, subagents, teammates, shells, plugins })}\n\n`
             sendAll(sseClients, (c) => {
               c.res.write(s)
             })

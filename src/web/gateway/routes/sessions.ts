@@ -322,6 +322,7 @@ export async function handleSessionRoutes(ctx: RouteContext): Promise<boolean> {
             changed: fs.changed,
             subagents: fs.subagents,
             teammates: fs.teammates,
+            shells: fs.shells,
             plugins: fs.plugins,
           }
         : null

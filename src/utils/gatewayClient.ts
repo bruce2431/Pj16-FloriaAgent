@@ -808,6 +808,8 @@ export function notifyFilesState(state: {
   changed: unknown[]
   subagents?: unknown[]
   teammates?: unknown[]
+  shells?: unknown[]
+  plugins?: unknown[]
 }): void {
   const payload = JSON.stringify({ type: 'files-state', ...state })
   if (payload === lastFilesStateJson) return

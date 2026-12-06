@@ -1,0 +1,95 @@
+/* TaskCard —— 侧边浏览器「shell标签页」：终端观感（2026-12-06，只读）。
+   大滑动窗口（命令回显在滚动流首行、随输出滚动）/ 行内状态与闪烁光标 / 回到底部 /
+   底部状态条（类型 + 状态徽章 + 刷新）。壳层几何由 index.html 自持。 */
+.tc-root {
+  --tc-bg: #fcfcfd;
+  --tc-fg: #1f2328;
+  --tc-line: #e6e8eb;
+  --tc-dim: #6b7280;
+  --tc-err: #dc2626;
+  display: flex; flex-direction: column;
+  height: 100%; min-height: 0; box-sizing: border-box;
+  background: var(--tc-bg); color: var(--tc-fg);
+  font: 12.5px/1.6 "Cascadia Mono", "Cascadia Code", Consolas, ui-monospace, SFMono-Regular, Menlo, monospace;
+}
+html[data-theme="dark"] .tc-root {
+  --tc-bg: #101011;
+  --tc-fg: #d7d7d7;
+  --tc-line: #2b2b2e;
+  --tc-dim: #8b9198;
+  --tc-err: #f87171;
+}
+
+/* ---------- 状态徽章 / 刷新（底部条内） ---------- */
+.tc-bar-kind {
+  flex: none; font-size: 10.5px; color: var(--tc-dim);
+  padding: 0 6px; border-radius: 5px; background: rgba(127, 127, 127, 0.12);
+}
+.tc-badge {
+  display: inline-flex; align-items: center; gap: 5px; flex: none;
+  height: 18px; padding: 0 7px; border-radius: 999px;
+  font-family: system-ui, -apple-system, "Segoe UI", sans-serif;
+  font-size: 10.5px; line-height: 18px;
+}
+.tc-badge .tc-dot { width: 6px; height: 6px; border-radius: 50%; background: currentColor; }
+.tc-badge.st-running { color: #16a34a; background: rgba(22, 163, 74, 0.12); }
+.tc-badge.st-running .tc-dot { animation: tc-pulse 1.6s ease-in-out infinite; }
+.tc-badge.st-failed { color: #dc2626; background: rgba(220, 38, 38, 0.12); }
+.tc-badge.st-completed,
+.tc-badge.st-killed { color: var(--tc-dim); background: rgba(127, 127, 127, 0.12); }
+@keyframes tc-pulse { 0%, 100% { opacity: 1; } 50% { opacity: 0.25; } }
+.tc-btn {
+  flex: none; display: grid; place-items: center;
+  width: 24px; height: 24px; padding: 0; border: 0; border-radius: 7px;
+  background: transparent; color: var(--tc-dim); cursor: pointer;
+}
+.tc-btn:hover { background: rgba(127, 127, 127, 0.14); color: var(--tc-fg); }
+.tc-btn svg { width: 14px; height: 14px; display: block; }
+
+/* ---------- 主区：大滑动窗口（命令回显在滚动流内）+ 行内状态 ---------- */
+.tc-main { position: relative; flex: 1 1 auto; min-height: 0; display: flex; flex-direction: column; }
+.tc-out {
+  flex: 1 1 auto; min-height: 0; margin: 0; padding: 12px 12px 10px;
+  overflow: auto; white-space: pre-wrap; overflow-wrap: anywhere;
+  font: inherit; color: inherit; background: transparent;
+  scrollbar-width: thin;
+}
+.tc-hint {
+  flex: none; padding: 0 12px 8px;
+  font-size: 12px; line-height: 1.6; color: var(--tc-dim);
+  display: flex; flex-direction: column; gap: 4px;
+}
+.tc-hint-line { display: flex; align-items: center; gap: 8px; }
+.tc-hint-err { color: var(--tc-err); }
+.tc-hint-quiet { min-height: 0; }
+/* 运行中光标块：终端观感的闪烁方块 */
+.tc-cursor {
+  flex: none; display: inline-block;
+  width: 7px; height: 14px; margin-left: 2px;
+  background: var(--tc-fg); opacity: 0.75;
+  animation: tc-blink 1.1s steps(1) infinite;
+}
+@keyframes tc-blink { 0%, 55% { opacity: 0.75; } 56%, 100% { opacity: 0; } }
+.tc-jump {
+  position: absolute; right: 12px; bottom: 14px; z-index: 2;
+  display: grid; place-items: center;
+  width: 30px; height: 30px; padding: 0; border: 1px solid var(--tc-line);
+  border-radius: 999px; background: var(--tc-bg); color: var(--tc-dim);
+  box-shadow: 0 3px 10px rgba(0, 0, 0, 0.2); cursor: pointer;
+}
+.tc-jump[hidden] { display: none; }
+.tc-jump:hover { color: var(--tc-fg); }
+.tc-jump svg { width: 14px; height: 14px; display: block; }
+
+/* ---------- 底部状态条：左信息、右类型/状态/刷新 ---------- */
+.tc-statusline {
+  flex: none; display: flex; align-items: center; justify-content: space-between;
+  gap: 10px; height: 30px; padding: 0 6px 0 12px;
+  border-top: 1px solid var(--tc-line);
+  font-size: 11px; color: var(--tc-dim);
+  font-variant-numeric: tabular-nums;
+}
+.tc-status-info {
+  min-width: 0; overflow: hidden; white-space: nowrap; text-overflow: ellipsis;
+}
+.tc-status-right { display: inline-flex; align-items: center; gap: 6px; flex: none; }

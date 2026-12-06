@@ -1,8 +1,9 @@
 // 会话摘要（2026-11-28；2026-12-04 改为卡内右窗）：顶栏圆钮「摘要」，面板在 #session-card 内、
 // 与 #chat-scroll 同级（见 index.html）。展开时给 #chat-area 加 .has-summary，滚动层右缩让位，
 // 消息、.pin-stage 与底栏按同一 --summary-w 同步重排（强绑定，切换时禁用底栏过渡）。无拖拽、无分隔线。
+// 侧边浏览器开启（.has-browser）时改为悬浮覆盖：不右缩消息流与底栏，不参与滚动锚定（CSS 放宽 + 本文件跳过）。
 // 开合常驻：只有再点圆钮才收起，点外部 / Esc 不收；状态存 localStorage，换会话与刷新后保持。
-// 数据 = CLI files-state 快照（粘贴/上传文件 / 新建文件 / 子代理 / 组员 / 本回合插件技能名；网关只做传输，
+// 数据 = CLI files-state 快照（粘贴/上传文件 / 新建文件 / 子代理 / 组员 / 后台任务 / 本回合插件技能名；网关只做传输，
 // 见 gatewayFilesSnapshot.ts）。有快照即出现，「新建文件」「插件」两组常驻；work 模式与 token 门隐藏（CSS 门）。
 // 文件行 = 子代理同款 tab（路径 + 行尾计数，浅灰字）；新建行不带类型标签，粘贴/上传行保留类型标签。只渲染 md 链接之外的文本。
 // 子代理行点击 → 侧边浏览器内部页 subagent（只读转录，主对话不变）。
@@ -25,6 +26,7 @@ import { stageSync } from './stage.js'
   const summaryPop = $('summary-pop')
   const chatScroll = $('chat-scroll')
   let summaryAnimRaf = 0
+  let summaryCloseTimer = 0
 
   // 常驻开合状态：只有圆钮切换会改写；换会话 / 刷新沿用上次。
   const SUMMARY_OPEN_KEY = 'floria.summary.open'
@@ -93,6 +95,8 @@ import { stageSync } from './stage.js'
   // 开合会改滚动层宽度 → 消息折行高度整体变化。贴底时保持贴底；否则以首个可见消息为锚，
   // 开合前后校正 scrollTop，保持阅读位置。最后 stageSync 按新几何重算占位层（若在场）。
   function withScrollAnchor(mutate) {
+    // 侧边浏览器开启：摘要为覆盖层，消息流宽度不变 → 直接开合，不做锚定与逐帧校正。
+    if (chatArea.classList.contains('has-browser')) { mutate(); return }
     const sc = chatScroll
     if (!sc) { mutate(); return }
     const atBottom = sc.scrollHeight - sc.scrollTop - sc.clientHeight <= 8
@@ -134,6 +138,9 @@ import { stageSync } from './stage.js'
   }
 
   function openSummary() {
+    // 退场动画途中再开：撤掉离场类，面板保持在场。
+    clearTimeout(summaryCloseTimer)
+    summaryPop.classList.remove('summary-closing')
     withScrollAnchor(() => {
       summaryPop.hidden = false
       chatArea.classList.add('has-summary')
@@ -141,6 +148,7 @@ import { stageSync } from './stage.js'
     })
   }
 
+  // 退场：先播滑出动画（.summary-closing），消息流同时恢复宽度；动画结束再 hidden。
   function closeSummary() {
     closeAddPop()
     if (summaryPop.hidden) {
@@ -148,10 +156,18 @@ import { stageSync } from './stage.js'
       return
     }
     withScrollAnchor(() => {
-      summaryPop.hidden = true
       chatArea.classList.remove('has-summary')
       summaryBtn.setAttribute('aria-expanded', 'false')
+      summaryPop.classList.add('summary-closing')
+      clearTimeout(summaryCloseTimer)
+      summaryCloseTimer = setTimeout(finishSummaryClose, 240)
     })
+  }
+
+  function finishSummaryClose() {
+    clearTimeout(summaryCloseTimer)
+    summaryPop.classList.remove('summary-closing')
+    summaryPop.hidden = true
   }
 
   // 文件行 = 子代理 tab 同构：类型标签 + 路径 + 行尾计数（整行浅灰，不可点）。
@@ -475,6 +491,26 @@ import { stageSync } from './stage.js'
     )
   }
 
+  // 后台任务行（2026-12-06）：本地 shell——类型标签（bash/monitor）+ 命令截断 + 状态
+  // （运行中/已完成/失败/已停止）。点击 → 侧边浏览器「shell标签页」内部页。
+  function shellRowHtml(s) {
+    const cmd = String(s.command || s.description || s.taskId || '')
+    const kind = s.kind === 'monitor' ? 'monitor' : 'bash'
+    const status = s.status === 'completed' || s.status === 'failed' || s.status === 'killed' ? s.status : 'running'
+    const statusText = AGENT_STATUS[status] || status
+    return (
+      '<button type="button" class="summary-row summary-shell' + (status === 'running' ? '' : ' is-done') +
+      '" title="' + escHtml(cmd) + '"' +
+      ' data-task="' + escHtml(s.taskId) + '" data-kind="' + kind + '" data-status="' + status + '"' +
+      ' data-command="' + escHtml(cmd) + '"' +
+      (typeof s.outputFile === 'string' && s.outputFile ? ' data-output="' + escHtml(s.outputFile) + '"' : '') + '>' +
+      '<span class="summary-shell-kind">' + kind + '</span>' +
+      '<span class="summary-shell-cmd">' + escHtml(cmd) + '</span>' +
+      '<span class="summary-agent-status ' + escHtml(status) + '">' + escHtml(statusText) + '</span>' +
+      '</button>'
+    )
+  }
+
   // 侧边聊天分组（用户定案：渲染代码保留、暂不启用 → 不产出任何 DOM）。
   const SIDE_CHAT_ENABLED = false
   function sideChatGroupHtml() {
@@ -515,12 +551,16 @@ import { stageSync } from './stage.js'
     const teammates = Array.isArray(fs.teammates)
       ? fs.teammates.filter((t) => t && typeof t.agentId === 'string' && t.agentId)
       : []
+    const shells = Array.isArray(fs.shells)
+      ? fs.shells.filter((s) => s && typeof s === 'object' && typeof s.taskId === 'string' && s.taskId)
+      : []
     const plugins = readSummaryPlugins(hash)
     summaryRoot.hidden = false
     summaryPop.innerHTML =
       groupHtml('新建文件', newFiles.map(newFileRowHtml), true, 'files') +
       groupHtml('插件', plugins.map(summaryPluginRowHtml), true, 'plugins') +
       groupHtml('粘贴文件', pasted.map(pastedRowHtml)) +
+      groupHtml('后台任务', shells.map(shellRowHtml)) +
       groupHtml('组员', teammates.map(teammateRowHtml)) +
       groupHtml('子代理', subagents.map(subagentRowHtml)) +
       sideChatGroupHtml()
@@ -551,6 +591,27 @@ import { stageSync } from './stage.js'
     const addBtn = e.target && e.target.closest ? e.target.closest('[data-add]') : null
     if (addBtn) {
       onAddClick(addBtn, addBtn.getAttribute('data-add') || '')
+      return
+    }
+    // 后台任务行 → 侧边浏览器 shell标签页（自动刷新输出；摘要保持常驻）。
+    const taskBtn = e.target && e.target.closest ? e.target.closest('[data-task]') : null
+    if (taskBtn) {
+      const taskId = taskBtn.getAttribute('data-task') || ''
+      if (taskId) {
+        const session = state.currentHash || ''
+        cardBus.callCard({ instanceId: 'floria-side-browser' }, 'page', {
+          id: 'task',
+          payload: {
+            taskId,
+            session,
+            label: currentProjLabel(),
+            outputFile: taskBtn.getAttribute('data-output') || '',
+            command: taskBtn.getAttribute('data-command') || '',
+            kind: taskBtn.getAttribute('data-kind') || 'bash',
+            status: taskBtn.getAttribute('data-status') || 'running',
+          },
+        }).catch(() => { /* 卡不在场时静默 */ })
+      }
       return
     }
     const fileRow = e.target && e.target.closest ? e.target.closest('[data-file]') : null

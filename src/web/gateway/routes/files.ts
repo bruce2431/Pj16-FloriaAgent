@@ -1,5 +1,5 @@
-import { createReadStream, existsSync, readdirSync, readFileSync, statSync } from 'node:fs'
-import { basename, extname, join, resolve, sep } from 'node:path'
+import { closeSync, createReadStream, existsSync, openSync, readdirSync, readFileSync, readSync, realpathSync, statSync } from 'node:fs'
+import { basename, extname, join, relative, resolve, sep } from 'node:path'
 import { getProjectRoot } from '../../../bootstrap/state.js'
 import { FILE_CACHE_DIR, getFileCacheDir, PENDING_FILE_DIR } from '../../../utils/fileCache.js'
 import {
@@ -42,6 +42,29 @@ import { uploadProjectFile, storeUploadFile } from '../../domain/uploads.js'
 import { webSessionProjectRoot } from '../../domain/webSessions.js'
 import type { RouteContext } from './types.js'
 import { handleUpload } from './uploads.js'
+
+// 文件浏览卡用：工作区根内的路径解析，接受相对工作区根的路径或工作区内的绝对路径（含 Windows 盘符）。
+function resolveWorkspacePath(root: string, raw: string): string | null {
+  const base = resolve(root)
+  const p = String(raw || '').trim()
+  if (!p) return base
+  if (/^[A-Za-z]:[\\/]/.test(p) || /^\\\\/.test(p)) {
+    const abs = resolve(p)
+    return abs === base || abs.startsWith(base + sep) ? abs : null
+  }
+  return resolveWithinRoot(base, p)
+}
+
+// realpath 校验：防止符号链接跳出工作区根。
+function withinRealRoot(root: string, abs: string): boolean {
+  try {
+    const base = realpathSync(resolve(root))
+    const target = realpathSync(abs)
+    return target === base || target.startsWith(base + sep)
+  } catch {
+    return false
+  }
+}
 
 export async function handleFileRoutes(ctx: RouteContext): Promise<boolean> {
   const { req, res, url, root } = ctx
@@ -95,7 +118,10 @@ export async function handleFileRoutes(ctx: RouteContext): Promise<boolean> {
     if (fProj) {
       fDir = resolve(fProj.dir, '..', '..')
     } else if (!fLabel) {
-      if ((fPath.split(/[\\/]/)[0] || '').startsWith('.')) {
+      // 无 label（工作区根会话）：默认拒绝点开头的内部路径；仅放行本会话任务输出
+      // `.claude/tasks/<sessionId>/<taskId>.output`（摘要「后台任务」页只读查看用）。
+      const globalTaskOutput = /^\.claude[\\/]tasks[\\/][A-Za-z0-9_-]{1,80}[\\/][A-Za-z0-9_-]{1,80}\.output$/.test(fPath)
+      if (!globalTaskOutput && (fPath.split(/[\\/]/)[0] || '').startsWith('.')) {
         sendJson(res, 403, { error: 'forbidden' })
         return true
       }
@@ -147,6 +173,60 @@ export async function handleFileRoutes(ctx: RouteContext): Promise<boolean> {
     const fType = MIME[extname(fAbs)] ?? (sniffBinary(fBuf) ? 'application/octet-stream' : 'text/plain; charset=utf-8')
     res.writeHead(200, { ...fHeaders, 'Content-Type': fType })
     res.end(fBuf)
+    return true
+  }
+
+  // 任务输出只读（2026-12-06，摘要「后台任务」→ shell标签页）：CLI files-state 的 shells[].outputFile
+  // 直接给绝对路径，免去按 session 猜项目根。只放行 `.claude/tasks/<会话>/<taskId>.output` 形状；
+  // 原样返回字节（子进程输出可能是 GBK，编码探测交给页面）。>4MB 返回尾部 512KB 并带 X-Truncated。
+  if ((req.method === 'GET' || req.method === 'HEAD') && url.pathname === '/gateway/task-output') {
+    const tPath = url.searchParams.get('path') || ''
+    if (!/[\\/]\.claude[\\/]tasks[\\/][^\\/]+[\\/][A-Za-z0-9_-]+\.output$/.test(tPath)) {
+      sendJson(res, 403, { error: 'forbidden' })
+      return true
+    }
+    const tAbs = resolve(tPath)
+    let tStat: ReturnType<typeof statSync>
+    try {
+      tStat = statSync(tAbs)
+    } catch {
+      sendJson(res, 404, { error: 'not found' })
+      return true
+    }
+    if (!tStat.isFile()) {
+      sendJson(res, 404, { error: 'not found' })
+      return true
+    }
+    const TASK_OUT_MAX = 4 * 1024 * 1024
+    const TASK_OUT_TAIL = 512 * 1024
+    let buf: Buffer
+    let truncated = false
+    if (tStat.size > TASK_OUT_MAX) {
+      const tailBytes = TASK_OUT_TAIL
+      buf = Buffer.allocUnsafe(tailBytes)
+      const fd = openSync(tAbs, 'r')
+      try {
+        readSync(fd, buf, 0, tailBytes, tStat.size - tailBytes)
+      } finally {
+        closeSync(fd)
+      }
+      truncated = true
+    } else {
+      buf = readFileSync(tAbs)
+    }
+    const tHeaders: Record<string, string> = {
+      'Cache-Control': 'no-cache',
+      'Content-Type': 'application/octet-stream',
+      'X-Truncated': truncated ? '1' : '0',
+      'Content-Length': String(buf.length),
+    }
+    if (req.method === 'HEAD') {
+      res.writeHead(200, tHeaders)
+      res.end()
+      return true
+    }
+    res.writeHead(200, tHeaders)
+    res.end(buf)
     return true
   }
 
@@ -449,6 +529,102 @@ export async function handleFileRoutes(ctx: RouteContext): Promise<boolean> {
     } catch (e) {
       sendError(res, e)
     }
+    return true
+  }
+
+  // 目录标签页（2026-12-06）：列工作区任意目录（含 .tools 等点开头目录），并回真实绝对路径。
+  if (req.method === 'GET' && url.pathname === '/gateway/dir') {
+    const dRaw = url.searchParams.get('path') || ''
+    const dAbs = resolveWorkspacePath(root, dRaw)
+    if (!dAbs) {
+      sendJson(res, 403, { error: 'forbidden' })
+      return true
+    }
+    let dStat: ReturnType<typeof statSync>
+    try {
+      dStat = statSync(dAbs)
+    } catch {
+      sendJson(res, 404, { error: 'not found' })
+      return true
+    }
+    if (!withinRealRoot(root, dAbs)) {
+      sendJson(res, 403, { error: 'forbidden' })
+      return true
+    }
+    if (!dStat.isDirectory()) {
+      sendJson(res, 400, { error: 'not a directory' })
+      return true
+    }
+    let dEnts
+    try {
+      dEnts = readdirSync(dAbs, { withFileTypes: true })
+    } catch {
+      dEnts = []
+    }
+    const dRoot = resolve(root)
+    const entries = dEnts.map((e) => {
+      let isDir = e.isDirectory()
+      let size = 0
+      let mtime = 0
+      try {
+        const st = statSync(join(dAbs, e.name))
+        isDir = st.isDirectory()
+        size = isDir ? 0 : st.size
+        mtime = st.mtimeMs
+      } catch {
+        /* 无权限的条目按名字展示 */
+      }
+      return { name: e.name, type: isDir ? 'dir' : 'file', size, mtime }
+    })
+    entries.sort((a, b) => (a.type === b.type ? a.name.localeCompare(b.name) : a.type === 'dir' ? -1 : 1))
+    sendJson(res, 200, {
+      root: dRoot,
+      abs: dAbs,
+      path: relative(dRoot, dAbs).replace(/\\/g, '/'),
+      entries,
+    })
+    return true
+  }
+
+  // 目录标签页的文件字节：工作区内任意文件（文本/图片/PDF 预览与下载）。
+  if ((req.method === 'GET' || req.method === 'HEAD') && url.pathname === '/gateway/raw') {
+    const rRaw = url.searchParams.get('path') || ''
+    const rAbs = resolveWorkspacePath(root, rRaw)
+    if (!rAbs) {
+      sendJson(res, 403, { error: 'forbidden' })
+      return true
+    }
+    let rStat: ReturnType<typeof statSync>
+    try {
+      rStat = statSync(rAbs)
+    } catch {
+      sendJson(res, 404, { error: 'not found' })
+      return true
+    }
+    if (!withinRealRoot(root, rAbs)) {
+      sendJson(res, 403, { error: 'forbidden' })
+      return true
+    }
+    if (!rStat.isFile()) {
+      sendJson(res, 400, { error: 'not a file' })
+      return true
+    }
+    const rType = MIME[extname(rAbs)] ?? 'application/octet-stream'
+    const rHeaders: Record<string, string> = {
+      'Content-Type': rType,
+      'Content-Length': String(rStat.size),
+      'Cache-Control': 'no-cache',
+      'Last-Modified': new Date(rStat.mtimeMs).toUTCString(),
+    }
+    if (req.method === 'HEAD') {
+      res.writeHead(200, rHeaders)
+      res.end()
+      return true
+    }
+    res.writeHead(200, rHeaders)
+    const rStream = createReadStream(rAbs)
+    rStream.on('error', () => res.destroy())
+    rStream.pipe(res)
     return true
   }
 

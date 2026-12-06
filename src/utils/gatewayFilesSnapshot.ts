@@ -46,11 +46,29 @@ export type FilesStateTeammate = {
   running: boolean
 }
 
+/** 后台任务清单：AppState.tasks 的 local_bash 运行中项（摘要「后台任务」组） */
+export type FilesStateShell = {
+  taskId: string
+  command: string
+  description: string
+  kind: 'bash' | 'monitor'
+  /** 任务状态（AppState.tasks 当前值；web 按此显示运行中/已完成/失败/已停止） */
+  status: 'running' | 'completed' | 'failed' | 'killed'
+  /** 派生：status === 'running' */
+  running: boolean
+  /** 输出文件绝对路径（TaskStateBase.outputFile）；web 经 /gateway/task-output 只读查看 */
+  outputFile?: string
+  /** 派生自任务的 agentId：子代理拉起的 shell 归属该代理 */
+  agentId?: string
+  startTime: number
+}
+
 export type FilesState = {
   pasted: string[]
   changed: FilesStateChanged[]
   subagents: FilesStateSubagent[]
   teammates: FilesStateTeammate[]
+  shells: FilesStateShell[]
   /** 本回合模型可见的插件/技能命令名（SkillTool 清单口径，见 REPL 侧派生） */
   plugins: string[]
 }
@@ -338,6 +356,51 @@ function collectTeammates(
     .map(({ spawnedAt: _spawnedAt, ...rest }) => rest)
 }
 
+/**
+ * 后台任务清单：收 local_bash 的全部已知状态项（运行中 + 已完成/失败/已停止，取自 AppState.tasks，
+ * 表内被回收后自然消失）。运行中排前，其余按启动时间倒序。
+ */
+function collectShells(tasks?: Record<string, unknown>): FilesStateShell[] {
+  const out: FilesStateShell[] = []
+  for (const task of Object.values(tasks ?? {})) {
+    if (!task || typeof task !== 'object') continue
+    const t = task as {
+      type?: unknown
+      id?: unknown
+      status?: unknown
+      command?: unknown
+      description?: unknown
+      kind?: unknown
+      agentId?: unknown
+      startTime?: unknown
+    }
+    if (t.type !== 'local_bash') continue
+    const status =
+      t.status === 'running' || t.status === 'completed' || t.status === 'failed' || t.status === 'killed'
+        ? t.status
+        : null
+    if (!status) continue
+    const taskId = typeof t.id === 'string' ? t.id : ''
+    if (!taskId) continue
+    const rawOutput = typeof (t as { outputFile?: unknown }).outputFile === 'string' ? (t as { outputFile: string }).outputFile : ''
+    const outputFile = /[\\/]\.claude[\\/]tasks[\\/][^\\/]+[\\/][A-Za-z0-9_-]+\.output$/.test(rawOutput) ? rawOutput : undefined
+    out.push({
+      taskId,
+      command: typeof t.command === 'string' ? t.command : '',
+      description: typeof t.description === 'string' ? t.description : '',
+      kind: t.kind === 'monitor' ? 'monitor' : 'bash',
+      status,
+      running: status === 'running',
+      outputFile,
+      agentId: typeof t.agentId === 'string' && t.agentId ? t.agentId : undefined,
+      startTime: typeof t.startTime === 'number' ? t.startTime : 0,
+    })
+  }
+  return out
+    .sort((a, b) => (b.running ? 1 : 0) - (a.running ? 1 : 0) || b.startTime - a.startTime)
+    .slice(0, 30)
+}
+
 // 内容哈希缓存（path → mtime:size + sha1）：同一附件每块消息刷新都会重算，命中即免读盘。
 const pastedHashCache = new Map<string, { key: string; hash: string }>()
 
@@ -421,6 +484,7 @@ export function buildFilesState(
     changed,
     subagents: collectSubagents(disk, tasks, teammateNames),
     teammates,
+    shells: collectShells(tasks),
     plugins: pluginNames,
   }
 }

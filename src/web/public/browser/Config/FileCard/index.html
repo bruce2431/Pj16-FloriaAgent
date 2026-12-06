@@ -1,0 +1,26 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>文件</title>
+<link rel="stylesheet" href="file-card.css?v=2">
+</head>
+<body>
+<div id="app"></div>
+<script src="file-card.js?v=2"></script>
+<script>
+(function () {
+  var params = new URLSearchParams(location.search)
+  var theme = params.get('theme')
+  if (!theme) {
+    try { theme = parent.document.documentElement.getAttribute('data-theme') } catch (_e) { /* 跨源宿主忽略 */ }
+  }
+  if (theme === 'dark') document.documentElement.setAttribute('data-theme', 'dark')
+  window.FloriaFileCard.mount(document.getElementById('app'), {
+    path: params.get('path') || ''
+  })
+})()
+</script>
+</body>
+</html>

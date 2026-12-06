@@ -140,7 +140,7 @@ import { toast } from '../core/util.js'
       else if (ev.type === 'files-state') {
         // 2026-11-28 摘要浮层实时链（CLI 算、网关只转发）：粘贴文件/新建文件变化即时重渲，仅当前会话采纳。
         if (live.curUuid && ev.session === live.curUuid) {
-          liveUiPort.renderSummary({ pasted: ev.pasted, changed: ev.changed, subagents: ev.subagents, teammates: ev.teammates, plugins: ev.plugins })
+          liveUiPort.renderSummary({ pasted: ev.pasted, changed: ev.changed, subagents: ev.subagents, teammates: ev.teammates, shells: ev.shells, plugins: ev.plugins })
         }
       }
       else if (ev.type === 'session-delta') {
