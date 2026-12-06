@@ -15029,7 +15029,9 @@ const FloriaSideBrowser = (function () {
           try { w.parent.postMessage({ type: ns + '-frame-history', depth: w.__dsbHistoryDepth || 0, tab: tab.id, url: href }, '*') } catch (_e) { /* 忽略 */ }
         }
         // 优先 Navigation API：currentEntry.index 跨同源整页导航 / hash / SPA 都准确（门面 → app.html 也计数）。
+        // 注意：sandbox iframe 里 addEventListener 可能被拒；绑定失败必须回退 pushState 包装，不能静默失效。
         var nav = w.navigation
+        var navReady = false
         if (nav && typeof nav.addEventListener === 'function') {
           var syncNav = function () {
             try {
@@ -15039,28 +15041,36 @@ const FloriaSideBrowser = (function () {
             } catch (_e) { /* 忽略 */ }
           }
           // 每次 load 都复核绑定：同源整页导航若重建了 window，标志与监听会丢失，这里补绑。
-          if (!w.__dsbNavBound) {
-            w.__dsbNavBound = true
-            try { nav.addEventListener('currententrychange', syncNav) } catch (_e) { /* 忽略 */ }
+          if (w.__dsbNavBound) {
+            navReady = true
+          } else {
+            try {
+              nav.addEventListener('currententrychange', syncNav)
+              w.__dsbNavBound = true
+              navReady = true
+            } catch (_e) { navReady = false }
           }
-          syncNav()
-        } else if (!w.__dsbPushBound) {
-          w.__dsbPushBound = true
-          var h = w.history
-          var push = h.pushState
-          h.pushState = function () {
-            var ret = push.apply(h, arguments)
-            w.__dsbHistoryDepth += 1
+          if (navReady) syncNav()
+        }
+        if (!navReady) {
+          if (!w.__dsbPushBound) {
+            w.__dsbPushBound = true
+            var h = w.history
+            var push = h.pushState
+            h.pushState = function () {
+              var ret = push.apply(h, arguments)
+              w.__dsbHistoryDepth += 1
+              report()
+              return ret
+            }
+            w.addEventListener('popstate', function () {
+              if (w.__dsbHistoryDepth > 0) w.__dsbHistoryDepth -= 1
+              report()
+            })
             report()
-            return ret
+          } else {
+            report()
           }
-          w.addEventListener('popstate', function () {
-            if (w.__dsbHistoryDepth > 0) w.__dsbHistoryDepth -= 1
-            report()
-          })
-          report()
-        } else {
-          report()
         }
       } catch (_crossOrigin) { /* 跨源文档无法桥接，只用宿主历史 */ }
     }
