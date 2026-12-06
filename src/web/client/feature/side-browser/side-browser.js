@@ -547,10 +547,12 @@ const FloriaSideBrowser = (function () {
         var w = frame.contentWindow
         if (!w || w === win) return
         if (typeof w.__dsbHistoryDepth !== 'number') w.__dsbHistoryDepth = 0
+        // 宿主注入的桥运行在宿主脚本上下文：直接改 tab 状态。不能走 postMessage——
+        // 由宿主调用 w.parent.postMessage 时 event.source 是宿主自身，tabByWindow 匹配不到。
         var report = function () {
-          var href = ''
-          try { href = String(w.location.href || '') } catch (_e) { /* 跨源 */ }
-          try { w.parent.postMessage({ type: ns + '-frame-history', depth: w.__dsbHistoryDepth || 0, tab: tab.id, url: href }, '*') } catch (_e) { /* 忽略 */ }
+          tab.frameDepth = Math.max(0, w.__dsbHistoryDepth || 0)
+          try { tab.frameUrl = String(w.location.href || '') } catch (_e) { /* 忽略 */ }
+          sync()
         }
         // 优先 Navigation API：currentEntry.index 跨同源整页导航 / hash / SPA 都准确（门面 → app.html 也计数）。
         // 注意：sandbox iframe 里 addEventListener 可能被拒；绑定失败必须回退 pushState 包装，不能静默失效。
