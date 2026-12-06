@@ -57,7 +57,9 @@ import { isGlobalLabel } from '../engine/ext-runtime.js'
         // 项目级 backend（Pj15 类纯服务器项目可能无 index.html）：命中即给「<项目名>」入口，
         // 否则有静态单页时给 index.html。探测在项目无后端时只是快速 404。
         return detectProjectBackend(label).then((backendName) => {
-          if (backendName) {
+          // 已有预览卡时不再追加项目级 backend 入口：卡与项目后端常指向同一编辑器（如 Pj18 的 PDF），
+          // 双入口会让同内容被识别两次。纯后端项目（无卡，如 Pj15）仍保留「<项目 label>」入口。
+          if (backendName && !links.length) {
             links.push({
               name: label,
               url: '/backend/' + encodeURIComponent(label) + '/',
@@ -65,7 +67,7 @@ import { isGlobalLabel } from '../engine/ext-runtime.js'
               color: TILE_COLORS[0],
               localName: backendName,
             })
-          } else if (hasIndex) {
+          } else if (!backendName && hasIndex) {
             links.push({
               name: label,
               url: '/preview/' + encodeURIComponent(label) + '/index.html',
