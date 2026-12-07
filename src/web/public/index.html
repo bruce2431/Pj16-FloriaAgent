@@ -299,7 +299,7 @@
               <div class="row">
                 <div class="tools">
                   <input id="img-file" type="file" accept="image/png,image/jpeg,image/webp,image/gif" multiple hidden />
-                  <!-- 文件上传（2026-10-24）：+ 浮窗「上传文件」行触发；POST /gateway/file-cache 落盘配置根 file-cache/（按会话） -->
+                  <!-- 文件上传：+ 浮窗「上传文件」行触发；POST /gateway/upload 按槽位落盘（会话附件进 file-cache/） -->
                   <input id="file-upload" type="file" multiple hidden />
                   <button id="cmd-btn" class="add" title="命令" aria-label="命令" aria-haspopup="listbox"></button>
                   <!-- 项目选择器（2026-09-02）：空态=右侧切换目标项目（=侧栏项目「+」同链路 state.newProject，
@@ -460,6 +460,6 @@
      装好 fetch/EventSource 垫片，供预览卡 iframe 内嵌（.claude/preview/floria-map）。 -->
 <script src="/demo-data.js?v=4"></script>
 <script src="/demo-mode.js?v=1"></script>
-<script src="/app.js?v=799"></script>
+<script src="/app.js?v=800"></script>
 </body>
 </html>

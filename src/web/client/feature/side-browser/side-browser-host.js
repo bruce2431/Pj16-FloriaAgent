@@ -49,8 +49,8 @@ import { isGlobalLabel } from '../engine/ext-runtime.js'
             url: base + cardEntryPath(entry),
             mark: title.slice(0, 1).toUpperCase(),
             color: TILE_COLORS[i % TILE_COLORS.length],
-            // backend 卡：地址栏逻辑名取卡后端名（回退标题）。
-            localName: c.backend === true ? String(c.backendName || title) : '',
+            // 每个项目都有自己的网址：后端卡取后端名（回退标题），静态卡用项目 label。
+            localName: c.backend === true ? String(c.backendName || title) : label,
           })
         }
         const hasIndex = !!(d && d.hasIndex && d.indexEnabled !== false)
@@ -73,6 +73,7 @@ import { isGlobalLabel } from '../engine/ext-runtime.js'
               url: '/preview/' + encodeURIComponent(label) + '/index.html',
               mark: 'P',
               color: TILE_COLORS[0],
+              localName: label,
             })
           }
           previewLinksCache.set(label, { at: Date.now(), links })

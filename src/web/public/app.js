@@ -14921,9 +14921,12 @@ const FloriaSideBrowser = (function () {
       if (url.protocol !== 'http:' && url.protocol !== 'https:') return null
       if (url.pathname.indexOf('/preview/') !== 0 && url.pathname.indexOf('/backend/') !== 0) return null
       var target = { kind: 'web', url: url.href, title: '项目预览' }
-      var backendMatch = /^\/backend\/([^/]+)/.exec(url.pathname)
-      if (backendMatch) {
-        try { target.label = decodeURIComponent(backendMatch[1]) } catch (_bad) { target.label = backendMatch[1] }
+      var scopeMatch = /^\/(backend|preview)\/([^/]+)/.exec(url.pathname)
+      if (scopeMatch) {
+        target.scope = scopeMatch[1]
+        try { target.label = decodeURIComponent(scopeMatch[2]) } catch (_bad) { target.label = scopeMatch[2] }
+        // 每个项目都有自己的网址：静态预览默认用项目 label，后端项目的显示名可由宿主/页面覆盖。
+        if (target.scope === 'preview') target.localName = target.label
       }
       return target
     }
@@ -14957,9 +14960,14 @@ const FloriaSideBrowser = (function () {
       var raw = (tab && tab.frameUrl) || target.url || ''
       try {
         var u = new URL(raw, win.location.href)
-        var prefix = target.label ? '/backend/' + encodeURIComponent(target.label) + '/' : ''
+        var scope = target.scope || (u.pathname.indexOf('/backend/') === 0 ? 'backend' : 'preview')
+        var prefix = target.label ? '/' + scope + '/' + encodeURIComponent(target.label) + '/' : ''
         var route = prefix && u.pathname.indexOf(prefix) === 0 ? u.pathname.slice(prefix.length) : u.pathname.replace(/^\//, '')
         if (route === 'app.html') route = ''
+        if (target.scope === 'preview' || scope === 'preview') {
+          // 静态项目网址直接复用项目 label。
+          if (!target.localName) target.localName = target.label
+        }
         return 'local:' + target.localName + '/' + route + u.search + u.hash
       } catch (_e) {
         return 'local:' + target.localName + '/'
@@ -15203,8 +15211,10 @@ const FloriaSideBrowser = (function () {
       if (localHit) {
         var cur = currentTarget(tab)
         var localName = localHit[1]
-        if (cur && cur.localName === localName && cur.label) {
-          var localUrl = '/backend/' + encodeURIComponent(cur.label) + '/' + (localHit[2] || '').replace(/^\//, '') + (localHit[3] || '') + (localHit[4] || '')
+        var curName = cur && (cur.localName || (cur.scope === 'preview' ? cur.label : ''))
+        if (cur && curName === localName && cur.label) {
+          var curScope = cur.scope || (String(cur.url || '').indexOf('/backend/') === 0 ? 'backend' : 'preview')
+          var localUrl = '/' + curScope + '/' + encodeURIComponent(cur.label) + '/' + (localHit[2] || '').replace(/^\//, '') + (localHit[3] || '') + (localHit[4] || '')
           var localTarget = homeTarget(localUrl)
           if (localTarget) {
             localTarget.localName = localName
@@ -15794,8 +15804,8 @@ const FloriaSideBrowser = (function () {
             url: base + cardEntryPath(entry),
             mark: title.slice(0, 1).toUpperCase(),
             color: TILE_COLORS[i % TILE_COLORS.length],
-            // backend 卡：地址栏逻辑名取卡后端名（回退标题）。
-            localName: c.backend === true ? String(c.backendName || title) : '',
+            // 每个项目都有自己的网址：后端卡取后端名（回退标题），静态卡用项目 label。
+            localName: c.backend === true ? String(c.backendName || title) : label,
           })
         }
         const hasIndex = !!(d && d.hasIndex && d.indexEnabled !== false)
@@ -15818,6 +15828,7 @@ const FloriaSideBrowser = (function () {
               url: '/preview/' + encodeURIComponent(label) + '/index.html',
               mark: 'P',
               color: TILE_COLORS[0],
+              localName: label,
             })
           }
           previewLinksCache.set(label, { at: Date.now(), links })
