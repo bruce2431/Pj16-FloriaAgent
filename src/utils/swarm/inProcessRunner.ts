@@ -71,6 +71,7 @@ import { tokenCountWithEstimation } from '../../utils/tokens.js'
 import { createAbortController } from '../abortController.js'
 import { type AgentContext, runWithAgentContext } from '../agentContext.js'
 import { count } from '../array.js'
+import { getGatewayPermissionCallbacks } from '../../bridge/gatewayPermissionRelay.js'
 import { logForDebugging } from '../debug.js'
 import { cloneFileStateCache } from '../fileStateCache.js'
 import {
@@ -200,6 +201,10 @@ function createInProcessCanUseTool(
 
     // Standard path: use ToolUseConfirm dialog with worker badge
     if (setToolUseConfirmQueue) {
+      // 组员审批同时中继到网关：web 端审批卡与 leader 终端弹窗共用同一请求，
+      // 先作答者生效，另一端撤卡。
+      const gatewayRelay = getGatewayPermissionCallbacks()
+      const relayRequestId = toolUseID
       return new Promise<PermissionDecision>(resolve => {
         let decisionMade = false
         const permissionStartMs = Date.now()
@@ -210,9 +215,70 @@ function createInProcessCanUseTool(
           onPermissionWaitMs?.(Date.now() - permissionStartMs)
         }
 
+        const cancelRemote = () => {
+          gatewayRelay?.cancelRequest(relayRequestId)
+        }
+
+        const settleAbort = () => {
+          abortController.signal.removeEventListener('abort', onAbortListener)
+          reportPermissionWait()
+        }
+
+        const allow = (
+          updatedInput: Record<string, unknown>,
+          permissionUpdates: PermissionUpdate[],
+          feedback?: string,
+          contentBlocks?: ContentBlockParam[],
+        ) => {
+          if (decisionMade) return
+          decisionMade = true
+          settleAbort()
+          persistPermissionUpdates(permissionUpdates)
+          // Write back permission updates to the leader's shared context
+          if (permissionUpdates.length > 0) {
+            const setToolPermissionContext = getLeaderSetToolPermissionContext()
+            if (setToolPermissionContext) {
+              const currentAppState = toolUseContext.getAppState()
+              const updatedContext = applyPermissionUpdates(
+                currentAppState.toolPermissionContext,
+                permissionUpdates,
+              )
+              // Preserve the leader's mode to prevent workers'
+              // transformed 'acceptEdits' context from leaking back
+              // to the coordinator
+              setToolPermissionContext(updatedContext, {
+                preserveMode: true,
+              })
+            }
+          }
+          const trimmedFeedback = feedback?.trim()
+          resolve({
+            behavior: 'allow',
+            updatedInput,
+            userModified: false,
+            acceptFeedback: trimmedFeedback || undefined,
+            ...(contentBlocks &&
+              contentBlocks.length > 0 && { contentBlocks }),
+          })
+        }
+
+        const reject = (
+          feedback?: string,
+          contentBlocks?: ContentBlockParam[],
+        ) => {
+          if (decisionMade) return
+          decisionMade = true
+          settleAbort()
+          const message = feedback
+            ? `${SUBAGENT_REJECT_MESSAGE_WITH_REASON_PREFIX}${feedback}`
+            : SUBAGENT_REJECT_MESSAGE
+          resolve({ behavior: 'ask', message, contentBlocks })
+        }
+
         const onAbortListener = () => {
           if (decisionMade) return
           decisionMade = true
+          cancelRemote()
           reportPermissionWait()
           resolve({ behavior: 'ask', message: SUBAGENT_REJECT_MESSAGE })
           setToolUseConfirmQueue(queue =>
@@ -244,6 +310,7 @@ function createInProcessCanUseTool(
             onAbort() {
               if (decisionMade) return
               decisionMade = true
+              cancelRemote()
               abortController.signal.removeEventListener(
                 'abort',
                 onAbortListener,
@@ -258,53 +325,13 @@ function createInProcessCanUseTool(
               contentBlocks?: ContentBlockParam[],
             ) {
               if (decisionMade) return
-              decisionMade = true
-              abortController.signal.removeEventListener(
-                'abort',
-                onAbortListener,
-              )
-              reportPermissionWait()
-              persistPermissionUpdates(permissionUpdates)
-              // Write back permission updates to the leader's shared context
-              if (permissionUpdates.length > 0) {
-                const setToolPermissionContext =
-                  getLeaderSetToolPermissionContext()
-                if (setToolPermissionContext) {
-                  const currentAppState = toolUseContext.getAppState()
-                  const updatedContext = applyPermissionUpdates(
-                    currentAppState.toolPermissionContext,
-                    permissionUpdates,
-                  )
-                  // Preserve the leader's mode to prevent workers'
-                  // transformed 'acceptEdits' context from leaking back
-                  // to the coordinator
-                  setToolPermissionContext(updatedContext, {
-                    preserveMode: true,
-                  })
-                }
-              }
-              const trimmedFeedback = feedback?.trim()
-              resolve({
-                behavior: 'allow',
-                updatedInput,
-                userModified: false,
-                acceptFeedback: trimmedFeedback || undefined,
-                ...(contentBlocks &&
-                  contentBlocks.length > 0 && { contentBlocks }),
-              })
+              cancelRemote()
+              allow(updatedInput, permissionUpdates, feedback, contentBlocks)
             },
             onReject(feedback?: string, contentBlocks?: ContentBlockParam[]) {
               if (decisionMade) return
-              decisionMade = true
-              abortController.signal.removeEventListener(
-                'abort',
-                onAbortListener,
-              )
-              reportPermissionWait()
-              const message = feedback
-                ? `${SUBAGENT_REJECT_MESSAGE_WITH_REASON_PREFIX}${feedback}`
-                : SUBAGENT_REJECT_MESSAGE
-              resolve({ behavior: 'ask', message, contentBlocks })
+              cancelRemote()
+              reject(feedback, contentBlocks)
             },
             async recheckPermission() {
               if (decisionMade) return
@@ -317,6 +344,7 @@ function createInProcessCanUseTool(
               )
               if (freshResult.behavior === 'allow') {
                 decisionMade = true
+                cancelRemote()
                 abortController.signal.removeEventListener(
                   'abort',
                   onAbortListener,
@@ -334,6 +362,33 @@ function createInProcessCanUseTool(
             },
           },
         ])
+
+        if (gatewayRelay) {
+          gatewayRelay.onResponse(relayRequestId, response => {
+            if (decisionMade) return
+            setToolUseConfirmQueue(queue =>
+              queue.filter(item => item.toolUseID !== toolUseID),
+            )
+            if (response.behavior === 'allow') {
+              const finalInput =
+                response.updatedInput &&
+                Object.keys(response.updatedInput).length > 0
+                  ? response.updatedInput
+                  : input
+              allow(finalInput, response.updatedPermissions ?? [])
+            } else {
+              reject(response.message)
+            }
+          })
+          gatewayRelay.sendRequest(
+            relayRequestId,
+            (tool as Tool).name,
+            input,
+            toolUseID,
+            `组员 ${identity.agentName} 请求：${description || (tool as Tool).name}`,
+            result.suggestions,
+          )
+        }
       })
     }
 

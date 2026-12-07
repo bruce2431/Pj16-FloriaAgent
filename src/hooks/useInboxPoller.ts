@@ -14,6 +14,7 @@ import {
   useAppStateStore,
   useSetAppState,
 } from '../state/AppState.js'
+import { getGatewayPermissionCallbacks } from '../bridge/gatewayPermissionRelay.js'
 import { findToolByName } from '../Tool.js'
 import { isInProcessTeammateTask } from '../tasks/InProcessTeammateTask/types.js'
 import { getAllBaseTools } from '../tools.js'
@@ -73,6 +74,10 @@ import {
   processMailboxPermissionResponse,
   processSandboxPermissionResponse,
 } from './useSwarmPermissionPoller.js'
+
+// 组员权限请求只入 leader 终端队列时 web 端无审批卡；已中继过的 tool_use_id 去重，
+// 防 markMessagesAsRead 失败重读后重复入队/重复推送。
+const relayedWorkerPermissionToolUseIds = new Set<string>()
 
 /**
  * Get the agent name to poll for messages.
@@ -281,6 +286,31 @@ export function useInboxPoller({
             continue
           }
 
+          // Deduplicate: if markMessagesAsRead failed on a prior poll,
+          // the same message will be re-read — skip if already queued.
+          if (relayedWorkerPermissionToolUseIds.has(parsed.tool_use_id)) continue
+
+          // 双端同看一个请求：终端 Ink 弹窗与 web 审批卡共用 request_id，
+          // 先作答者生效；另一端经 cancelRequest（web）或响应回执（终端）撤卡。
+          const relay = getGatewayPermissionCallbacks()
+          let settled = false
+          let relayUnsub: (() => void) | null = null
+          const finish = () => {
+            if (settled) return false
+            settled = true
+            relayUnsub?.()
+            relayUnsub = null
+            return true
+          }
+          const removeFromQueue = () => {
+            setToolUseConfirmQueue(queue => {
+              if (!queue.some(q => q.toolUseID === parsed.tool_use_id)) {
+                return queue
+              }
+              return queue.filter(q => q.toolUseID !== parsed.tool_use_id)
+            })
+          }
+
           const entry: ToolUseConfirm = {
             assistantMessage: createAssistantMessage({ content: '' }),
             tool,
@@ -301,6 +331,8 @@ export function useInboxPoller({
               // No-op for tmux workers (no classifier auto-approval)
             },
             onAbort() {
+              if (!finish()) return
+              relay?.cancelRequest(parsed.request_id)
               void sendPermissionResponseViaMailbox(
                 parsed.agent_id,
                 { decision: 'rejected', resolvedBy: 'leader' },
@@ -312,6 +344,8 @@ export function useInboxPoller({
               updatedInput: Record<string, unknown>,
               permissionUpdates: PermissionUpdate[],
             ) {
+              if (!finish()) return
+              relay?.cancelRequest(parsed.request_id)
               void sendPermissionResponseViaMailbox(
                 parsed.agent_id,
                 {
@@ -325,6 +359,8 @@ export function useInboxPoller({
               )
             },
             onReject(feedback?: string) {
+              if (!finish()) return
+              relay?.cancelRequest(parsed.request_id)
               void sendPermissionResponseViaMailbox(
                 parsed.agent_id,
                 {
@@ -341,14 +377,59 @@ export function useInboxPoller({
             },
           }
 
-          // Deduplicate: if markMessagesAsRead failed on a prior poll,
-          // the same message will be re-read — skip if already queued.
           setToolUseConfirmQueue(queue => {
             if (queue.some(q => q.toolUseID === parsed.tool_use_id)) {
               return queue
             }
             return [...queue, entry]
           })
+          relayedWorkerPermissionToolUseIds.add(parsed.tool_use_id)
+
+          // web 审批卡：组员请求原先只落终端队列，网关无此请求 → 页面看不到。
+          // 入队后补发 approval-request；web 作答回写组员邮箱并撤终端队列项。
+          if (relay) {
+            relayUnsub = relay.onResponse(parsed.request_id, response => {
+              if (!finish()) return
+              removeFromQueue()
+              if (response.behavior === 'allow') {
+                const updatedInput =
+                  response.updatedInput &&
+                  Object.keys(response.updatedInput).length > 0
+                    ? response.updatedInput
+                    : parsed.input
+                void sendPermissionResponseViaMailbox(
+                  parsed.agent_id,
+                  {
+                    decision: 'approved',
+                    resolvedBy: 'leader',
+                    updatedInput,
+                    permissionUpdates: response.updatedPermissions,
+                  },
+                  parsed.request_id,
+                  teamName,
+                )
+              } else {
+                void sendPermissionResponseViaMailbox(
+                  parsed.agent_id,
+                  {
+                    decision: 'rejected',
+                    resolvedBy: 'leader',
+                    feedback: response.message,
+                  },
+                  parsed.request_id,
+                  teamName,
+                )
+              }
+            })
+            relay.sendRequest(
+              parsed.request_id,
+              parsed.tool_name,
+              parsed.input,
+              parsed.tool_use_id,
+              `组员 ${parsed.agent_id} 请求：${parsed.description || parsed.tool_name}`,
+              parsed.permission_suggestions as PermissionUpdate[],
+            )
+          }
         } else {
           logForDebugging(
             `[InboxPoller] ToolUseConfirmQueue unavailable, dropping permission request from ${parsed.agent_id}`,
