@@ -1,7 +1,7 @@
 import { closeSync, createReadStream, existsSync, openSync, readdirSync, readFileSync, readSync, realpathSync, statSync } from 'node:fs'
 import { basename, extname, join, relative, resolve, sep } from 'node:path'
 import { getProjectRoot } from '../../../bootstrap/state.js'
-import { FILE_CACHE_DIR, getFileCacheDir, PENDING_FILE_DIR } from '../../../utils/fileCache.js'
+import { getFileCacheDir } from '../../../utils/fileCache.js'
 import {
   MAX_FILE_WRITE_BYTES,
   MIME,
@@ -9,7 +9,6 @@ import {
   readReportBody,
   ReportBodyTooLargeError,
   resolveWithinRoot,
-  sanitizeEntryName,
   sendError,
   sendJson,
   sendReportBodyError,
@@ -30,15 +29,17 @@ import {
 import { archiveProject, deleteTempProject, renameProjectDir } from '../../domain/projectOps.js'
 import {
   deriveProjectDescription,
+  findProjectByLabel,
   findProjectReadme,
   findProjects,
   listOneLevel,
+  projectRootDir,
   TREE_BUDGET,
   walkProjectTree,
 } from '../../domain/projects.js'
 import { listSessions, resolveUploadSession } from '../../domain/sessions.js'
 import { ensureSseWatches } from '../../domain/sse.js'
-import { uploadProjectFile, storeUploadFile } from '../../domain/uploads.js'
+import { uploadProjectFile } from '../../domain/uploads.js'
 import { webSessionProjectRoot } from '../../domain/webSessions.js'
 import type { RouteContext } from './types.js'
 import { handleUpload } from './uploads.js'
@@ -503,7 +504,7 @@ export async function handleFileRoutes(ctx: RouteContext): Promise<boolean> {
   if (req.method === 'POST' && url.pathname === '/gateway/file/upload') {
     try {
       const upLabel = url.searchParams.get('label') || ''
-      const uProj = findProjects(root).find((g) => g.label === upLabel)
+      const uProj = findProjectByLabel(root, upLabel)
       if (!uProj) {
         sendJson(res, 404, { error: 'project not found' })
         return true
@@ -519,7 +520,7 @@ export async function handleFileRoutes(ctx: RouteContext): Promise<boolean> {
         throw e
       }
       const uOut = uploadProjectFile(
-        resolve(uProj.dir, '..', '..'),
+        projectRootDir(uProj),
         url.searchParams.get('path') || '',
         url.searchParams.get('name') || '',
         uBuf,
@@ -658,38 +659,6 @@ export async function handleFileRoutes(ctx: RouteContext): Promise<boolean> {
 
   if (req.method === 'POST' && url.pathname === '/gateway/upload') {
     return handleUpload(ctx)
-  }
-
-  if (req.method === 'POST' && url.pathname === '/gateway/file-cache') {
-    try {
-      const legacyName = sanitizeEntryName(url.searchParams.get('name') || '') || 'file'
-      const legacySid = (url.searchParams.get('sid') || '').trim()
-      const legacyProj = (url.searchParams.get('project') || '').trim()
-      let legacyProjRoot = root
-      if (legacyProj) {
-        const g = findProjects(root).find((x) => x.label === legacyProj)
-        if (g) legacyProjRoot = resolve(g.dir, '..', '..')
-      }
-      const legacySess = legacySid ? resolveUploadSession(legacySid, root) : null
-      const legacyRoot = legacySess ? legacySess.root : legacyProj ? legacyProjRoot : getProjectRoot()
-      const legacyDirKey = legacySess ? legacySess.dirKey : PENDING_FILE_DIR
-      const buf = await readBodyWithLimit(req, 20 * 1024 * 1024)
-      const stored = storeUploadFile(legacyRoot, `.claude/${FILE_CACHE_DIR}/${legacyDirKey}`, legacyName, buf)
-      if (!stored.ok) {
-        sendJson(res, stored.code, { error: stored.error })
-        return true
-      }
-      sendJson(res, 200, {
-        ok: true,
-        name: stored.name,
-        rel: `${FILE_CACHE_DIR}/${legacyDirKey}/${stored.name}`,
-        size: stored.size,
-      })
-    } catch (e) {
-      if (e instanceof ReportBodyTooLargeError) sendReportBodyError(res, e)
-      else sendError(res, e)
-    }
-    return true
   }
 
   if (req.method === 'GET' && url.pathname.startsWith('/gateway/file-cache/')) {

@@ -1,5 +1,5 @@
 import { existsSync, readdirSync, readFileSync, statSync } from 'node:fs'
-import { join } from 'node:path'
+import { dirname, join } from 'node:path'
 import { getCwdRoot, getGlobalRoot } from '../../tools/neturon/config.js'
 import { getPortableRoot } from '../../utils/envUtils.js'
 import { GLOBAL_PROJECT_LABEL } from '../core/state.js'
@@ -38,6 +38,15 @@ export function findProjects(root: string): ProjectInfo[] {
     }
   }
   return groups
+}
+
+export function findProjectByLabel(root: string, label: string): ProjectInfo | undefined {
+  return findProjects(root).find((g) => g.label === label)
+}
+
+/** ProjectInfo.dir = <项目根>/.claude/projects；上两级即项目根（全局根同理）。 */
+export function projectRootDir(info: ProjectInfo): string {
+  return dirname(dirname(info.dir))
 }
 
 export function gatewayNeuronRoots(): string[] {

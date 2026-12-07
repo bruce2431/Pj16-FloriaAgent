@@ -12,7 +12,7 @@ import {
   sendJson,
   sendReportBodyError,
 } from '../../core/utils.js'
-import { findProjects } from '../../domain/projects.js'
+import { findProjectByLabel, projectRootDir } from '../../domain/projects.js'
 import { resolveUploadSession } from '../../domain/sessions.js'
 import { buildUploadReference, resolveUploadSlot, stampUploadName, storeUploadFile } from '../../domain/uploads.js'
 import type { RouteContext } from './types.js'
@@ -33,12 +33,12 @@ export async function handleUpload(ctx: RouteContext): Promise<boolean> {
     const uStoredName = stampUploadName(uOriginalName)
     let uProjRoot = root
     if (uProject) {
-      const g = findProjects(root).find((x) => x.label === uProject)
+      const g = findProjectByLabel(root, uProject)
       if (!g) {
         sendJson(res, 404, { error: 'project not found' })
         return true
       }
-      uProjRoot = resolve(g.dir, '..', '..')
+      uProjRoot = projectRootDir(g)
     }
     let uSess: { root: string; dirKey: string } | null = null
     if (uSid) {
