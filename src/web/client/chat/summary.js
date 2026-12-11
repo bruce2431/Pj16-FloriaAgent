@@ -17,6 +17,7 @@ import { state, messagesEl, chatArea } from '../engine/state.js'
 import { findSession } from '../engine/sessions.js'
 import { I } from '../core/icons.js'
 import { sessionProjLabel, toast } from '../core/util.js'
+import { popLayer } from '../core/pop-layer.js'
 import { loadMgrData, loadProjectPlugins } from '../sidebar/mgr-data.js'
 import { openRenameDialog } from '../sidebar/recent.js'
 import { stageSync } from './stage.js'
@@ -245,11 +246,11 @@ import { stageSync } from './stage.js'
   // 新建文件 = work 同款四项菜单（创建文件/文件夹、上传文件/文件夹，落项目根）；插件 = 当前会话所属
   // 项目（全局会话取工作区根）的已安装插件/技能清单，点击任一项加入摘要插件清单（停用项同样可点，
   // 按 @ 点名同路径在后续回合热启用）。
-  // 浮窗挂 body + fixed 定位：摘要面板自身 overflow 会裁切，锚点取「+」按钮矩形。
+  // 浮窗挂弹窗层 + fixed 定位：摘要面板自身 overflow 会裁切，锚点取「+」按钮矩形。
   const addPop = document.createElement('div')
   addPop.className = 'summary-add-pop'
   addPop.hidden = true
-  document.body.appendChild(addPop)
+  popLayer().appendChild(addPop)
   let addPopFor = ''
 
   function closeAddPop() {

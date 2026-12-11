@@ -16,6 +16,22 @@ import { SESSION_UUID_RE } from '../core/utils.js'
 import { previewDirOf } from './preview.js'
 import { findProjects } from './projects.js'
 
+/** 主动广播一条 preview-changed（meta=true 会重拉卡表并强制重载在场预览/扩展帧）；返回送达的 SSE 客户端数。 */
+export function broadcastPreviewChanged(label: string, card = '', meta = true): number {
+  if (!sseClients.size) return 0
+  const s = `data: ${JSON.stringify({ type: 'preview-changed', label, card, meta })}\n\n`
+  let sent = 0
+  sendAll(sseClients, (c) => {
+    try {
+      c.res.write(s)
+      sent += 1
+    } catch {
+      /* 断开连接跳过 */
+    }
+  })
+  return sent
+}
+
 export function scheduleSseFlush(root: string): void {
   if (sseClients.size === 0 || gwState.sseDebounce) return
   gwState.sseDebounce = setTimeout(() => {

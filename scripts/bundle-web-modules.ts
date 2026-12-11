@@ -25,6 +25,12 @@ const PIECES: { file: string; part: number }[] = [
   // 界面状态纯数据（core/ui-state.js，2026-10-10 自 engine/state.js 下移）须先于 engine/state.js 与
   // core/{util,storage}.js（三件均 import 它）。
   { file: 'core/ui-state.js', part: 1 },
+  // 设备能力与 iOS/触屏兼容唯一真源（核心/设备判定/视口底/触摸持有/缩放锁）：须先于全部消费方
+  // （util 的 isTouch 消费方、recent 的 body.touch、auth/gateway 的 deviceHint、各浮层 viewportBottom）。
+  { file: 'core/device.js', part: 1 },
+  // 弹窗层唯一挂载点（2026-12-10 用户定案）：全部浮动弹层经 popLayer() 挂 #pop-layer（次高层 z200），
+  // 中央弹窗走 z≥1000。零依赖，须先于全部弹层消费方（commands / hero-bar / recent / quote 等）。
+  { file: 'core/pop-layer.js', part: 1 },
   // 元素/状态（engine/state.js）与持久化（core/storage.js）、工具（core/util.js）在产物中交错：
   // 三件自原 IIFE 的不同区段切出（util 的 `function toast` 在原版位于 markdown 之后），须保原物理序。
   { file: 'engine/state.js', part: 1 },
@@ -38,6 +44,9 @@ const PIECES: { file: string; part: number }[] = [
   // @ 提及/引用令牌纯符号层（2026-10-10 自 inputbar/mention.js 下移）：core/markdown.js 渲染内联 chip 只依赖
   // 此层（断开 core→feature 成环）；只依赖 core/icons.js，须排在其后、core/markdown.js 之前。
   { file: 'core/mention-syntax.js', part: 1 },
+  // 插件/技能提及件的自声明图标解析（feature/mention-icons.js）：向 mention-syntax 注入，
+  // chip / 「+」工具栏行 / hero 插件行 / work 插件页共用同一判据。
+  { file: 'feature/mention-icons.js', part: 1 },
   // 数学公式文法唯一真源（core/math-spec.js，2026-10-15 待办 11）：消息流 extractMath 与 CM6 插件
   // （editor/cm-math.js）共用同一套分隔符正则与行内判据，禁任一条链自带第二套。须先于两者。
   { file: 'core/math-spec.js', part: 1 },
@@ -81,24 +90,19 @@ const PIECES: { file: string; part: number }[] = [
   { file: 'feature/card-repo.js', part: 1 },
   // 视图卡组件（2026-10-01 卡片化二期）：一模块一卡，各卡顶层 registerCard 自注册入 engine/registry。
   { file: 'views/cards/ext/ext-card.js', part: 1 },
-  { file: 'views/cards/preview/preview-card.js', part: 1 },
+  // 插件卡按类拆件（2026-12-09）：类模块先于壳（壳顶层 KINDS 直接取用类单例，须避开 TDZ）。
+  { file: 'views/cards/plugins/kind-plugins.js', part: 1 },
+  { file: 'views/cards/plugins/kind-apps.js', part: 1 },
+  { file: 'views/cards/plugins/models-view.js', part: 1 },
   { file: 'views/cards/plugins/plugins-card.js', part: 1 },
   { file: 'views/cards/session/session-card.js', part: 1 },
   // 项目预览帧 + 外部卡申报同步 + 侧栏快捷按钮状态（feature/preview-frame.js，2026-10-10 自
   // views/cards/{preview,ext} 与 sidebar/rail-ext 迁入）：三级链渲染实现 + 「当前预览文档」域状态归
   // feature 层（engine 契约只做表编排）。须在 work.js 之前（work 预览态复用 mountPreview）。
   { file: 'feature/preview-frame.js', part: 1 },
-  // work 工具页注册表（右栏工具态的水平标签栏）：纯函数声明 + 顶层 const WK_TOOL_DEFS，须在 work.js
-  // 之前（其 mountWork 调 registerWkTool，applyPvTab 调 wkToolDefs/wkToolDef/wkToolNormId）。
-  { file: 'sidebar/work-tools.js', part: 1 },
-  // 评论卡（2026-10-24 卡片化）：卡目录自包含 = 描述符/注册面 + 卡私有面板组件（views/cards/comment/）；
-  // 跨卡/宿主共享的实现归 feature/comment/（数据层、选区浮层——work.js 原文标记与 inputbar/quote.js 也要用）。
-  // 依赖链 = work-tools.js（registerWkTool）与 card-bus.js（registerInlineCard）⇒ 须排在其后；
-  // 执行序 = 数据 → 浮层 → 面板 → 卡，只有 comment-card 在顶层注册（其余只有声明）。
+  // 评论数据层与选区浮层（原文标记与 inputbar/quote.js 共用；主区不再有评论面板）。
   { file: 'feature/comment/comment-data.js', part: 1 },
   { file: 'feature/comment/comment-composer.js', part: 1 },
-  { file: 'views/cards/comment/comment-panel.js', part: 1 },
-  { file: 'views/cards/comment/comment-card.js', part: 1 },
   // 项目选择器（2026-11-06）：work 侧栏 #wk-proj-pop 与底栏 #proj-pop 共用的唯一实现；
   // 数据源 = state.projects（后端 findProjects），消费方 commands.js / work-files.js 均在其后。
   { file: 'feature/project-picker/project-picker.js', part: 1 },
@@ -119,7 +123,6 @@ const PIECES: { file: string; part: number }[] = [
   { file: 'sidebar/work.js', part: 1 },
   { file: 'sidebar/work/work-layout.js', part: 1 },
   { file: 'sidebar/work/work-preview.js', part: 1 },
-  { file: 'sidebar/work/work-assist.js', part: 1 },
   { file: 'sidebar/work/work-files.js', part: 1 },
   // work 插件 tab（2026-11-07）：项目插件/技能/应用管理，数据走 mgr-data.loadProjectPlugins + 预览卡表；
   // 启停后要刷新工具栏 tab 条与页态（applyPvTab / renderWkToolTabs），故排在 work-preview 之后。
@@ -151,11 +154,10 @@ const PIECES: { file: string; part: number }[] = [
   // 顶层只有函数声明（消费方 msg-actions / composer-cm 早于本行也只按运行时调用），
   // 须排在 work 各件之后（其解析路径/切项目依赖 setSbMode / selectProject）。
   { file: 'feature/mention-nav.js', part: 1 },
-  // 侧边浏览器宿主（2026-11-22）：挂载 browser/SideBrowser 纯组件到 #side-browser + 注册 inline 卡
-  // （instanceId=floria-side-browser）；mention-nav 的 chat 文件链接经它开「编辑标签页」内部页。
-  // 顶层只有 let 控制器与函数声明，运行期由启动序列的 initSideBrowser 调用。
-  // 浏览器本体（GUI 形态，2026-11-30）：自包含 IIFE，导出顶层 FloriaSideBrowser（mount/parseAddress）。
-  { file: 'feature/side-browser/side-browser.js', part: 1 },
+  // 侧边浏览器宿主（2026-11-22）：挂载 #side-browser + 注册 inline 卡（instanceId=floria-side-browser）；
+  // mention-nav 的 chat 文件链接经它开「编辑标签页」内部页。顶层只有 let 控制器与函数声明，
+  // 运行期由启动序列的 initSideBrowser 调用；组件本体由 SubPj5 包构建为
+  // /browser/floria-side-browser.iife.js（window.FloriaSideBrowser），index.html 先于 app.js 载入。
   { file: 'feature/side-browser/side-browser-host.js', part: 1 },
   // 入口（web-src/app.js）：事件绑定段（同区段原含会话壳）与启动序列段。
   { file: '__app__', part: 1 },
@@ -174,6 +176,9 @@ const PIECES: { file: string; part: number }[] = [
   // CM6 接管底栏（2026-10-14 #17 B 口径）：须在 mention.js 后（挂载读 #cm-host / inputEl 已声明；
   // 运行期函数跨 IIFE 提升，序位按 eval 期依赖就近）。
   { file: 'inputbar/composer-cm.js', part: 1 },
+  // Pj15 媒体条目拖入底栏（2026-12-10）：document 捕获层监听自定义 MIME，落 chips 令牌；
+  // 只认 `application/x-pj15-entry`，与 ctx-meter 的 Files 拖拽并行不冲突。
+  { file: 'inputbar/drop-ref.js', part: 1 },
   // 命令菜单与模型选择两件在产物中交错（原 IIFE 物理序）。
   { file: 'inputbar/commands.js', part: 1 },
   { file: 'inputbar/model-select.js', part: 1 },
@@ -185,15 +190,20 @@ const PIECES: { file: string; part: number }[] = [
   { file: 'chat/stage.js', part: 1 },
   // 原 chat/messages.js 段2（暂存补投/排队主张）纯搬迁为独立模块。
   { file: 'chat/messages/transient.js', part: 1 },
-  { file: 'inputbar/approval.js', part: 1 },
+  // 审批/回合态拆分（2026-12-09 自 inputbar/approval.js 纯搬迁）：共享可变态最先初始化，
+  // 其余件按职能排列；同 IIFE 内函数声明提升，跨件调用不受序位限制。
+  { file: 'chat/approval-state.js', part: 1 },
+  { file: 'chat/transient.js', part: 1 },
+  { file: 'chat/turn-live.js', part: 1 },
+  { file: 'chat/takeover.js', part: 1 },
+  { file: 'chat/approval-card.js', part: 1 },
+  { file: 'chat/task-dock.js', part: 1 },
   { file: 'engine/auth.js', part: 1 },
   { file: 'engine/gateway.js', part: 3 },
   { file: 'engine/auth.js', part: 2 },
   { file: 'engine/auth.js', part: 3 },
   { file: 'inputbar/images.js', part: 1 },
   { file: 'inputbar/send.js', part: 1 },
-  // 键盘适配（engine/viewport.js）须在启动序列之前（initViewport 调用时模块顶层 let 已初始化）。
-  { file: 'engine/viewport.js', part: 1 },
   { file: 'engine/gateway.js', part: 4 },
   // 选中文本引用浮窗（顶层立即注册 contextmenu/mousedown 委托）与轮次导航轨（顶层立即 railInit），
   // 均须排在启动序列之前。

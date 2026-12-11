@@ -3,7 +3,7 @@
 import { esc } from './util.js'
 import { fileIcon } from './icons.js'
 import { MATH_SRC_BLOCK_BRACKET, MATH_SRC_BLOCK_DOLLAR, MATH_SRC_INLINE_DOLLAR, MATH_SRC_INLINE_PAREN, mathInlineOk } from './math-spec.js'
-import { MENTION_PATH_RE, MENTION_PLUGIN_RE, MENTION_SESSION_RE, QUOTE_PDF_RE, QUOTE_REF_RE, QUOTE_REPLY_RE, mentionChipHtml, quotePdfChipHtml, quoteRefChipHtml, quoteReplyChipHtml } from './mention-syntax.js'
+import { parseRefUrl, refChipHtml } from './mention-syntax.js'
 /* @module core/markdown.js */
   // ---------- Markdown 渲染（安全：mdHtml 入口先整体转义，再生成白名单 HTML） ----------
   const MD_MONO = "ui-monospace, SFMono-Regular, 'SF Mono', Consolas, 'Courier New', monospace"
@@ -161,15 +161,21 @@ import { MENTION_PATH_RE, MENTION_PLUGIN_RE, MENTION_SESSION_RE, QUOTE_PDF_RE, Q
     })
     // 附件文件引用（file-cache/）：与编辑器同形 = 类型徽标 + 文件名（@ 上传组插入的 `[名](file-cache/…)`）；
     // 非 file-cache 链接仍走普通外链。
-    s = s.replace(/\[([^\]]+)\]\(([^)\s]+)\)/g, (_, t, u) => {
+    s = s.replace(/\[((?:\\.|[^\]\\])+)\]\(((?:\\.|[^)\s])+)\)/g, (_, t, u) => {
       if (MD_ATT_CODE.test(u)) {
         // 链接文字可能是行内代码占位符（fileLinkMarkdown 形态 `` `名` `` 先被抽走）——经 codes 还原，
         // 展示名统一走 cm6 的 attLinkLabel（去反引号 / 空则回落路径末段），与底栏、编辑卡 chip 同口径。
         const ph = /^\u0000(\d+)\u0000$/.exec(t)
         const raw = ph ? (codes[+ph[1]] || '') : t
         const label = window.FloriaCM6 && window.FloriaCM6.attLinkLabel ? window.FloriaCM6.attLinkLabel(raw, u) : raw
-        return `<span class="mention-chip m-path m-att" title="${u}"><span class="mc-ic">${fileIcon(u)}</span><span class="mc-t">${label}</span></span>`
+        // 地址永不显示：title 用解码后的路径（百分号编码只留在 href 之外）。
+        let shown = u
+        try { shown = decodeURI(u) } catch (_) { /* 非法编码原样 */ }
+        return `<span class="mention-chip m-path m-att" title="${shown}"><span class="mc-ic">${fileIcon(u)}</span><span class="mc-t">${label}</span></span>`
       }
+      // 应用内引用（floria:session/plugin/skill/dir/pj15/quote…）：唯一解析口在 core/mention-syntax.js，
+      // 图标由 scheme 推导，显示文字只取方括号内——链接地址绝不上屏。
+      if (parseRefUrl(u)) return refChipHtml(u, t)
       // 文件引用 `[`名`](路径:行号)`：解析与展示文本口径归 @floria/cm6（parseFileLink 单真源），
       // 这里只落 chip DOM（与 @ 文件 chip 同族 + 行号跳转凭据），点击由 feature/mention-nav 派发。
       const fl = window.FloriaCM6 && window.FloriaCM6.parseFileLink ? window.FloriaCM6.parseFileLink(u) : null
@@ -183,15 +189,7 @@ import { MENTION_PATH_RE, MENTION_PLUGIN_RE, MENTION_SESSION_RE, QUOTE_PDF_RE, Q
       return MD_LINK_OK(u) ? `<a href="${u}" target="_blank" rel="noopener">${linkGlyph(u)}${t}</a>` : t
     })
     s = s.replace(/(^|[\s(])(https?:\/\/[^\s<)]+)/g, (_, p, u) => p + `<a href="${u}" target="_blank" rel="noopener">${linkGlyph(u)}${u}</a>`)
-    // @ 提及令牌 → chip（[插件:名称] / [会话:名称]，名称已转义）。
-    // ⚠️ 必须在行内代码还原（下一行）之前替换：行内代码 `[插件:X]` 已抽成占位符 \u0000N\u0000，
-    // 令牌替换命中不到代码内文本，避免 chip 嵌套进 <code>（白胶囊+灰代码气泡叠一起）。
-    s = s.replace(MENTION_PLUGIN_RE, (_, n) => mentionChipHtml('plugin', n))
-         .replace(MENTION_SESSION_RE, (_, n) => mentionChipHtml('session', n))
-         .replace(MENTION_PATH_RE, (_, t, p) => mentionChipHtml('path', p, t === '目录' ? 'dir' : 'file'))
-         .replace(QUOTE_REF_RE, (_, p, a, b) => quoteRefChipHtml(p, a, b))
-         .replace(QUOTE_REPLY_RE, (_, i, t, b) => quoteReplyChipHtml(i, t, b))
-         .replace(QUOTE_PDF_RE, (_, p, a, b, q) => quotePdfChipHtml(p, a, b, q))
+    // 旧令牌（[插件:X]/[会话:X]/[@文件:…]/[@引用…]/[@Pj15:…]）彻底废弃：不再解析，按普通文本呈现。
     s = s.replace(/\u0000(\d+)\u0000/g, (_, i) => `<code>${codes[+i]}</code>`)
     return restoreMath(s)
   }

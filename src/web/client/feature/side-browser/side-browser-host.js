@@ -1,6 +1,7 @@
 // 侧边浏览器宿主：把 GUI 形态的浏览器挂到 #side-browser（#chat-area 右列），并注册 inline 卡。
-//   · GUI 形态组件在同目录 side-browser.js（FloriaSideBrowser），结构/配色对照 SubPj6-FloriaGUI；
-//   · 挂载 #side-browser，仅 chat 模式可见（applySbMode 调 syncSideBrowserMode）；
+//   · GUI 形态组件由 SubPj5 包构建为 /browser/floria-side-browser.iife.js（window.FloriaSideBrowser，
+//     先于 /app.js 载入），结构/配色对照 SubPj6-FloriaGUI；
+//   · 挂载 #side-browser；
 //   · 注册 inline 卡 instanceId=floria-side-browser：open/load/page 等命令经 cardBus 暴露给 @ 提及派发器；
 //   · Config/tabs.json 的内部页声明由组件自读，宿主只给 configUrl；
 //   · 顶栏 #browser-btn 开合浏览器。
@@ -57,8 +58,8 @@ import { isGlobalLabel } from '../engine/ext-runtime.js'
         // 项目级 backend（Pj15 类纯服务器项目可能无 index.html）：命中即给「<项目名>」入口，
         // 否则有静态单页时给 index.html。探测在项目无后端时只是快速 404。
         return detectProjectBackend(label).then((backendName) => {
-          // 已有预览卡时不再追加项目级 backend 入口：卡与项目后端常指向同一编辑器（如 Pj18 的 PDF），
-          // 双入口会让同内容被识别两次。纯后端项目（无卡，如 Pj15）仍保留「<项目 label>」入口。
+          // 项目已有预览卡时不再追加项目级 backend 入口（卡本身可直达后端，避免重复磁贴）；
+          // 无卡的项目（纯后端）才补一个「<项目 label>」入口。
           if (backendName && !links.length) {
             links.push({
               name: label,
@@ -90,8 +91,9 @@ import { isGlobalLabel } from '../engine/ext-runtime.js'
 
   function homeLinks() {
     const links = [FILES_LINK]
-    const s = findSession(live.curUuid)
-    const label = s && typeof s.projectLabel === 'string' ? s.projectLabel : ''
+    // 起始页磁贴跟随项目选择器；项目选择器为「全局（默认）」时回退到当前会话所属项目。
+    // 仅当会话本身也属全局（sessionProject 为空）时才只留「文件」。
+    const label = state.workProj || state.sessionProject || ''
     if (!label || isGlobalLabel(label)) return links
     const hit = previewLinksCache.get(label)
     if (hit && Date.now() - hit.at < PREVIEW_LINKS_TTL) return links.concat(hit.links)
@@ -114,15 +116,33 @@ import { isGlobalLabel } from '../engine/ext-runtime.js'
     btn.title = on ? '收起侧边浏览器' : '侧边浏览器'
   }
 
-  // 仅 chat 模式在场：work 模式的右栏/下沉区有自己的卡，不叠加侧边浏览器。
-  function syncSideBrowserMode(workOn) {
-    if (sideBrowserCtl) sideBrowserCtl.setSuppressed(!!workOn)
+  // 侧栏浏览器与插件/管理页互斥：只在会话卡或编辑卡在场时显示；全局空态、插件页、管理卡、项目预览
+  // 一律 suppress（保留 open 状态，回到会话/编辑卡自动恢复）。
+  function syncSideBrowserScope(opts) {
+    if (!sideBrowserCtl) return
+    const shown = state.wkMainTab === 'file' && !!state.workFile
+      ? 'file'
+      : state.wkMainTab === 'plugins' ? 'plugins' : 'chat'
+    // #preview 路由本身就是「在侧栏浏览器打开项目预览」，强制放行。
+    const force = !!(opts && opts.forceShow)
+    const allow = force || (!state.mgr && !state.preview && shown !== 'plugins' &&
+      (shown === 'file' || !!state.currentHash))
+    sideBrowserCtl.setSuppressed(!allow)
+  }
+
+  // 项目切换后重渲起始页磁贴（缓存按 label 分键，refreshHome 只清签名重取）。
+  function refreshSideBrowserHome() {
+    try { if (sideBrowserCtl) sideBrowserCtl.refreshHome() } catch { /* 未挂载时忽略 */ }
   }
 
   function initSideBrowser() {
     const box = sideBrowserBox()
-    if (!box || sideBrowserCtl || typeof FloriaSideBrowser === 'undefined') return
-    sideBrowserCtl = FloriaSideBrowser.mount(box, {
+    if (!box || sideBrowserCtl) return
+    const sideBrowserApi = window.FloriaSideBrowser
+    if (!sideBrowserApi || typeof sideBrowserApi.mount !== 'function') {
+      throw new Error('侧边浏览器组件未加载：window.FloriaSideBrowser 缺失（检查 /browser/floria-side-browser.iife.js 是否先于 /app.js 载入）')
+    }
+    sideBrowserCtl = sideBrowserApi.mount(box, {
       ns: SIDE_BROWSER_INSTANCE,
       appOrigin: location.origin,
       configUrl: '/browser/Config/tabs.json',
@@ -151,12 +171,17 @@ import { isGlobalLabel } from '../engine/ext-runtime.js'
     })
     const btn = document.getElementById('browser-btn')
     if (btn) {
-      btn.innerHTML = FloriaSideBrowser.PANEL_LEFT
+      btn.innerHTML = sideBrowserApi.PANEL_LEFT
       btn.addEventListener('click', () => {
         sideBrowserCtl.toggle()
         syncBrowserButton()
       })
     }
     syncBrowserButton()
-    syncSideBrowserMode(state.sbMode === 'work')
   }
+
+export {
+  initSideBrowser,
+  refreshSideBrowserHome,
+  syncSideBrowserScope,
+}

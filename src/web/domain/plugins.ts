@@ -3,9 +3,9 @@ import { join } from 'node:path'
 import { isCustomizationDirEnabled } from '../../utils/customizationToggle.js'
 import { isDir, readJsonObject } from '../core/utils.js'
 
-function parseSkillFrontmatter(text: string): { name: string; description: string; repo: string } {
+function parseSkillFrontmatter(text: string): { name: string; description: string; repo: string; icon: string } {
   const m = /^---\r?\n([\s\S]*?)\r?\n---/.exec(text)
-  const out = { name: '', description: '', repo: '' }
+  const out = { name: '', description: '', repo: '', icon: '' }
   if (!m) return out
   for (const line of m[1].split(/\r?\n/)) {
     const i = line.indexOf(':')
@@ -15,6 +15,7 @@ function parseSkillFrontmatter(text: string): { name: string; description: strin
     if (key === 'name') out.name = val
     else if (key === 'description') out.description = val
     else if (key === 'repo' || key === 'repository') out.repo = val.replace(/^['"]|['"]$/g, '')
+    else if (key === 'icon') out.icon = val.replace(/^['"]|['"]$/g, '')
   }
   return out
 }
@@ -32,6 +33,7 @@ export function readSkillDir(skillsDir: string): Array<Record<string, unknown>> 
       n: fm.name || e.name,
       d: fm.description,
       repo: fm.repo,
+      icon: fm.icon,
       inst: 1,
       k: e.name,
       en: isCustomizationDirEnabled(dir) ? 1 : 0,
@@ -64,6 +66,7 @@ export function readPluginDir(pluginsDir: string): Array<Record<string, unknown>
       n: String(m.name || e.name),
       d: String(m.description || ''),
       v: String(m.version || ''),
+      icon: typeof m.icon === 'string' ? m.icon : '',
       repo,
       inst: 1,
       k: e.name,

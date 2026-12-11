@@ -1,220 +1,344 @@
-// @ 提及 / 引用令牌的纯符号层（2026-10-10 自 inputbar/mention.js 下移为 core 叶子）：6 个令牌正则 +
-// splitSessionToken + 4 个 chip-html 构造器 + 其所需的 2 个图标常量。core/markdown.js 渲染内联 chip 只
-// 需此层——原先直连 inputbar/mention.js 使 core→feature 成环（SCC 27 模块），本层断开该边。
+// @ 提及 / 引用 / 拖拽条目的唯一源码格式（2026-12-11 用户定案）：**标准 Markdown 链接**。
+//   本地文件 `[名.md:12-20](路径.md#L12-L20)`、网络地址 `[文字](https://…)`、
+//   应用内引用 `[显示文字](floria:<kind>/<payload>)`——session/plugin/skill/dir/pj15/quote(reply|pdf)。
+// 图标不另存字段：一律由链接地址推导（floria: scheme → 图标；本地文件按扩展名）。
+// 显示文字只取方括号内，链接地址永不上屏；百分号编码只留在 href 里，展示层解码。
+// 旧令牌（[插件:X] / [会话:X|sid] / [@文件:…] / [@引用…] / [@Pj15:…]）**彻底废弃**，不再解析。
 // 纯函数、无状态、无连接、无订阅（§12 core 叶子准入）：可被任意层依赖。唯一手改处，web/app.js 为生成物。
 
 import { I, fileIcon } from './icons.js'
 import { esc } from './util.js'
 /* @module core/mention-syntax.js */
-  const MENTION_PLUGIN_RE = /\[插件:([^\]]+)\]/g
-  const MENTION_SESSION_RE = /\[会话:([^\]]+)\]/g
-  // @ 提及 icon（2026-09-28 换 dsh v0.2.0-rc.1 产品图标集，16 描线/currentColor；旧 24 手绘那套作废）。
-  // 语义与 dsh 一致：会话=ChatLines、插件=PluginPinwheel、技能=Skill、目录=FolderClose、文件=Browse
-  // ——与 + 浮窗行图标同源（同一批 I.* 常量），两处不得分叉。
+  // @mirror:ref-begin scheme
+  const REF_SCHEME = 'floria:'
+  // @mirror:ref-end scheme
   const MENTION_SESSION_ICON = I.dshChat
-  // 目录 / 文件引用令牌（2026-09-26）：令牌 [@目录:路径] / [@文件:路径] 与上传附件占位 [文件:<路径>]
-  // 刻意不同名：后者会被 messages.js 的附件卡片链（userFilesHtml/userBodyHtml）剥走，同名会吞掉 @ chip。
-  // 路径里允许出现 `]`（Windows 文件名唯一禁用的是 `\ / : * ? " < > |`），而 `]` 正是令牌收口符 ⇒
-  // 不转义会把令牌提前截断（2026-10-25 用户实报：`[@文件:…_[1617+第5组+…] 1(1).pdf]` 只渲前半截，
-  // 后面 `1(1).pdf]` 裸露成黑字）。转义符用 `\`（Windows 路径不可能含它）：`\`→`\\`、`]`→`\]`。
-  // 正则 `(?:[^\]\\\n]|\\.)+` 认两种字符；旧令牌不含反斜杠 ⇒ 同一正则原样兼容，不引入双语法。
-  const MENTION_PATH_RE = /\[@(目录|文件):((?:[^\]\\\n]|\\.)+)\]/g
-  // 选中引用令牌（2026-09-28，inputbar/quote.js 产出）：`[@引用:<路径>#L12-L20]`——**只给位置**，
-  // 模型自己 Read 该文件（与 `[文件:]` 上传占位、`[@文件:]` 路径 chip 都不同名，三者互不吞）。
-  // 无行号（拿不到原文行偏移的文件）退化为 `[@引用:<路径>]`。MENTION_PATH_RE 只认「目录|文件」，
-  // 不会抢「引用」。
-  const QUOTE_REF_RE = /\[@引用:([^\]#]+?)(?:#L(\d+)-L?(\d+))?\]/g
-  // 回复引用令牌（2026-09-28，同由 inputbar/quote.js 产出）：回复不属于任何文件、没有位置可查 ⇒
-  // **原文必须进消息**（模型直接读到，以普通正文给出），进令牌的只是**锚点行**——`[@引用回复:<第N条>|<标题>]`。
-  // 2026-10-21 起渲染侧（inputbar/mention.js quoteBodiesAsMarkdown）把原文块折成令牌的**第三个字段**
-  // `[@引用回复:<第N条>|<标题>|<百分号编码原文>]`：气泡里「图标 + 原文」合成一枚蓝色引用胶囊（用户定案：
-  // 不要「引用自…」字样，用引用的真实文本替换）。百分号编码是必需的——mdInline 在令牌替换之前先跑
-  // 粗体/斜体/代码/链接/裸 URL，原文若原样夹带这些记号会被就地改写（*、~、反引号、括号等）。
-  // 第三段省略 = 旧消息/纯锚点，退回来源标签形态。形态与 `[@引用:]`、`[@目录|文件:]` 互不吞。
-  const QUOTE_REPLY_RE = /\[@引用回复:(\d+)\|([^\]|]*)(?:\|([^\]]*))?\]/g
-  // PDF 引用令牌（2026-09-28，同由 inputbar/quote.js 经 floria-quote-open 产出）：`[@引用PDF:<路径>#p7]`。
-  // PDF **没有行号**（Read 工具用 pages 参数，>10 页必须传），故位置粒度 = **路径 + 页码**（跨页 `#p7-9`，
-  // 无页码退化纯路径）——与 `[@引用:]`（行号语义）刻意分家，混用会误导模型。
-  // 第三段同回复引用 = 渲染侧折进来的百分号编码原文（2026-10-21）；省略 = 纯锚点。
-  const QUOTE_PDF_RE = /\[@引用PDF:([^\]#|]+?)(?:#p(\d+)(?:-p?(\d+))?)?(?:\|([^\]]*))?\]/g
-  const MENTION_FILE_ICON = I.dshFile
-
-  // 令牌形态解析（会话令牌可带 sid：`标题|sid`，@ 提及 chip 序列化产出，CLI 侧按它精确寻址——
-  // 见 src/utils/sessionAddressing.ts）。渲染一律只显示标题，sid 是给工具用的寻址键。
-  function splitSessionToken(v) {
-    const i = String(v).indexOf('|')
-    return i >= 0 ? { title: String(v).slice(0, i), sid: String(v).slice(i + 1) } : { title: String(v), sid: '' }
+  // 插件/技能 chip 的图标：优先条目自声明图标（feature 层注入），未声明回落通用字形。
+  // @mirror:ref-begin icon-resolver
+  let refIconResolver = null
+  function setRefIconResolver(fn) { refIconResolver = typeof fn === 'function' ? fn : null }
+  function customRefIcon(kind, name) {
+    if (!refIconResolver) return ''
+    try { return refIconResolver(kind, name) || '' } catch (_) { return '' }
   }
+  // @mirror:ref-end icon-resolver
 
-  // 路径令牌的转义/解码 + 唯一序列化口（@ 插入与「+」直选共用，禁各自拼字符串）。
-  // 解码只认 `\X` → `X`：序列化侧保证反斜杠本身也成对转义，故不会误吞真实字符。
+  // ---------- md 链接文字 / 地址的转义 ----------
+  // 链接文字里的 `\` 与 `]` 是 md 语法字符，按 CommonMark 反斜杠转义；展示端还原。
+  function escapeMdLabel(s) {
+    return String(s == null ? '' : s).replace(/\\/g, '\\\\').replace(/\]/g, '\\]')
+  }
+  // @mirror:ref-begin unescape-label
+  function unescapeMdLabel(s) {
+    return String(s == null ? '' : s).replace(/\\(.)/g, '$1')
+  }
+  // @mirror:ref-end unescape-label
+  // 地址字段的最小转义：只编码会拆坏 md 链接的字符（空格/括号/尖括号），中文与 `/` 原样保留，
+  // 源码与模型侧都能直接读到真实路径。
+  function encLoose(s) {
+    return String(s == null ? '' : s).replace(/[ ()<>&#%+]/g, (c) => encodeURIComponent(c))
+  }
+  function encPath(p) {
+    return String(p == null ? '' : p).split('/').map(encLoose).join('/')
+  }
+  // @mirror:ref-begin dec-path
+  function decPath(p) {
+    return String(p == null ? '' : p).split('/').map((s) => {
+      try { return decodeURIComponent(s) } catch (_) { return s }
+    }).join('/')
+  }
+  // @mirror:ref-end dec-path
+  function mdLink(label, url) {
+    return `[${escapeMdLabel(label)}](${url})`
+  }
+  // 路径字段的转义/解码（调用方自行决定是否内联进 URL）。
   function escapeMentionPath(p) {
     return String(p == null ? '' : p).replace(/\\/g, '\\\\').replace(/\]/g, '\\]')
   }
   function unescapeMentionPath(p) {
     return String(p == null ? '' : p).replace(/\\(.)/g, '$1')
   }
-  function mentionPathToken(p, ptype) {
-    return `[@${ptype === 'dir' ? '目录' : '文件'}:${escapeMentionPath(p)}]`
+
+  // ---------- 链接构造（唯一序列化口集合） ----------
+  function sessionLink(title, sid) {
+    return mdLink(title || '未命名会话', `${REF_SCHEME}session/${sid ? encLoose(sid) : ''}`)
   }
-  // 文件引用的统一形态 = 标准 Markdown 行内链接：[`文件名`](路径)。目录仍用令牌。
-  // 名字含 md 链接语法无法表达/会拆坏链接的字符（`]`、反引号）时退回令牌形态——两种形态渲成同一 chip。
-  // 所有「把文件引用塞进正文」的入口（@ 选择 / 上传文件 / 右键「使用 AI 编辑」/ 编辑区选区引用）都走这一处。
-  // 行范围（l0/l1，2026-11-26）只进 URL：`路径#L12-L20`（parseFileLink 单真源已认），
-  // 链接文字恒为文件名——chip 显示名 `名:12-20` 由 fileLinkLabel / mdInline 统一拼，文字自带行号会重复。
+  function pluginLink(name) {
+    return mdLink(name, `${REF_SCHEME}plugin/${encLoose(name)}`)
+  }
+  function skillLink(name) {
+    return mdLink(name, `${REF_SCHEME}skill/${encLoose(name)}`)
+  }
+  function dirLink(path) {
+    const base = String(path || '').split('/').pop() || path
+    return mdLink(base, `${REF_SCHEME}dir/${encPath(path)}`)
+  }
+  // Pj15 媒体条目：`[标题](floria:pj15/<label>/<id>?kind=&path=&title=)`。
+  function pj15Link(f) {
+    const label = (f && f.title) || (f && f.id) || '媒体'
+    // 查询串手工拼：只做最小转义，中文路径原样可读；解析仍走 URLSearchParams（兼容 % 与 +）。
+    const parts = ['kind=' + encLoose((f && f.kind) || 'file')]
+    if (f && f.path) parts.push('path=' + encLoose(f.path))
+    if (f && f.title) parts.push('title=' + encLoose(f.title))
+    return mdLink(label, `${REF_SCHEME}pj15/${encLoose((f && f.label) || '')}/${encLoose((f && f.id) || '')}?${parts.join('&')}`)
+  }
+  // 回复引用：折叠形态 = 单枚 md 链接，原文放在地址的 body 字段（发送前由 unfoldQuoteBodies 还原成
+  // 引用块 + 锚点）。链接文字 = 原文单行化；无原文退「引用自…」。
+  function quoteReplyLink(idx, title, body) {
+    // title 最小转义保持可读；body 必须全量编码（可能含换行/&/#/括号）。
+    let q = 'title=' + encLoose(title || '')
+    if (body) q += '&body=' + encodeURIComponent(String(body)).replace(/['()*!~]/g, (c) => '%' + c.charCodeAt(0).toString(16).toUpperCase())
+    // 链接文字恒为来源标签：原文只在地址的 body 字段里（显示与发送都由它还原），
+    // 避免原文里的 md 记号在行内渲染阶段被改写。
+    const label = `引用自「${title || '本会话'}」· 第 ${Number(idx) || 0} 条回复`
+    return mdLink(label, `${REF_SCHEME}quote/reply/${Number(idx) || 0}?${q}`)
+  }
+  function quotePdfLink(path, p0, p1, body) {
+    const name = String(path || '').split('/').pop()
+    const pages = p0 ? ' · 第 ' + p0 + (p1 && p1 !== p0 ? '-' + p1 : '') + ' 页' : ''
+    const parts = []
+    if (p0) parts.push('p0=' + p0)
+    if (p1) parts.push('p1=' + p1)
+    if (body) parts.push('body=' + encodeURIComponent(String(body)).replace(/['()*!~]/g, (c) => '%' + c.charCodeAt(0).toString(16).toUpperCase()))
+    // 同回复引用：链接文字只放来源标签，原文进 body 字段。
+    const label = `引用自 ${name}${pages}`
+    return mdLink(label, `${REF_SCHEME}quote/pdf/${encPath(path)}${parts.length ? '?' + parts.join('&') : ''}`)
+  }
+  // 文件引用的统一形态 = 标准 Markdown 行内链接：[`文件名`](路径#L12-L20)。
+  // 链接文字用行内代码包裹，避免文件名里的 md 记号被行内渲染改写；URL 用 encodeURI（括号再补编码）。
   function fileLinkMarkdown(p, l0, l1) {
     const s = String(p == null ? '' : p)
     const base = s.split('/').pop()
     const range = l0 ? `${l0}${l1 && l1 !== l0 ? '-' + l1 : ''}` : ''
-    if (!base || /[\]`]/.test(s)) return range ? `[@引用:${escapeMentionPath(s)}#L${l0}-${l1 || l0}]` : mentionPathToken(s, 'file')
-    const url = encodeURI(s).replace(/\(/g, '%28').replace(/\)/g, '%29') + (range ? '#L' + range : '')
-    return '[\u0060' + base + '\u0060](' + url + ')'
+    if (!base) return ''
+    // 只编码会拆坏 md 链接/片段语义的字符（空格/括号/尖括号/#/&/%）；中文原样保留。
+    const url = s.replace(/[ ()<>&#%]/g, (c) => encodeURIComponent(c)) + (range ? '#L' + range : '')
+    return '[\u0060' + escapeMdLabel(base) + '\u0060](' + url + ')'
   }
-  // PDF 引用的来源链接（2026-11-26）：位置粒度 = 路径 + 页码，URL 用 `#p7` / `#p7-9`（parseFileLink 只取
-  // fragment 前的路径，页码靠文字呈现；与 `[@引用PDF:]` 旧令牌同一粒度，混用不误导）。
+  // PDF 引用的来源链接：位置粒度 = 路径 + 页码（`#p7` / `#p7-9`）。
   function pdfLinkMarkdown(p, p0, p1) {
     const s = String(p == null ? '' : p)
     const base = s.split('/').pop() || s
     const pages = p0 ? ` · 第 ${p0}${p1 && p1 !== p0 ? '-' + p1 : ''} 页` : ''
-    const url = encodeURI(s).replace(/\(/g, '%28').replace(/\)/g, '%29') + (p0 ? `#p${p0}${p1 && p1 !== p0 ? '-' + p1 : ''}` : '')
-    return '[\u0060' + base + pages + '\u0060](' + url + ')'
+    const url = s.replace(/[ ()<>&#%]/g, (c) => encodeURIComponent(c)) + (p0 ? `#p${p0}${p1 && p1 !== p0 ? '-' + p1 : ''}` : '')
+    return '[\u0060' + escapeMdLabel(base + pages) + '\u0060](' + url + ')'
   }
-  // 引用原文的 Markdown 形态（2026-11-26 用户定案「文件相关的引用全部回归 md」）：逐行引用块。
+  // 引用原文的 Markdown 形态：逐行引用块（发给模型的原文必须可读）。
   function quoteBlockMarkdown(text) {
     return String(text == null ? '' : text).replace(/\r\n/g, '\n').replace(/\s+$/, '')
       .split('\n').map((l) => (l ? '> ' + l : '>')).join('\n')
   }
 
-  // chip HTML（name 为已转义文本：mdInline/addUser 入口已 esc，这里不再二次转义）
-  // 消息内渲染=透明胶囊（无图标），仅保留名称文本（用户要求「只要一个白色浮窗似的胶囊」→ 透明胶囊）
-  // 路径 chip 额外包一层 .mc-t：长路径在胶囊内省略号收口（inline-flex 直挂文本无法 text-overflow）
-  // 2026-10-24 用户定案「发送后的引用 UI 要与底栏一致」：气泡侧三种 chip（路径/会话/插件）
-  // 一律 = 图标 + 蓝字（与底栏 .mention 同构），不再有边框胶囊/等宽灰字/无图标形态。
-  function mentionChipHtml(kind, name, ptype) {
-    if (kind === 'path') {
-      // chip 只显示**末段文件名**，全路径进 title：长路径前缀会把真正要看的文件名挤出可视区
-      // （2026-10-25 用户实测：宽 180px 的胶囊只剩「@20261013120000-形…」）。
-      const full = unescapeMentionPath(name)
-      const base = full.split('/').pop()
-      // 展示不带头部 @（2026-10-26 用户定案「引用的文本应该过滤掉艾特这个字符」）：
-      // @ 只是输入侧唤出提及的手势字符，落地文本里它既不参与令牌解析也不属文件名。
-      const label = base
-      const icon = ptype === 'dir' ? I.dshFolder : fileIcon(full)
-      // data-m* = 链接凭据（2026-11-08 单击跳转）：path/name 为令牌原文（name 已 esc），
-      // 派发器 feature/mention-nav.js 据此解析项目与相对路径，不在渲染层做业务判断。
-      // 右键（chat/messages/msg-actions.js）= 在资源管理器打开 / 复制文件路径 / 使用 AI 编辑，
-      // 不在 chip 内嵌悬停按钮（悬停图标会挤占文件名宽度且误触）。
-      return `<span class="mention-chip m-path" title="${full}" data-mjump="path" data-mname="${name}" data-mptype="${ptype === 'dir' ? 'dir' : 'file'}"><span class="mc-ic">${icon}</span><span class="mc-t">${label}</span></span>`
+  // ---------- 地址 → 引用类型（唯一解析口；图标由它推导） ----------
+  // @mirror:ref-begin parse-ref
+  function parseRefUrl(url) {
+    const u = String(url == null ? '' : url)
+    if (!u.startsWith(REF_SCHEME)) return null
+    const rest = u.slice(REF_SCHEME.length)
+    const qi = rest.indexOf('?')
+    const head = qi >= 0 ? rest.slice(0, qi) : rest
+    const qs = qi >= 0 ? rest.slice(qi + 1) : ''
+    let q = null
+    try { q = new URLSearchParams(qs) } catch (_) { q = null }
+    const seg = head.split('/')
+    const kind = seg[0]
+    if (kind === 'session') return { kind: 'session', sid: decPath(seg.slice(1).join('/')) }
+    if (kind === 'plugin') return { kind: 'plugin', name: decPath(seg.slice(1).join('/')) }
+    if (kind === 'skill') return { kind: 'skill', name: decPath(seg.slice(1).join('/')) }
+    if (kind === 'dir') return { kind: 'dir', path: decPath(seg.slice(1).join('/')) }
+    if (kind === 'pj15') {
+      return {
+        kind: 'pj15',
+        ref: decPath(seg[1] || '') + '/' + decPath(seg[2] || ''),
+        ekind: (q && q.get('kind')) || 'file',
+        path: (q && q.get('path')) || '',
+        title: (q && q.get('title')) || '',
+      }
     }
-    if (kind === 'session') {
-      const title = splitSessionToken(name).title
-      return `<span class="mention-chip m-session" data-mjump="session" data-mname="${name}"><span class="mc-ic">${MENTION_SESSION_ICON}</span><span class="mc-t">${title}</span></span>`
+    if (kind === 'quote' && seg[1] === 'reply') {
+      return {
+        kind: 'quote', qkind: 'reply', idx: Number(seg[2]) || 0,
+        title: (q && q.get('title')) || '', body: (q && q.get('body')) || '',
+      }
     }
-    return `<span class="mention-chip m-plugin" data-mjump="plugin" data-mname="${name}"><span class="mc-ic">${I.dshPlugin}</span><span class="mc-t">${name}</span></span>`
+    if (kind === 'quote' && seg[1] === 'pdf') {
+      return {
+        kind: 'quote', qkind: 'pdf', path: decPath(seg.slice(2).join('/')),
+        p0: Number(q && q.get('p0')) || 0,
+        p1: Number(q && q.get('p1')) || 0,
+        body: (q && q.get('body')) || '',
+      }
+    }
+    return null
   }
+  // @mirror:ref-end parse-ref
 
-  // 引用原文编码（2026-10-21）：原文要挤进令牌的一行字段，必须先抹掉会被 mdInline 预处理的记号
-  // （粗体/斜体 `*`、删除线 `~`、行内代码反引号、图片/链接括号、裸 URL 的 `:/`、以及会被 esc 改写的 `'`）。
-  // encodeURIComponent 本身不含 `'()*!~`，逐个补编码；解码失败（旧令牌/手改文本）原样返回，不丢内容。
-  const quoteEscChars = /['()*!~]/g
-  function encodeQuoteBody(s) {
-    return encodeURIComponent(String(s == null ? '' : s))
-      .replace(quoteEscChars, (c) => '%' + c.charCodeAt(0).toString(16).toUpperCase())
+  // ---------- 渲染：引用链接 → chip（图标由解析结果推导，地址永不上屏） ----------
+  // 契约：text = **已 HTML 转义且已 md 转义**的链接文字（mdInline 的 s 或 refChipDom 的 esc(text)）。
+  // 标签原样入 HTML；只有从 URL 解码出的字段（body/title/name/path）才在这里 esc。
+  // @mirror:ref-begin ref-chip
+  function refChipHtml(url, text) {
+    const r = parseRefUrl(url)
+    if (!r) return ''
+    const shown = collapse(unescapeMdLabel(text))
+    if (r.kind === 'session') {
+      const label = shown || '未命名会话'
+      return `<span class="mention-chip m-session" data-mjump="session" data-msid="${esc(r.sid)}" title="${label}"><span class="mc-ic">${MENTION_SESSION_ICON}</span><span class="mc-t">${label}</span></span>`
+    }
+    if (r.kind === 'plugin' || r.kind === 'skill') {
+      const icon = customRefIcon(r.kind, r.name) || (r.kind === 'skill' ? I.dshSkill : I.dshPlugin)
+      const label = shown || esc(r.name)
+      return `<span class="mention-chip m-plugin" data-mjump="plugin" data-mname="${esc(r.name)}" title="${label}"><span class="mc-ic">${icon}</span><span class="mc-t">${label}</span></span>`
+    }
+    if (r.kind === 'dir') {
+      const label = shown || esc(String(r.path).split('/').pop())
+      return `<span class="mention-chip m-path" data-mjump="path" data-mname="${esc(r.path)}" data-mptype="dir" title="${esc(r.path)}"><span class="mc-ic">${I.dshFolder}</span><span class="mc-t">${label}</span></span>`
+    }
+    if (r.kind === 'pj15') {
+      const label = shown || esc(r.title || String(r.path || r.ref).split('/').pop())
+      const icon = r.ekind === 'dir' ? I.dshFolder : fileIcon(r.path || r.ref)
+      return `<span class="mention-chip m-path m-pj15" data-pj15="${esc(r.ref)}" title="${esc(r.path || r.ref)}"><span class="mc-ic">${icon}</span><span class="mc-t">${label}</span></span>`
+    }
+    if (r.kind === 'quote' && r.qkind === 'reply') {
+      const where = `引用自「${r.title || '本会话'}」· 第 ${r.idx} 条回复`
+      const body = esc(String(r.body || '').replace(/\s+/g, ' ').trim())
+      return `<span class="mention-chip m-ref${body ? ' m-quote' : ''}" data-qjump="reply" data-qidx="${r.idx}" title="${esc(where)}（点击跳转）"><span class="mc-ic">${MENTION_SESSION_ICON}</span><span class="mc-t">${body || esc(where)}</span></span>`
+    }
+    if (r.kind === 'quote' && r.qkind === 'pdf') {
+      const name = String(r.path || '').split('/').pop()
+      const pages = r.p0 ? ' · 第 ' + r.p0 + (r.p1 && r.p1 !== r.p0 ? '-' + r.p1 : '') + ' 页' : ''
+      const where = `引用自 ${name}${pages}`
+      const body = esc(String(r.body || '').replace(/\s+/g, ' ').trim())
+      return `<span class="mention-chip m-ref${body ? ' m-quote' : ''}" data-qjump="file" data-qpath="${esc(r.path)}" data-ql0="${r.p0 || ''}" title="${esc(where)}"><span class="mc-ic">${fileIcon(r.path)}</span><span class="mc-t">${body || esc(where)}</span></span>`
+    }
+    return ''
   }
-  function decodeQuoteBody(s) {
-    const raw = String(s == null ? '' : s)
-    if (!raw) return ''
-    try { return decodeURIComponent(raw) } catch (_) { return raw }
+  // @mirror:ref-end ref-chip
+  // DOM 版：variant='input' = 底栏输入栏 chip（类名 `.mention` + `.m-ic/.m-nm`，与 @ 落地件完全同观感）；
+  // 缺省 = 消息区 chip（复用 refChipHtml 的 `.mention-chip` 结构）。同一解析，两处只差外壳类名。
+  function refChipDom(url, text, opts) {
+    const r = parseRefUrl(url)
+    if (!r) return null
+    const shown = collapse(unescapeMdLabel(text))
+    if (opts && opts.variant === 'input') return inputChipDom(r, shown)
+    const tmp = document.createElement('span')
+    tmp.innerHTML = refChipHtml(url, esc(text)) // 输入的是文档原文：先 HTML 转义再交给同一构造器
+    return tmp.firstElementChild
   }
+  function inputChipDom(r, shown) {
+    const chip = document.createElement('span')
+    chip.className = 'mention'
+    let icon = ''
+    let label = shown
+    let title = ''
+    if (r.kind === 'session') {
+      chip.dataset.kind = 'session'
+      chip.dataset.name = shown
+      if (r.sid) chip.dataset.sid = r.sid
+      icon = MENTION_SESSION_ICON
+    } else if (r.kind === 'plugin' || r.kind === 'skill') {
+      chip.dataset.kind = r.kind
+      chip.dataset.name = r.name
+      icon = customRefIcon(r.kind, r.name) || (r.kind === 'skill' ? I.dshSkill : I.dshPlugin)
+    } else if (r.kind === 'dir') {
+      chip.dataset.kind = 'path'
+      chip.dataset.name = r.path
+      chip.dataset.ptype = 'dir'
+      icon = I.dshFolder
+      label = shown || String(r.path).split('/').pop()
+    } else if (r.kind === 'pj15') {
+      chip.dataset.kind = 'path'
+      chip.dataset.name = (r.path || r.ref).replace(/\\/g, '/')
+      chip.dataset.ptype = r.ekind === 'dir' ? 'dir' : 'file'
+      icon = r.ekind === 'dir' ? I.dshFolder : fileIcon(r.path || r.ref)
+      label = shown || String(r.path || r.ref).split('/').pop()
+    } else if (r.kind === 'quote' && r.qkind === 'reply') {
+      const body = String(r.body || '').replace(/\s+/g, ' ').trim()
+      chip.className = 'mention ref' + (body ? ' m-quote' : '')
+      chip.dataset.qjump = 'reply'
+      chip.dataset.qidx = String(r.idx)
+      icon = MENTION_SESSION_ICON
+      label = body || `引用自「${r.title || '本会话'}」· 第 ${r.idx} 条回复`
+      title = `引用自「${r.title || '本会话'}」· 第 ${r.idx} 条回复`
+    } else if (r.kind === 'quote' && r.qkind === 'pdf') {
+      const body = String(r.body || '').replace(/\s+/g, ' ').trim()
+      const name = String(r.path || '').split('/').pop()
+      const pages = r.p0 ? ' · 第 ' + r.p0 + (r.p1 && r.p1 !== r.p0 ? '-' + r.p1 : '') + ' 页' : ''
+      chip.className = 'mention ref' + (body ? ' m-quote' : '')
+      chip.dataset.qjump = 'file'
+      chip.dataset.qpath = r.path
+      chip.dataset.ql0 = String(r.p0 || '')
+      icon = fileIcon(r.path)
+      label = body || `引用自 ${name}${pages}`
+      title = `引用自 ${name}${pages}`
+    } else {
+      return null
+    }
+    if (title) chip.title = title
+    const ic = document.createElement('span')
+    ic.className = 'm-ic'
+    ic.innerHTML = icon
+    const nm = document.createElement('span')
+    nm.className = 'm-nm'
+    nm.textContent = label
+    chip.appendChild(ic)
+    chip.appendChild(nm)
+    return chip
+  }
+  // @mirror:ref-begin collapse
+  function collapse(s) { return String(s == null ? '' : s).replace(/\s+/g, ' ').trim() }
+  // @mirror:ref-end collapse
 
-  // ---------- 引用原文块 ⇄ 折叠令牌（唯一真源）----------
-  // 块形态（模型侧/旧消息）：`[@引用回复:idx|标题]\n原文\n[/引用回复]`。
-  // 折叠形态（渲染侧/底栏 doc）：`[@引用回复:idx|标题|<百分号编码原文>]`——单行，可整体装饰成一枚胶囊。
-  // 底栏 doc 存折叠形态（chip 即所见），**发送时 unfoldQuoteBodies 还原块形态**，模型读到的仍是原文。
-  const QUOTE_REPLY_BODY_RE = /\[@引用回复:(\d+)\|([^\]]*)\]([\s\S]*?)\[\/引用回复\]/g
-  const QUOTE_PDF_BODY_RE = /(\[@引用PDF:[^\]]*\])([\s\S]*?)\[\/引用PDF\]/g
-  const QUOTE_REPLY_FOLDED_RE = /\[@引用回复:(\d+)\|([^\]|\n]*)\|([^\]\n]*)\]/g
-  const QUOTE_PDF_FOLDED_RE = /\[@引用PDF:([^\]|]+)\|([^\]\n]*)\]/g
-  // 块 → 折叠。收尾令牌不保证独占一行（退格/编辑会把它与正文并到同行），故用非贪婪全量捕获。
-  // **折叠后严禁补换行**（2026-10-24 用户实报「引用发送后后面总有莫名其妙的换行」）：mdHtml 按行
-  // 拆段、行间落 <br>，块形态里锚点/原文/收尾三行只服务于模型；渲染侧整块折成一枚行内胶囊，
-  // 用户话术必须紧接胶囊流动（补 \n 会变成紧跟在胶囊后的额外 <br>）。
-  function foldQuoteBodies(text) {
-    const clean = (body) => String(body == null ? '' : body).replace(/^\s+|\s+$/g, '')
-    const withBody = (token, body) => token.replace(/\]$/, '|' + encodeQuoteBody(clean(body)) + ']')
-    return String(text || '')
-      .replace(QUOTE_REPLY_BODY_RE, (m, idx, title, body) => withBody(`[@引用回复:${idx}|${title}]`, body))
-      .replace(QUOTE_PDF_BODY_RE, (m, token, body) => withBody(token, body))
-  }
-  // 折叠 → 块（发送口）：底栏 doc 的折叠胶囊在这里还原成模型可读的原文块。
+  // ---------- 发送口：折叠链接 → 引用块 + 锚点（模型读原文，不是百分号编码） ----------
   function unfoldQuoteBodies(text) {
     return String(text || '')
-      .replace(QUOTE_REPLY_FOLDED_RE, (m, idx, title, bodyEnc) => {
-        const body = decodeQuoteBody(bodyEnc)
-        return body ? `[@引用回复:${idx}|${title}]\n${body}\n[/引用回复]` : m
+      .replace(/\[((?:\\.|[^\]\\])*)\]\(floria:quote\/reply\/(\d+)\?([^)\s]*)\)/g, (m, _label, idx, qs) => {
+        let q
+        try { q = new URLSearchParams(qs) } catch (_) { q = null }
+        const body = (q && q.get('body')) || ''
+        const title = (q && q.get('title')) || ''
+        const anchor = `[引用自「${title || '本会话'}」· 第 ${idx} 条回复](floria:quote/reply/${idx})`
+        return body ? anchor + '\n\n' + quoteBlockMarkdown(body) : anchor
       })
-      .replace(QUOTE_PDF_FOLDED_RE, (m, token, bodyEnc) => {
-        const body = decodeQuoteBody(bodyEnc)
-        return body ? `${token}\n${body}\n[/引用PDF]` : m
+      .replace(/\[((?:\\.|[^\]\\])*)\]\(floria:quote\/pdf\/([^?)\s]+)\?([^)\s]*)\)/g, (m, _label, penc, qs) => {
+        let q
+        try { q = new URLSearchParams(qs) } catch (_) { q = null }
+        const body = (q && q.get('body')) || ''
+        const p0 = Number(q && q.get('p0')) || 0
+        const p1 = Number(q && q.get('p1')) || 0
+        const name = decPath(penc).split('/').pop()
+        const pages = p0 ? ' · 第 ' + p0 + (p1 && p1 !== p0 ? '-' + p1 : '') + ' 页' : ''
+        const anchor = `[引用自 ${name}${pages}](floria:quote/pdf/${penc})`
+        return body ? anchor + '\n\n' + quoteBlockMarkdown(body) : anchor
       })
   }
-
-  // 选中引用的消息内形态（透明胶囊 + 文件图标 + 「引用自 <文件名>」，与输入栏内 .mention.ref 同族观感）。
-  // path 来自已 esc 的文本（mdInline/renderUserText 入口已整体转义），此处不再二次转义。
-  // data-qjump/q* = 点击跳转凭据（chat/messages/msg-actions.js 委托 → 卡片公开 API）。
-  function quoteRefChipHtml(path, l0, l1) {
-    const name = String(path).split('/').pop()
-    const range = l0 ? ':' + l0 + (l1 && l1 !== l0 ? '-' + l1 : '') : ''
-    return `<span class="mention-chip m-ref" data-qjump="file" data-qpath="${path}" data-ql0="${l0 || ''}" title="${path}${range}（work 模式下点击打开）"><span class="mc-ic">${fileIcon(path)}</span><span class="mc-t">引用自 ${name}${range}</span></span>`
-  }
-  // 回复引用的消息内形态（2026-10-21 用户定案）：**图标跟随引用的真实文本**，不再显示「引用自…第 N 条回复」；
-  // 文本沿用 .m-ref 的蓝色，data-qidx = 第 N 条（1-based .msg 文档序，与令牌同源），点击经 chat 卡片 scroll 跳转。
-  // 原文来自编码字段 → 此处解码后必须 esc 一次（其余 chip 入参已由渲染入口整段转义，唯此段是解码产物）。
-  function quoteReplyChipHtml(idx, title, bodyEnc) {
-    const t = String(title || '').trim() || '本会话'
-    const where = `引用自「${t}」· 第 ${idx} 条回复`
-    const n = Number(idx) || 0
-    const body = decodeQuoteBody(bodyEnc)
-    if (body) {
-      return `<span class="mention-chip m-ref m-quote" data-qjump="reply" data-qidx="${n}" title="${where}（点击跳转）"><span class="mc-ic">${MENTION_SESSION_ICON}</span><span class="mc-t">${esc(body)}</span></span>`
-    }
-    return `<span class="mention-chip m-ref" data-qjump="reply" data-qidx="${n}" title="${where}"><span class="mc-ic">${MENTION_SESSION_ICON}</span><span class="mc-t">${where}</span></span>`
-  }
-  // PDF 引用的消息内形态：同样「图标 + 真实原文」（蓝色）；位置（文件/页码）退到 title 提示，不再占正文。
-  // 位置粒度 = 路径 + 页码（跨页「第 s-e 页」，无页码退化为仅文件名）。
-  function quotePdfChipHtml(path, p0, p1, bodyEnc) {
-    const name = String(path).split('/').pop()
-    const pages = p0 ? ' · 第 ' + p0 + (p1 && p1 !== p0 ? '-' + p1 : '') + ' 页' : ''
-    const where = `引用自 ${name}${pages}`
-    const body = decodeQuoteBody(bodyEnc)
-    if (body) {
-      return `<span class="mention-chip m-ref m-quote" title="${where}"><span class="mc-ic">${fileIcon(path)}</span><span class="mc-t">${esc(body)}</span></span>`
-    }
-    return `<span class="mention-chip m-ref" title="${where}"><span class="mc-ic">${fileIcon(path)}</span><span class="mc-t">${where}</span></span>`
-  }
+  // 底栏 doc 存折叠形态；发送时展开。setText 保持原样（新格式无需块→折叠改写）。
+  function foldQuoteBodies(text) { return String(text == null ? '' : text) }
 
 export {
-  MENTION_FILE_ICON,
-  MENTION_PATH_RE,
-  MENTION_PLUGIN_RE,
   MENTION_SESSION_ICON,
-  MENTION_SESSION_RE,
-  QUOTE_PDF_RE,
-  QUOTE_REF_RE,
-  QUOTE_REPLY_RE,
-  decodeQuoteBody,
-  encodeQuoteBody,
+  REF_SCHEME,
+  collapse,
+  dirLink,
+  encPath,
+  escapeMdLabel,
   escapeMentionPath,
   fileLinkMarkdown,
   foldQuoteBodies,
-  mentionChipHtml,
-  mentionPathToken,
+  mdLink,
+  parseRefUrl,
   pdfLinkMarkdown,
+  pj15Link,
+  pluginLink,
   quoteBlockMarkdown,
-  quotePdfChipHtml,
-  quoteRefChipHtml,
-  quoteReplyChipHtml,
-  splitSessionToken,
-  unfoldQuoteBodies,
+  quotePdfLink,
+  quoteReplyLink,
+  refChipDom,
+  refChipHtml,
+  setRefIconResolver,
+  sessionLink,
+  skillLink,
+  unescapeMdLabel,
   unescapeMentionPath,
+  unfoldQuoteBodies,
 }

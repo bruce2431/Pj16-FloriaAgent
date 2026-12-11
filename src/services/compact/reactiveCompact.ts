@@ -28,6 +28,7 @@ import type {
 } from '../../types/message.js'
 import { isEnvTruthy } from '../../utils/envUtils.js'
 import { hasExactErrorMessage } from '../../utils/errors.js'
+import { hasSupportedImageSignature } from '../../utils/imageResizer.js'
 import type { CacheSafeParams } from '../../utils/forkedAgent.js'
 import { logError } from '../../utils/log.js'
 import {
@@ -281,7 +282,19 @@ function stripOversizedMedia(
   const isManyImage = errorDetails.includes('many-image')
   const supportsVision = modelSupportsVision(getMainLoopModel())
 
-  const shouldStripImage = (dataLength: number): boolean => {
+  const isInvalidImageData = (data: string): boolean => {
+    if (!data) return true
+    try {
+      return !hasSupportedImageSignature(Buffer.from(data, 'base64'))
+    } catch {
+      return true
+    }
+  }
+
+  const shouldStripImage = (data: string, dataLength: number): boolean => {
+    // Non-image bytes masquerading as a media block (e.g. a text file renamed
+    // to .png) fail every request regardless of size or model vision.
+    if (isInvalidImageData(data)) return true
     if (!supportsVision) return true
     if (isPdf) return false // PDF errors aren't about image blocks
     if (dataLength > API_IMAGE_MAX_BASE64_SIZE) return true
@@ -311,9 +324,9 @@ function stripOversizedMedia(
         return [block]
       }
       if (block.type === 'image') {
-        const dataLength =
-          block.source?.type === 'base64' ? block.source.data.length : 0
-        if (shouldStripImage(dataLength)) {
+        const data =
+          block.source?.type === 'base64' ? block.source.data : ''
+        if (shouldStripImage(data, data.length)) {
           changed = true
           imagesRemoved++
           return []
@@ -325,9 +338,9 @@ function stripOversizedMedia(
         const newContent = block.content.flatMap(item => {
           // Nested images (FileRead on an image etc.).
           if (item.type === 'image') {
-            const dataLength =
-              item.source?.type === 'base64' ? item.source.data.length : 0
-            if (shouldStripImage(dataLength)) {
+            const data =
+              item.source?.type === 'base64' ? item.source.data : ''
+            if (shouldStripImage(data, data.length)) {
               toolChanged = true
               imagesRemoved++
               return []

@@ -1,8 +1,10 @@
+import type { UUID } from 'node:crypto'
 import { randomUUID } from 'node:crypto'
 import { existsSync } from 'node:fs'
 import { join } from 'node:path'
 import { findModelProvider, getGlobalActiveModel, isModelInProvider } from '../../../utils/credentials/pool.js'
 import { modelSupportsVision } from '../../../utils/model/vision.js'
+import { saveAgentName, saveCustomTitle } from '../../../utils/sessionStorage.js'
 import {
   cliClients,
   conversationDisplays,
@@ -22,7 +24,7 @@ import {
   sseClients,
   sweepStaleMaps,
 } from '../../core/state.js'
-import { sendAll } from '../transport.js'
+import { routeToClient, sendAll } from '../transport.js'
 import {
   isPidAlive,
   readReportBody,
@@ -31,7 +33,6 @@ import {
   sendReportBodyError,
 } from '../../core/utils.js'
 import {
-  applySessionTitle,
   decodeSessionPath,
   listSessions,
   mergeDisplayMessages,
@@ -152,7 +153,9 @@ export async function handleSessionRoutes(ctx: RouteContext): Promise<boolean> {
         sendJson(res, 404, { error: 'session not found' })
         return true
       }
-      const routed = await applySessionTitle(uuid, title, p)
+      await saveCustomTitle(uuid as UUID, title, p)
+      await saveAgentName(uuid as UUID, title, p)
+      const routed = routeToClient(uuid, { type: 'rename', sessionId: uuid, title })
       approvalTrailPush('rename-routed', uuid, undefined, routed ? 'hit' : 'miss')
       scheduleSseFlush(root)
       sendJson(res, 200, { ok: true, title })

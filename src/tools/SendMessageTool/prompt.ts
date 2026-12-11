@@ -13,10 +13,10 @@ Use \`ListPeers\` to discover sessions, then send by sid:
 
 \`\`\`json
 {"to": "a8997f9e-f71b-44d9-b39a-85c9504c0718", "message": "what branch are you on?"}
-{"new_session": true, "project": "<project label>", "message": "first task for the new session"}
+{"new_session": true, "project": "<project label>", "title": "<session title>", "message": "first task for the new session"}
 \`\`\`
 
-\`new_session\` spawns a brand-new session in \`project\` (optional \`model\`) and delivers \`message\` as its first prompt; the result carries the new sid. Omit \`to\` in that form. Cross-session messages must be plain text. An incoming message is wrapped as \`<session-message from="会话：<title>" sid="<sid>">body</session-message>\`; the \`from\` attribute only carries the sender title. **To reply, copy that \`sid\` attribute as your \`to\`.**`
+\`new_session\` spawns a brand-new session in \`project\` with required \`title\` (optional \`model\`) and delivers \`message\` as its first prompt; the result carries the new sid. Omit \`to\` in that form. Cross-session messages must be plain text. An incoming message is wrapped as \`<session-message from="会话：<title>" sid="<sid>">body</session-message>\`; the \`from\` attribute only carries the sender title. **To reply, copy that \`sid\` attribute as your \`to\`.**`
     : ''
   const udsRow = feature('UDS_INBOX')
     ? `\n| \`"uds:/path/to.sock"\` | Local Floria session's socket (same machine; use \`ListPeers\`) |

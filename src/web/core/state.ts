@@ -49,6 +49,16 @@ export const previewDebounce = new Map<string, { cards: Set<string>; meta: boole
 
 export const backendProcesses = new Map<string, BackendProc>()
 export const bpSessions = new Map<string, BpSession>()
+/** 每个 label 的后端代次；进程重启递增，使旧票失效。 */
+export const bpEpoch = new Map<string, number>()
+
+export function bumpBpEpoch(label: string): void {
+  bpEpoch.set(label, (bpEpoch.get(label) ?? 0) + 1)
+}
+
+export function bpEpochOf(label: string): number {
+  return bpEpoch.get(label) ?? 0
+}
 export const webSessions = new Map<string, WebSessionProc>()
 
 export const conversationDisplays = new Map<string, { messages: unknown[]; updatedAt: number }>()

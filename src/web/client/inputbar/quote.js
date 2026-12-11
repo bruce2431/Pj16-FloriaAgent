@@ -3,9 +3,10 @@
 import { I } from '../core/icons.js'
 import { inputEl, messagesEl, state } from '../engine/state.js'
 import { esc } from '../core/util.js'
+import { popLayer } from '../core/pop-layer.js'
 import { findSession } from '../engine/sessions.js'
 import { quoteActions } from '../engine/ext-runtime.js'
-import { IS_TOUCH_DEVICE } from '../sidebar/recent.js'
+import { IS_TOUCH_DEVICE, viewportBottom } from '../core/device.js'
 import { openCommentComposer } from '../feature/comment/comment-composer.js'
 import { gwSend, syncGwSend } from './send.js'
 /* @module inputbar/quote.js */
@@ -156,14 +157,13 @@ import { gwSend, syncGwSend } from './send.js'
       '</div>'
     pop.querySelectorAll('.qp-go').forEach((g) => { g.innerHTML = I.dshSend })
     pop.querySelector('.qp-send').innerHTML = I.dshSend
-    document.body.appendChild(pop)
+    popLayer().appendChild(pop)
     // 落点 = 选区下方（与图片一致：菜单挂在选中行下面），越界 clamp 回视口（与 recent.js 行菜单同一算法）
     const r = snap.rect || { left: 0, bottom: 0 }
     const w = pop.offsetWidth
     const h = pop.offsetHeight
-    // 越界下限取**可视**视口底（键盘上沿）：innerHeight 是布局视口，键盘在场不缩，按它 clamp 会落进键盘后。
-    const vv = window.visualViewport
-    const viewBottom = vv ? vv.offsetTop + vv.height : window.innerHeight
+    // 越界下限取**可视**视口底（键盘上沿），见 core/device.js 的 viewportBottom。
+    const viewBottom = viewportBottom()
     pop.style.left = Math.round(Math.max(8, Math.min(r.left, window.innerWidth - w - 8))) + 'px'
     pop.style.top = Math.round(Math.max(8, Math.min(r.bottom + 6, viewBottom - h - 8))) + 'px'
     pop.addEventListener('mousedown', (e) => e.stopPropagation()) // 浮窗内按下不算「点外部」

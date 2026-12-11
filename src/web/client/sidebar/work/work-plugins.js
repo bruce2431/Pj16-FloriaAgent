@@ -13,7 +13,6 @@ import { apiUrl } from '../../engine/gateway.js'
 import { state } from '../../engine/state.js'
 import { loadProjectPlugins } from '../mgr-data.js'
 import { ensurePreviewDecls, previewCardsFor, previewCardsReadyFor, previewLegacyIndexCard } from '../../feature/preview-frame.js'
-import { renderWkToolTabs } from '../work-tools.js'
 import { cardBus } from '../../engine/card-bus.js'
 import { cachedRepoVersion, ensureRepoVersion, fillVersionRow, renderRepoIntro, repoRowHtml } from '../../feature/card-repo.js'
 
@@ -48,8 +47,6 @@ import { cachedRepoVersion, ensureRepoVersion, fillVersionRow, renderRepoIntro, 
     if (!label) throw new Error('没有工作项目')
     // 先让插件页挂进下沉区（applyPanes → mountWorkPlugins 设 WPL_LABEL 并起加载），再等清单落地查条目。
     state.wkMainTab = 'plugins'
-    state.wkAssist = true
-    state.wkAssistMode = 'side'
     applyPanes()
     await ensureWplData(label)
     for (const kind of ['plugins', 'skills']) {
@@ -201,6 +198,12 @@ import { cachedRepoVersion, ensureRepoVersion, fillVersionRow, renderRepoIntro, 
     }
   }
 
+  // 条目自声明图标（与 chip/工具栏同判据）：项目根目录取图。
+  function wplIcon(kind, x) {
+    if (!x || !x.icon) return ''
+    const dir = `.claude/${kind === 'skills' ? 'skills' : 'plugins'}/${x.k || x.n}/`
+    return iconHtml(x.icon, `/gateway/file?label=${encodeURIComponent(WPL_LABEL)}&path=${encodeURIComponent(dir)}`)
+  }
   // 插件/技能行：{n 名称, d 描述, v 版本, k 目录名, en 启用态}（后端读取，恒可启停）
   function wplItem(x) {
     const on = x.en !== 0
@@ -208,6 +211,7 @@ import { cachedRepoVersion, ensureRepoVersion, fillVersionRow, renderRepoIntro, 
       key: x.n,
       name: x.n,
       desc: x.d || '暂无描述',
+      icon: wplIcon(WPL_VIEW.kind, x) || undefined,
       action: { on, key: x.n, title: on ? '已启用（点击停用）' : '已停用（点击启用）' },
     }
   }
@@ -257,8 +261,7 @@ import { cachedRepoVersion, ensureRepoVersion, fillVersionRow, renderRepoIntro, 
     }
   }
 
-  // 应用启停：状态 = 卡目录 .disabled（后端落盘）。启停立即对账右栏 tab 条与页态——
-  // 停用当前激活卡时 applyPvTab 会归一（没有可视预览则回落工具页）。
+  // 应用启停：状态 = 卡目录 .disabled（后端落盘）。启停后重拉卡表并重渲插件页。
   async function toggleWplApp(id) {
     const label = WPL_LABEL
     const c = wplApps(label).find((x) => x.id === id)
@@ -269,8 +272,6 @@ import { cachedRepoVersion, ensureRepoVersion, fillVersionRow, renderRepoIntro, 
     if (!derived) {
       c.enabled = next
       rerenderWpl()
-      renderWkToolTabs()
-      applyPvTab()
     }
     try {
       const res = await fetch(apiUrl('/gateway/preview-cards/enable'), {
@@ -288,8 +289,6 @@ import { cachedRepoVersion, ensureRepoVersion, fillVersionRow, renderRepoIntro, 
       if (!derived) {
         c.enabled = !next
         rerenderWpl()
-        renderWkToolTabs()
-        applyPvTab()
       }
       toast('切换失败：' + ((e && e.message) || String(e)))
       return
@@ -298,8 +297,6 @@ import { cachedRepoVersion, ensureRepoVersion, fillVersionRow, renderRepoIntro, 
     // 服务端真值重拉：卡表整份替换后，tab 条 / 激活卡按新表归一
     ensurePreviewDecls(label, true).then(() => {
       if (WPL_LABEL !== label) return
-      renderWkToolTabs()
-      applyPvTab()
       rerenderWpl()
     })
   }
@@ -341,7 +338,7 @@ import { cachedRepoVersion, ensureRepoVersion, fillVersionRow, renderRepoIntro, 
     const isSkill = kind === 'skills'
     return {
       kind, key,
-      ico: '',
+      ico: wplIcon(kind, x),
       color: MgrUI.color(x.n),
       initial: (x.n[0] || '?').toUpperCase(),
       name: x.n,

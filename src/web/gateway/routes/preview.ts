@@ -4,13 +4,14 @@ import { extname, join, resolve, sep } from 'node:path'
 import { CUSTOMIZATION_DISABLED_MARKER } from '../../../utils/customizationToggle.js'
 import {
   backendProcesses,
+  bpEpochOf,
   BP_COOKIE_KEY_RE,
   BP_COOKIE_TTL_MS,
   bpSessions,
   sockets,
   sweepBpSessions,
 } from '../../core/state.js'
-import type { BackendProc } from '../../core/types.js'
+import type { BackendProc, BpSession } from '../../core/types.js'
 import {
   isDir,
   MIME,
@@ -21,7 +22,7 @@ import {
   sendJson,
   sendReportBodyError,
 } from '../../core/utils.js'
-import { backendProcAlive, ensureBackend, proxyBackendRequest } from '../../domain/backends.js'
+import { backendProcAlive, backendReady, ensureBackend, proxyBackendRequest } from '../../domain/backends.js'
 import { callBrowserCard, cardHolders, listAllCaps, pickCardHolder, pickLatestHolder } from '../../domain/cards.js'
 import {
   cardBackendKey,
@@ -36,7 +37,8 @@ import {
   readPreviewQuoteActions,
 } from '../../domain/preview.js'
 import { findProjects } from '../../domain/projects.js'
-import { BP_COOKIE_NAME, parseCookieHeader } from '../httpAuth.js'
+import { broadcastPreviewChanged } from '../../domain/sse.js'
+import { bpCookiePath, BP_COOKIE_NAME, BP_LEGACY_COOKIE_NAME, parseCookieValues } from '../httpAuth.js'
 import type { RouteContext } from './types.js'
 
 export async function handlePreviewRoutes(ctx: RouteContext): Promise<boolean> {
@@ -67,17 +69,30 @@ export async function handlePreviewRoutes(ctx: RouteContext): Promise<boolean> {
       const alreadyRunning = !!(pre && backendProcAlive(pre))
       const proc = await ensureBackend(bKey, bCfg)
       sweepBpSessions()
-      const ckJar = parseCookieHeader(req.headers.cookie)
-      let ckKey = ckJar[BP_COOKIE_NAME]
-      let bpSess = ckKey && BP_COOKIE_KEY_RE.test(ckKey) ? bpSessions.get(ckKey) : undefined
+      // 票按 label 隔离：同名 cookie 靠 Path=/backend/<label> 并存，取与本次 label 匹配的那张。
+      const bEpoch = bpEpochOf(bLabel)
+      let ckKey = ''
+      let bpSess: BpSession | undefined
+      for (const v of parseCookieValues(req.headers.cookie, BP_COOKIE_NAME)) {
+        if (!BP_COOKIE_KEY_RE.test(v)) continue
+        const s = bpSessions.get(v)
+        if (s && s.label === bLabel && s.epoch === bEpoch) {
+          ckKey = v
+          bpSess = s
+          break
+        }
+      }
       if (!bpSess) {
         ckKey = randomBytes(16).toString('hex')
-        bpSess = { labels: new Set<string>(), expires: 0 }
+        bpSess = { label: bLabel, epoch: bEpoch, expires: 0 }
         bpSessions.set(ckKey, bpSess)
       }
-      bpSess.labels.add(bLabel)
       bpSess.expires = Date.now() + BP_COOKIE_TTL_MS
-      res.setHeader('Set-Cookie', `${BP_COOKIE_NAME}=${ckKey}; Path=/backend; HttpOnly; SameSite=Lax; Max-Age=86400`)
+      res.setHeader('Set-Cookie', [
+        `${BP_COOKIE_NAME}=${ckKey}; Path=${bpCookiePath(bLabel)}; HttpOnly; SameSite=Lax; Max-Age=86400`,
+        `${BP_LEGACY_COOKIE_NAME}=; Path=/backend; HttpOnly; SameSite=Lax; Max-Age=0`,
+        `${BP_LEGACY_COOKIE_NAME}=; Path=/; HttpOnly; SameSite=Lax; Max-Age=0`,
+      ])
       sendJson(res, 200, {
         url: `http://127.0.0.1:${proc.port}/`,
         port: proc.port,
@@ -85,6 +100,88 @@ export async function handlePreviewRoutes(ctx: RouteContext): Promise<boolean> {
         name: proc.cfg.name || (bCard ? bCard.id : bLabel),
         alreadyRunning,
       })
+    } catch (e) {
+      sendError(res, e)
+    }
+    return true
+  }
+
+  // 强制重建预览/扩展帧：广播 meta=true 的 preview-changed，客户端重拉卡表并给在场帧换 src（带 _r 绕缓存）。
+  if (req.method === 'POST' && url.pathname === '/gateway/preview/rebuild') {
+    try {
+      const rbBuf = await readBodyWithLimit(req, 16 * 1024)
+      let rbBody: unknown
+      try {
+        rbBody = JSON.parse(rbBuf.toString('utf8') || '{}')
+      } catch {
+        sendJson(res, 400, { error: 'invalid body' })
+        return true
+      }
+      // body 可能按 GBK 发送（Windows curl 常见）：同一段字节再用 GBK 解一次，作为候选 label。
+      let rbBodyGbk: unknown = null
+      if (rbBuf.length > 0) {
+        try {
+          rbBodyGbk = JSON.parse(new TextDecoder('gbk').decode(rbBuf) || '{}')
+        } catch {
+          /* 非 GBK JSON，忽略 */
+        }
+      }
+      const pickLabel = (o: unknown): string =>
+        o && typeof o === 'object' && !Array.isArray(o) && typeof (o as Record<string, unknown>).label === 'string'
+          ? ((o as Record<string, unknown>).label as string).trim()
+          : ''
+      const rbCandidates: string[] = []
+      const rbQuery = (url.searchParams.get('label') || '').trim()
+      if (rbQuery) rbCandidates.push(rbQuery)
+      for (const l of [pickLabel(rbBody), pickLabel(rbBodyGbk)]) if (l && !rbCandidates.includes(l)) rbCandidates.push(l)
+      const rbScope = (url.searchParams.get('scope') || '').trim()
+      const rbProjects = findProjects(root)
+      const rbGlobal = rbProjects.find((g) => g.scope === 'global')
+      const rbNorm = (s: string): string => s.replace(/\s+/g, '').replace(/[·•・]/g, '·').toLowerCase()
+      const rbIsGlobalWord = (s: string): boolean => {
+        const n = rbNorm(s)
+        return n === 'global' || n === '全局根' || n.startsWith('全局根')
+      }
+      let rbProj = rbScope === 'global' || rbCandidates.some(rbIsGlobalWord) ? rbGlobal : undefined
+      if (!rbProj) {
+        for (const raw of rbCandidates) {
+          let decoded = raw
+          try {
+            decoded = decodeURIComponent(raw)
+          } catch {
+            /* 沿用原文 */
+          }
+          const hit = rbProjects.find((g) => g.label === raw || g.label === decoded)
+          if (hit) {
+            rbProj = hit
+            break
+          }
+        }
+      }
+      if (!rbProj) {
+        for (const raw of rbCandidates) {
+          let decoded = raw
+          try {
+            decoded = decodeURIComponent(raw)
+          } catch {
+            /* 沿用原文 */
+          }
+          const n = rbNorm(decoded)
+          const hit = rbProjects.find((g) => rbNorm(g.label) === n)
+          if (hit) {
+            rbProj = hit
+            break
+          }
+        }
+      }
+      if (!rbProj && rbGlobal && rbCandidates.some((c) => c.includes('全局'))) rbProj = rbGlobal
+      if (!rbProj) {
+        console.log(`[gateway] preview/rebuild 未找到 label: ${JSON.stringify(rbCandidates)} scope=${rbScope}`)
+        sendJson(res, 404, { error: 'project not found', received: rbCandidates, scope: rbScope })
+        return true
+      }
+      const delivered = broadcastPreviewChanged(rbProj.label, '', true)
+      sendJson(res, 200, { ok: true, label: rbProj.label, delivered })
     } catch (e) {
       sendError(res, e)
     }
@@ -261,24 +358,41 @@ export async function handlePreviewRoutes(ctx: RouteContext): Promise<boolean> {
     } catch {
       bpLabel = bpMatch[1]
     }
-    const bpJar = parseCookieHeader(req.headers.cookie)
-    let bpCookieKey = bpJar[BP_COOKIE_NAME]
-    let bpTicket = bpCookieKey && BP_COOKIE_KEY_RE.test(bpCookieKey) ? bpSessions.get(bpCookieKey) : undefined
-    if (!bpTicket || !bpTicket.labels.has(bpLabel)) {
+    sweepBpSessions()
+    // 只认「路径 label + 当前后端代次」都一致的有效票；票与路径不符或代次过期直接 401。
+    const bpCurEpoch = bpEpochOf(bpLabel)
+    let bpTicket: BpSession | undefined
+    let bpMismatch = false
+    for (const v of parseCookieValues(req.headers.cookie, BP_COOKIE_NAME)) {
+      if (!BP_COOKIE_KEY_RE.test(v)) continue
+      const s = bpSessions.get(v)
+      if (!s) continue
+      if (s.label === bpLabel && s.epoch === bpCurEpoch) {
+        bpTicket = s
+        break
+      }
+      bpMismatch = true
+    }
+    if (!bpTicket) {
+      if (bpMismatch) {
+        sendJson(res, 401, { error: 'backend ticket label/epoch mismatch' })
+        return true
+      }
       if (!auth) {
         sendJson(res, 401, { error: 'unauthorized' })
         return true
       }
-      sweepBpSessions()
-      if (!bpTicket) {
-        if (!bpCookieKey || !BP_COOKIE_KEY_RE.test(bpCookieKey)) bpCookieKey = randomBytes(16).toString('hex')
-        bpTicket = { labels: new Set<string>(), expires: 0 }
-        bpSessions.set(bpCookieKey, bpTicket)
-        res.setHeader('Set-Cookie', `${BP_COOKIE_NAME}=${bpCookieKey}; Path=/backend; HttpOnly; SameSite=Lax; Max-Age=86400`)
-      }
-      bpTicket.labels.add(bpLabel)
-      bpTicket.expires = Date.now() + BP_COOKIE_TTL_MS
+      // 配对设备直开 /backend/<label>/ 时补发该 label 专属票；Path 限定到本 label，不覆盖其它项目。
+      const bpCookieKey = randomBytes(16).toString('hex')
+      bpTicket = { label: bpLabel, epoch: bpCurEpoch, expires: 0 }
+      bpSessions.set(bpCookieKey, bpTicket)
+      res.setHeader('Set-Cookie', [
+        `${BP_COOKIE_NAME}=${bpCookieKey}; Path=${bpCookiePath(bpLabel)}; HttpOnly; SameSite=Lax; Max-Age=86400`,
+        `${BP_LEGACY_COOKIE_NAME}=; Path=/backend; HttpOnly; SameSite=Lax; Max-Age=0`,
+        `${BP_LEGACY_COOKIE_NAME}=; Path=/; HttpOnly; SameSite=Lax; Max-Age=0`,
+      ])
     }
+    bpTicket.expires = Date.now() + BP_COOKIE_TTL_MS
     const bpProj = findProjects(root).find((g) => g.label === bpLabel && g.hasPreview)
     if (!bpProj) {
       sendJson(res, 404, { error: 'no backend for project' })
@@ -302,7 +416,19 @@ export async function handlePreviewRoutes(ctx: RouteContext): Promise<boolean> {
     try {
       bpProc = await ensureBackend(bpKey, bpCfg)
     } catch (e) {
-      sendError(res, e)
+      // 反代入口启动失败快速回 502，由启动页重试，避免浏览器等到上游超时。
+      console.log(`[gateway] /backend ${bpLabel} 后端不可用: ${e instanceof Error ? e.message : String(e)}`)
+      sendJson(res, 502, { error: 'backend unavailable' })
+      return true
+    }
+    // ensureBackend 可能刚重启后端（代次递增）：旧票在本次请求后即作废，这里再核一次。
+    if (bpTicket.epoch !== bpEpochOf(bpLabel)) {
+      sendJson(res, 401, { error: 'backend ticket expired' })
+      return true
+    }
+    // 上游未就绪时快速 502（不转发、不等 180s），由启动页按秒重试。
+    if (!(await backendReady(bpProc.port, bpCfg.readyPath, 1500))) {
+      sendJson(res, 502, { error: 'backend not ready' })
       return true
     }
     bpTicket.expires = Date.now() + BP_COOKIE_TTL_MS

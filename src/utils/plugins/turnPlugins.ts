@@ -36,12 +36,22 @@ export function clearTurnExposedPaths(): void {
   exposedPaths.clear()
 }
 
-/** `[插件:名称]` / `[技能:名称]` 令牌取名称（名称里允许出现冒号以外的任意字符）。 */
+/** `[名称](floria:plugin|skill/<名称>)` 链接取名称（当前唯一源码格式）。 */
+const PLUGIN_LINK_RE = /\[(?:\\.|[^\]\\]){1,200}\]\(floria:(?:plugin|skill)\/[^)\s]+\)/g
+/** 旧令牌 `[插件:名称]`：只读兼容历史消息，新消息不再产生。 */
 const PLUGIN_TOKEN_RE = /\[(?:插件|技能):([^\]\n]{1,200})\]/g
 
 export function parseTurnExposedNames(text: string): string[] {
   const names = new Set<string>()
-  for (const m of String(text || '').matchAll(PLUGIN_TOKEN_RE)) {
+  const src = String(text || '')
+  for (const m of src.matchAll(PLUGIN_LINK_RE)) {
+    const hit = /\]\(floria:(?:plugin|skill)\/([^)\s]+)\)$/.exec(m[0])
+    if (!hit) continue
+    let name = hit[1]
+    try { name = decodeURIComponent(name) } catch { /* 非法编码原样 */ }
+    if (name) names.add(name.trim())
+  }
+  for (const m of src.matchAll(PLUGIN_TOKEN_RE)) {
     const name = m[1]?.trim()
     if (name) names.add(name)
   }

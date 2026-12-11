@@ -1,8 +1,8 @@
 /**
  * `@文件:图片` 令牌 → 真图片字节（**服务端**解析，前端中立、单点）。
  *
- * web 的 `@` 路径 chip 产出纯文本令牌 `[@文件:<工作区相对路径>]`（见
- * `gateway/web-src/core/mention-syntax.js` 的 `MENTION_PATH_RE`），而生图模型会话
+ * web 的 `@` 路径 chip 产出标准 md 链接 `[名](工作区相对路径)`（见
+ * `web/client/core/mention-syntax.js` 的 `fileLinkMarkdown`），而生图模型会话
  * **不传 tools** ⇒ 模型拿不到该路径的字节。此模块在**请求装配期**把指向图片的令牌
  * 解析成 `InputImage`，让 `@图片路径 把背景改成黄昏` 真正生效。
  *
@@ -19,8 +19,9 @@ import { getPortableRoot } from '../../utils/envUtils.js'
 import { detectImageFormatFromBuffer } from '../../utils/imageResizer.js'
 import type { ImageCapabilities, InputImage } from './types.js'
 
-/** 只认 `[@文件:<路径>]`（`[@目录:]` 非文件；引用/回复/PDF 令牌不参与）。
- *  路径转义与前端同文法（`]`→`\]`、`\`→`\\`），否则含 `]` 的文件名令牌会在此提前收口（2026-10-25）。 */
+/** 当前源码格式：标准 md 文件链接 `[名](路径)`（唯一来源，见 web core/mention-syntax.js）。 */
+export const MENTION_IMAGE_LINK_RE = /\[(?:\\.|[^\]\\])*\]\((?:<([^>\n]+)>|([^)\s]+))\)/g
+/** 旧令牌 `[@文件:<路径>]`：只读兼容历史消息。 */
 export const MENTION_IMAGE_PATH_RE = /\[@文件:((?:[^\]\\\n]|\\.)+)\]/g
 
 /** 令牌内的路径解码（`\X` → `X`；序列化侧已把反斜杠成对转义）。 */
@@ -92,12 +93,25 @@ export function resolveRealWithinRoot(root: string, rel: string): RealPathOutcom
 export function extractImageMentionPaths(prompt: string): string[] {
   const out: string[] = []
   const seen = new Set<string>()
-  for (const m of prompt.matchAll(MENTION_IMAGE_PATH_RE)) {
-    const raw = unescapeMentionPath(m[1] ?? '').trim().replace(/^["']|["']$/g, '')
-    if (!IMAGE_EXT_RE.test(raw) || seen.has(raw)) continue
-    seen.add(raw)
-    out.push(raw)
+  const push = (raw: string) => {
+    const p = raw.trim().replace(/^["']|["']$/g, '')
+    if (!p) return
+    // 链接地址里的百分号编码（空格/中文）还原为真实路径；行号/页码片段与查询串不属路径。
+    let rel = p
+    try { rel = decodeURI(p) } catch { /* 非法编码原样 */ }
+    rel = rel.split('#')[0].split('?')[0]
+    // 附件相对地址（file-cache/ 等）基址是会话根，不是工作区根：交给附件链，不在此解析。
+    if (/^(?:file-cache|uploads)\//.test(rel)) return
+    if (!IMAGE_EXT_RE.test(rel) || seen.has(rel)) return
+    if (!/^[a-z][a-z0-9+.-]*:/i.test(rel) && !rel.startsWith('//')) {
+      seen.add(rel)
+      out.push(rel)
+    }
   }
+  // md 链接（当前格式）：`[名](图.png)` / `[名](<含 空格/图.png>)` / `[名](路径#L…)`。
+  for (const m of prompt.matchAll(MENTION_IMAGE_LINK_RE)) push(m[1] ?? m[2] ?? '')
+  // 旧令牌：历史消息只读兼容。
+  for (const m of prompt.matchAll(MENTION_IMAGE_PATH_RE)) push(unescapeMentionPath(m[1] ?? ''))
   return out
 }
 

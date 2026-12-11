@@ -32,6 +32,7 @@ import {
   gwState,
   loadSessionModelLaunch,
   loadTurnEndAt,
+  readBackendRegistry,
   sessionActivity,
   sessionModels,
   sockets,
@@ -42,7 +43,8 @@ import { hasClients, registerLifecycleHooks } from './gateway/transport.js'
 import type { LocalGatewayInfo } from './core/types.js'
 import { lanAddress, stampGatewayConsole } from './core/utils.js'
 import { ensureBackend } from './domain/backends.js'
-import { cardBackendKey, enabledCardBackends } from './domain/preview.js'
+import { cardBackendKey, enabledCardBackends, previewDirOf, readBackendCfg } from './domain/preview.js'
+import { findProjects } from './domain/projects.js'
 import { stopSseWatches } from './domain/sse.js'
 import { startSseHeartbeat, stopSseHeartbeat } from './gateway/sse.js'
 import { scheduleReclaim } from './domain/webSessions.js'
@@ -202,6 +204,16 @@ export async function startLocalGateway(opts?: {
       for (const c of enabledCardBackends(bootPreview)) {
         void ensureBackend(cardBackendKey(GLOBAL_PROJECT_LABEL, c.id), c.cfg).catch((e: unknown) => {
           console.warn(`[gateway] 开机拉起全局应用 ${c.id} 失败: ${e instanceof Error ? e.message : String(e)}`)
+        })
+      }
+      // 已登记过的项目后端在网关重启后预热：后台拉起，用户点开预览时不再等冷启动。
+      const bootProjects = findProjects(root)
+      for (const label of Object.keys(readBackendRegistry())) {
+        const proj = bootProjects.find((g) => g.label === label && g.hasPreview)
+        const cfg = proj ? readBackendCfg(previewDirOf(proj)) : null
+        if (!cfg) continue
+        void ensureBackend(label, cfg).catch((e: unknown) => {
+          console.warn(`[gateway] 预热后端 ${label} 失败: ${e instanceof Error ? e.message : String(e)}`)
         })
       }
     }

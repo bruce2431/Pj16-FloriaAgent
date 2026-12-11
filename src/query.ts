@@ -157,6 +157,38 @@ function* yieldMissingToolResultBlocks(
 }
 
 /**
+ * 空回合判定（2026-12-11）：上游偶发只回 thinking 块、stop_reason=end_turn，正文与工具调用
+ * 全空。用户侧表现为「本轮没反应」。以 assistant 末条为 thinking-only 且非 API 错误为准。
+ */
+function isEmptyAssistantTurn(messages: AssistantMessage[]): boolean {
+  const last = messages.at(-1)
+  if (!last || last.type !== 'assistant' || last.isApiErrorMessage) return false
+  const content = last.message.content
+  if (!Array.isArray(content) || content.length === 0) return true
+  return !content.some(
+    block =>
+      block.type === 'text' ||
+      block.type === 'tool_use' ||
+      block.type === 'server_tool_use',
+  )
+}
+
+/** 最近一条 user 消息是否携带 tool_result——用于区分「工具循环中途空回合」与通知 drain 轮。 */
+function lastUserMessageHasToolResult(messages: Message[]): boolean {
+  for (let i = messages.length - 1; i >= 0; i--) {
+    const message = messages[i]
+    if (!message || message.type !== 'user') continue
+    const content = message.message.content
+    return (
+      Array.isArray(content) &&
+      content.length > 0 &&
+      content.some(block => block.type === 'tool_result')
+    )
+  }
+  return false
+}
+
+/**
  * The rules of thinking are lengthy and fortuitous. They require plenty of thinking
  * of most long duration and deep meditation for a wizard to wrap one's noggin around.
  *
@@ -308,6 +340,10 @@ async function* queryLoop(
   // 「跨轮持续性」与「单轮超大量」。扫描点在 runTools 前；触发即收口回合。Loop-local
   // 而非 State 字段，同 taskBudgetRemaining 理由——避免触碰 7 个 continue 站点。
   const toolLoopBreaker = createToolLoopBreakerState()
+  // 空回合自动重试（2026-12-11）：每轮询只重试一次；retryStateShown 跟随 retry-state 上报，
+  // 重试请求出正文/工具或再次空回合时收口。
+  let emptyTurnRetried = false
+  let retryStateShown = false
 
   // Snapshot immutable env/statsig/session state once at entry. See QueryConfig
   // for what's included and why feature() gates are intentionally excluded.
@@ -905,6 +941,23 @@ async function* queryLoop(
           }
           queryCheckpoint('query_api_streaming_end')
 
+          // 空回合重试成功即摘状态：重试请求产出正文/工具调用后，状态行回常规思考/生成态。
+          if (
+            retryStateShown &&
+            assistantMessages.some(m =>
+              m.message.content.some(
+                b => b.type === 'text' || b.type === 'tool_use',
+              ),
+            )
+          ) {
+            retryStateShown = false
+            if (isMainThread) {
+              void import('../utils/gatewayClient.js')
+                .then(m => m.notifyRetryState(false))
+                .catch(() => {})
+            }
+          }
+
           // Yield deferred microcompact boundary message using actual API-reported
           // token deletion count instead of client-side estimates.
           // Entire block gated behind feature() so the excluded string
@@ -1111,6 +1164,65 @@ async function* queryLoop(
 
     if (!needsFollowUp) {
       const lastMessage = assistantMessages.at(-1)
+
+      // 空回合自动重试（2026-12-11）：上游（DeepSeek anthropic 口）偶发只回 thinking 块、
+      // stop_reason=end_turn，无正文也无工具调用，用户侧表现为「本轮没反应」。工具结果刚回
+      // （最近一条 user 消息带 tool_result）即判定为工具循环中途空回合：注入续跑指令重试一次；
+      // 仍空才显式提示并收口，避免再静默结束。task_notification 等 drain 轮不带 tool_result，
+      // 不受影响（模型确可无话可说）。
+      const isEmptyTurn = isEmptyAssistantTurn(assistantMessages)
+      if (
+        isEmptyTurn &&
+        !emptyTurnRetried &&
+        lastUserMessageHasToolResult(messagesForQuery)
+      ) {
+        emptyTurnRetried = true
+        retryStateShown = true
+        logEvent('tengu_empty_turn_retry', {
+          queryChainId: queryChainIdForAnalytics,
+          queryDepth: queryTracking.depth,
+        })
+        if (isMainThread) {
+          void import('../utils/gatewayClient.js')
+            .then(m => m.notifyRetryState(true))
+            .catch(() => {})
+        }
+        state = {
+          messages: [
+            ...messagesForQuery,
+            ...assistantMessages,
+            createUserMessage({
+              content:
+                '上一轮只输出了内部思考，没有正文也没有工具调用。直接接着思考中断处继续：给出答复或调用工具，不要复述。',
+              isMeta: true,
+            }),
+          ],
+          toolUseContext,
+          autoCompactTracking: tracking,
+          maxOutputTokensRecoveryCount,
+          hasAttemptedReactiveCompact,
+          maxOutputTokensOverride: undefined,
+          pendingToolUseSummary: undefined,
+          stopHookActive: undefined,
+          turnCount,
+          transition: { reason: 'empty_turn_retry' },
+        }
+        continue
+      }
+      if (isEmptyTurn && retryStateShown) {
+        retryStateShown = false
+        if (isMainThread) {
+          void import('../utils/gatewayClient.js')
+            .then(m => m.notifyRetryState(false))
+            .catch(() => {})
+        }
+        yield createSystemMessage(
+          '模型本轮只返回了思考、没有正文（上游空回合），自动重试后仍未恢复。请重试或更换模型。',
+          'warning',
+        )
+        if (lastMessage) void executeStopFailureHooks(lastMessage, toolUseContext)
+        return { reason: 'completed' }
+      }
 
       // Prompt-too-long recovery: the streaming loop withheld the error
       // (see withheldByCollapse / withheldByReactive above). Try collapse

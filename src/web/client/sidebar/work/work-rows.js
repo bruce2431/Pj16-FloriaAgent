@@ -34,7 +34,7 @@ import { isTempProjLabel } from '../../core/util.js'
         saveWork()
         await loadProjectTree(state.workProj)
         renderEditor()
-        renderWorkBody()
+        renderFileSection()
         applyPanes() // 顶栏文件名 pill 跟着新路径重渲
         toast('已重命名为「' + data.name + '」')
       },
@@ -73,7 +73,7 @@ import { isTempProjLabel } from '../../core/util.js'
       // 不置加载态），再后台静默对账一次（HTML 比对，内容一致零写 DOM）。不走非静默 loadProjectTree
       // ——那会把 wkTree 清成「加载中…」整树重建，即用户报的「强制刷新」。
       wkTreeRemove(p)
-      renderWorkBody()
+      renderFileSection()
       renderEditor()
       applyPanes() // 删掉当前打开的文件 → 文件 tab 退场、下沉格切回聊天/空
       toast('已移入 ' + data.trash)
@@ -99,7 +99,7 @@ import { isTempProjLabel } from '../../core/util.js'
       for (const k of [...wkOpen]) if (k === p || k.startsWith(p + '/')) wkOpen.delete(k)
       saveWork()
       wkTreeRemove(p)
-      renderWorkBody()
+      renderFileSection()
       renderEditor()
       applyPanes()
       toast('已归档到 ' + data.path + '，原目录移入 ' + data.trash)
@@ -145,7 +145,7 @@ import { isTempProjLabel } from '../../core/util.js'
   // 当前工作项目被移走后必须整体退场（不能停在一个已不存在的项目上）：切空槽 + 清打开集 + 回空态首页。
   async function wkAfterProjectGone(label) {
     // 下拉只在「被移走的正是当前工作项目」时收：其余情况保持打开，让用户接着操作别的项目
-    // （下拉内容由下面的 renderWorkChrome → renderWorkProjects 就地刷新，被归档的行自然消失）。
+    // （下拉内容由下面的 renderWorkChrome → renderProjSeat 就地刷新，被归档的行自然消失）。
     if (state.workProj === label) {
       hideWkPops()
       switchWorkProject('')
@@ -157,12 +157,12 @@ import { isTempProjLabel } from '../../core/util.js'
       navigate('#/')
       saveWork()
       renderEditor()
-      renderWorkPreview()
+
       applyPanes()
     }
     await loadSessions()
     renderWorkChrome()
-    renderWorkBody()
+    renderFileSection()
     renderTopbar()
   }
   async function archiveWorkProject(label) {
@@ -230,7 +230,7 @@ import { isTempProjLabel } from '../../core/util.js'
         saveWork()
         await loadSessions() // 项目列表 / 会话归属都按新目录重扫
         renderWorkChrome()
-        renderWorkBody()
+        renderFileSection()
         renderTopbar()
         toast('项目已重命名为「' + next + '」')
       },
@@ -265,23 +265,17 @@ import { isTempProjLabel } from '../../core/util.js'
       key: (el) => el.dataset.wkfile || el.dataset.wkdir || null,
       ...fileRowMenuSpec((el) => ({ path: el.dataset.wkfile || el.dataset.wkdir || '', dir: !!el.dataset.wkdir })),
     })
-    // 项目行由 feature/project-picker 渲染（.pk-row + data-pk）；同一组件也用于底栏 #proj-pop，
-    // 但归档只对 work 侧栏项目下拉开放，故选择器限定容器。
+    // 项目行由 feature/project-picker 渲染（.pk-row + data-pk）；项目下拉入口 = 左上角顶栏弹层。
     registerRowMenu({
-      sel: '#wk-proj-pop .pk-row',
+      sel: '.hdr-proj-pop .pk-row',
       key: (el) => el.dataset.pk || null,
       ...projectRowMenuSpec(),
     })
   }
 
   function newWorkChat() {
-    // 新会话落在当前 work 项目下（落项目由 engine/state.js newSessionProject 按工作项目解析，此处不写
-    // state.newProject——目标项目槽只有一个真源，work 模式读工作项目、chat 模式读该槽）。
-    // 不切回 chat 模式：#/ 空态由 renderHome() 渲染进会话卡（非视图卡），work 主区布局照样成立；
-    // 模式互斥只对 mgr/preview 两张视图卡生效（route.js 内那一处 setSbMode('chat')）。
-    state.wkMainTab = 'chat' // 新建聊天 = 要看聊天 → 聊天 tab 顶上来、助手靠回栏
-    state.wkAssist = true
-    state.wkAssistMode = 'side'
+    // 新会话落在当前项目下（落项目由 core/util.js newSessionProject 按当前项目解析）。
+    state.wkMainTab = 'chat' // 新建聊天 = 要看聊天
     navigate('#/') // 空对话只是激活哨兵，不入顶栏开放集（不渲染「新对话」胶囊）
     applyPanes()
     saveWork()

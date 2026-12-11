@@ -5,7 +5,6 @@
 import { apiUrl } from '../engine/gateway.js'
 import { state } from '../engine/state.js'
 import { esc } from '../core/util.js'
-import { deactivateCard, openCard, viewBody } from '../engine/registry.js'
 import { clearExtCards, clearQuoteActions, isGlobalLabel, registerExtCards, registerQuoteActions, syncGlobalPlugins } from '../engine/ext-runtime.js'
 import { cardBus } from '../engine/card-bus.js'
 import { setPreviewChangedHook } from '../engine/live.js'
@@ -13,12 +12,11 @@ import { navigate } from '../chat/route.js'
 /* @module feature/preview-frame.js */
   // ---------- 整卡显隐中枢接线（2026-10-13 card:* 保留动词）----------
   // 执行口 = 既有路由链（navigate → route，与用户点侧栏完全同链）：open = '#preview/<label>'
-  // （route 内含 sbMode 强制回 chat、state.preview、openProjectPreview(true) 全套）；close = 回主页
-  // （renderHome 清槽）。work 模式的卡片显隐不经此口（work 面板归 sidebar 域），显式报错不静默。
+  // （route 分支 openProjectInBrowser 转交侧栏浏览器打开项目页）；close = 回主页
+  // （renderHome 清槽）。
   cardBus.setSlotHost({
     open: (label) => { navigate('#preview/' + encodeURIComponent(label)) },
     close: () => {
-      if (state.sbMode === 'work') throw new Error('work 模式的卡片显隐不经宿主槽位口')
       navigate('#/')
     },
   })
@@ -227,21 +225,8 @@ import { navigate } from '../chat/route.js'
       .catch(() => {})
   }
 
-  function openProjectPreview(label, hasPreview) {
-    // 硬进入（异 label / 帧不在场；软重入不清不重建 shell，见 mountPreview 两级重入说明）：先卸会话视图
-    // 再占预览槽——deactivateCard('session') 即 registry 契约出口，给到会话卡自身的 teardown 钩子
-    // （停实时计时 + 拆 stage 占位 + 清全局槽 + 复位 currentHash）。本卡不再懂 chat 清理清单。
-    const body0 = viewBody('preview')
-    if (state.preview !== label || !body0 || !body0.querySelector('.preview-frame')) {
-      deactivateCard('session')
-      state.preview = label
-    }
-    openCard('preview', { label, hasPreview })
-  }
-
-  // 预览渲染器（两级链的唯一一份实现：后端容器 → 静态 preview）。两个消费方——
-  // 槽位预览卡（openProjectPreview，独占主区）与 work 个性化工作区第三栏（sidebar/work.js），
-  // 到 iframe 这一层没有第二套代码。
+  // 预览渲染器（两级链的唯一一份实现：后端容器 → 静态 preview）。项目页现由侧栏浏览器承载，
+  // 主区不再挂载预览帧；到 iframe 这一层没有第二套代码。
   // 2026-09-04 重挂根修：WS 重连 onopen→hideGate 恢复链（state.preview → route）会重挂 iframe，
   // src 恒回站点根——iPad 后台杀 WS 后回到前台必触发，用户被弹回 Pj15 等站点开始页。
   // 2026-09-17 软重入根治（「打开项目界面有概率跳回 chat」二轮）：旧幂等守卫要求 previewMounted===label，
@@ -549,7 +534,6 @@ export {
   enabledPreviewCardsFor,
   ensurePreviewDecls,
   mountPreview,
-  openProjectPreview,
   previewHasIndexPage,
   previewLegacyIndexCard,
   previewPaneCardDef,

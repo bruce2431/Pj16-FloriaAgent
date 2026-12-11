@@ -10,7 +10,7 @@
   // 新建 / 上传的落点目录（唯一判定）：文件 tab 且有打开文件 → 其父目录（用户当前上下文）；
   // 否则项目根（''）。树浏览无独立「当前目录」态，不引入。
   function wkNewContextDir() {
-    if (state.wkTab !== 'files' || !state.workFile) return ''
+    if (!state.workFile) return ''
     const i = state.workFile.lastIndexOf('/')
     return i < 0 ? '' : state.workFile.slice(0, i)
   }
@@ -38,7 +38,7 @@
         if (dir) wkOpen.add(dir)
         await loadProjectTree(state.workProj)
         if (isDir) {
-          renderWorkBody()
+          renderFileSection()
           toast('已创建「' + data.name + '」')
         } else {
           await openWorkFile(data.path) // 打开 = renderEditor + applyPanes（顶栏 pill）+ 广播，树已刷新
@@ -157,7 +157,7 @@
   // attachment 头也让 PDF 等内联类型只下载不预览（旧 blob 方案的「点下载变预览」由此消失）。
   // 先 HEAD 取 Content-Length，超过 WK_DL_CONFIRM_BYTES 弹确认栏。目录不出此项。
   async function downloadWorkEntry(p) {
-    if (!p || !state.workProj) return
+    if (!p) return
     const u = fileUrl(p) + '&dl=1'
     try {
       const head = await fetch(u, { method: 'HEAD' })

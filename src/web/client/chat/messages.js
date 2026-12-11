@@ -158,6 +158,10 @@ import { toolIcon } from './messages/icons.js'
     // （TTL 5min 防 compact_end 丢失卡死）；结束回退思考态逻辑。显式实证，先于工具在飞取证。
     const cfTs = live.compactFlags.get(live.curUuid)
     if (s.lastStep === 'compact' || (cfTs && now - cfTs < 300000)) return 'compact'
+    // 空回合重试态（2026-12-11）：CLI 检出「只有 thinking、无正文无工具调用」的回合并自动重试，
+    // 经 retry-state 显式上报；与压缩同档的实证状态，先于工具在飞取证。2min TTL 防结束信号丢失。
+    const rtTs = live.retryFlags ? live.retryFlags.get(live.curUuid) : 0
+    if (rtTs && now - rtTs < 120000) return 'retry'
     if (s.pendingTools.length > 0) {
       const beatAt = live.curUuid ? (live.turnBeat.get(live.curUuid) || 0) : 0
       const turnStart = (s.user && s.user.timestamp) || s.startTs || 0
@@ -176,6 +180,7 @@ import { toolIcon } from './messages/icons.js'
   // 「正在运行：<工具>」拼成一句，仍用「并思考/并生成」短词；缺省回落既有文案。
   function vacuumLabel(mode, join, spinLabel) {
     if (mode === 'compact') return join ? '并压缩中' : '正在压缩会话中……'
+    if (mode === 'retry') return join ? '并重试' : '模型空回合，正在重试……'
     if (join) return mode === 'generating' ? '并生成' : '并思考'
     if (spinLabel) return spinLabel + '…'
     return mode === 'generating' ? '正在生成' : '正在思考'
@@ -353,7 +358,5 @@ export {
   toolMeta,
   userBodyHtml,
   userImgsHtml,
-  userFilesHtml,
-  fileCardsHtml,
   writeClipboard,
 }

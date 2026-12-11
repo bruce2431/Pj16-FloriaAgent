@@ -9,7 +9,7 @@
 //     编辑卡是文档面，正文引用即内容；该文件类型没有文档槽位时网关回落 session 并带 fallback 标记。
 //   · @ 浮窗「上传」组：把本次已上传附件插回正文（mention.js 消费 uploadedMentionItems）——正文引用此路可达。
 // 发送链不变量原样保留：pendingImages/pendingFiles 仍是发送链内部态（send.js 消费：[Image #N] 占位 +
-// images base64 视觉上行 / [文件:占位] 相对化上行），与正文是否插引用无关。
+// images base64 视觉上行 / 文件 md 链接相对化上行），与正文是否插引用无关。
 import { toast, esc } from '../core/util.js'
 import { syncGwSend } from './send.js'
 import { fileLinkMarkdown } from '../core/mention-syntax.js'

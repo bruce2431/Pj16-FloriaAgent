@@ -391,6 +391,15 @@ export async function maybeResizeAndDownsampleImageBuffer(
       error_message_hash: hashString(errorMsg),
     })
 
+    // Arbitrary bytes (a text file renamed to .png, a truncated download)
+    // cannot be rescued by passing them through — they would be sent as an
+    // invalid image and fail every subsequent API call.
+    if (!hasSupportedImageSignature(imageBuffer)) {
+      throw new ImageResizeError(
+        `File is not a valid image (${formatFileSize(originalSize)}): unsupported format`,
+      )
+    }
+
     // Detect actual format from magic bytes instead of trusting extension
     const detected = detectImageFormatFromBuffer(imageBuffer)
     const normalizedExt = detected.slice(6) // Remove 'image/' prefix
@@ -812,6 +821,43 @@ export function detectImageFormatFromBuffer(buffer: Buffer): ImageMediaType {
 
   // Default to PNG if unknown
   return 'image/png'
+}
+
+/**
+ * True when the buffer starts with a signature of a supported image format.
+ * Unlike detectImageFormatFromBuffer (which defaults to PNG), this rejects
+ * arbitrary bytes — e.g. a text file renamed to .png.
+ */
+export function hasSupportedImageSignature(buffer: Buffer): boolean {
+  if (buffer.length < 4) return false
+  if (
+    buffer[0] === 0x89 &&
+    buffer[1] === 0x50 &&
+    buffer[2] === 0x4e &&
+    buffer[3] === 0x47
+  ) {
+    return true
+  }
+  if (buffer[0] === 0xff && buffer[1] === 0xd8 && buffer[2] === 0xff) {
+    return true
+  }
+  if (buffer[0] === 0x47 && buffer[1] === 0x49 && buffer[2] === 0x46) {
+    return true
+  }
+  if (
+    buffer.length >= 12 &&
+    buffer[0] === 0x52 &&
+    buffer[1] === 0x49 &&
+    buffer[2] === 0x46 &&
+    buffer[3] === 0x46 &&
+    buffer[8] === 0x57 &&
+    buffer[9] === 0x45 &&
+    buffer[10] === 0x42 &&
+    buffer[11] === 0x50
+  ) {
+    return true
+  }
+  return false
 }
 
 /**

@@ -5,11 +5,10 @@ import { initLive } from './live-connection.js'
 import { refreshList, refreshSession } from './live.js'
 import { hashOf, findSession, loadSessions } from './sessions.js'
 import { chatArea, messagesEl, inputWrap, inputEl, state, ALL } from './state.js'
+import { deviceHint } from '../core/device.js'
 import { syncGlobalPlugins } from './ext-runtime.js'
 /* @module engine/auth.js */
-  function deviceHint() {
-    return navigator.platform === 'MacIntel' && navigator.maxTouchPoints > 1 ? 'iPad' : ''
-  }
+  // 设备自报类型见 core/device.js 的 deviceHint（iPad 桌面模式只能前端判定）。
 
 
 /* @module engine/auth.js #2 */
@@ -150,9 +149,9 @@ import { syncGlobalPlugins } from './ext-runtime.js'
         }
       }
       authUi.renderRecent()
-      // work 模式数据补拉：boot 的 initWork→ensureWork 撞上 needToken()（token 未就绪）早退，
+      // 工作区数据补拉：boot 的 initWork→ensureWork 撞上 needToken()（token 未就绪）早退，
       // 刷新后恢复的 workProj/workFile 会停在无树 / 编辑区 401 的状态；此处与 mgr 同点补拉。
-      if (state.sbMode === 'work') authData.ensureWork()
+      authData.ensureWork()
     })
     // 应用目录补拉（2026-10-10）：工作区根 .claude/preview 申报的应用清单 + 已启用侧栏 tab。
     // boot 时 token 未就绪会取空，故与 loadSessions 同点补拉；断连重连自愈走同点（hideGate 即恢复口）。
@@ -177,7 +176,6 @@ import { syncGlobalPlugins } from './ext-runtime.js'
 
 export {
   deviceCode,
-  deviceHint,
   finishGate,
   finishGateTimer,
   gCard,

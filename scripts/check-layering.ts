@@ -46,7 +46,7 @@ const LAYER = {
 const LAYER_NAME = ['core', 'engine', 'feature', 'views', 'app']
 
 // core/ 内部再分：叶集合 vs 引擎集合（引擎项可能在 core/ 或 engine/ 目录下）
-const CORE_LEAVES = new Set(['util', 'icons', 'markdown', 'storage', 'char', 'mention-syntax', 'ui-state'])
+const CORE_LEAVES = new Set(['util', 'icons', 'markdown', 'math-spec', 'storage', 'char', 'mention-syntax', 'ui-state'])
 const ENGINE_MODULES = new Set(['state', 'live', 'gateway', 'sessions'])
 const FEATURE_DIRS = new Set(['chat', 'inputbar', 'sidebar', 'feature'])
 

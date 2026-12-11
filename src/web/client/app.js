@@ -7,7 +7,7 @@
    只读查看：composer 不可发送。 */
 // —— 2026-09-10 模块化切割入口（事件绑定 + 启动序列；其余逻辑在 core/sidebar/inputbar/chat 各模块）——
 import { route, navigate, renderSession, bootHash } from './chat/route.js'
-import { stage, stageStart, stageSync } from './chat/stage.js'
+import { stage, stageStart } from './chat/stage.js'
 import { hideGate, setAuthPorts } from './engine/auth.js'
 import { setChar } from './core/char.js'
 import { GATEWAY, HOT_RELOAD, initGateway, detectGateway, setGatewayPorts } from './engine/gateway.js'
@@ -21,20 +21,26 @@ import { inputEl, overlay, sInput, sidebar, state } from './engine/state.js'
 import { isMobile } from './core/util.js'
 import { initCodeBlock } from './core/markdown.js'
 import { saveMgrView } from './core/storage.js'
-import { initViewport, setViewportAdapter } from './engine/viewport.js'
 import { gwSend, syncGwSend } from './inputbar/send.js'
 import { openSearch, renderSearch } from './sidebar/bubble-search.js'
 import { renderProject } from './sidebar/mgr.js'
 import { setPanel, newWebSession, renderRecent, getFirstSendHash, setFirstSendHash } from './sidebar/recent.js'
-import { initWork, setSbMode, ensureWork } from './sidebar/work.js'
+import { initWork, ensureWork } from './sidebar/work.js'
 import { loadMgrData, loadModelsData } from './sidebar/mgr-data.js'
 import { closeMentionPop, onInputChange } from './inputbar/mention.js'
 import { initSideBrowser } from './feature/side-browser/side-browser-host.js'
+import './feature/mention-icons.js' // 注册 chip 插件/技能的自声明图标解析（副作用模块）
 import { initHeroBar } from './inputbar/hero-bar.js'
 // 分层治理 4C/4D（2026-10-10）：engine/{live,gateway,auth}.js 的 feature 端口实参——入口（layer 4）统一接线。
 import { absorbPending, fmtDur, getCharNote, getLastSegInfo, getPendingUserMsgs, isEndStop, isRealUser, messagesHtml, queueClaimAdopt, setPendingUserMsgs, stampMsgIn, statusFlags } from './chat/messages.js'
-import { claimStartTs, clearTakeover, getTakeover, getShownApprovalId, renderSettle, renderTaskDock, renderTransient, syncTurnLive, addSystem, getApprovalPending, renderApproval, setApprovalPending, showApprovalError, sendSubscribe } from './inputbar/approval.js'
-import { renderCtxMeter, renderUsageMeter } from './inputbar/ctx-meter.js'
+import { claimStartTs, syncTurnLive, addSystem } from './chat/turn-live.js'
+import { renderSettle, renderTransient } from './chat/transient.js'
+import { clearTakeover } from './chat/takeover.js'
+import { getTakeover, getShownApprovalId, getApprovalPending, setApprovalPending } from './chat/approval-state.js'
+import { renderTaskDock, showApprovalError, sendSubscribe } from './chat/task-dock.js'
+import { renderApproval } from './chat/approval-card.js'
+import { renderCtxMeter } from './inputbar/ctx-meter.js'
+import { renderUsageMeter } from './chat/messages/usage.js'
 import { renderSummary } from './chat/summary.js'
 
 /* @module __app__ */
@@ -44,8 +50,7 @@ import { renderSummary } from './chat/summary.js'
   // 只保留手动口：#menu-btn 汉堡（左上角，全视口共用一枚）点击 = 打开并钉住（钉住后鼠标移出侧栏
   // 不自动收）、#panel-collapse 收起钮、#scrim 遮罩（移动端抽屉）。收的判定在 sidebar/recent.js 的
   // #sidebar mouseleave（仅对未钉住的展开态生效）。
-  // 2026-10-14 待办 5：汉堡两模式同语义 = 打开并钉住侧栏（work 的视图浮层已退役）；work 侧栏的
-  // 收起走侧栏头部 #wk-view（work-mount.js）。面板随模式互斥显隐（#panel.work 钩子）不受影响。
+  // 汉堡 = 打开并钉住侧栏；#panel-collapse 收起。面板显隐不受主区三态影响。
   $('menu-btn').addEventListener('click', () => {
     setPanel(true, { pin: true })
   })
@@ -75,17 +80,10 @@ import { renderSummary } from './chat/summary.js'
     paintTheme()
   })
   paintTheme()
-  // 侧栏模式切换（2026-09-25）：floria·chat ⇄ floria·work。委托在容器上——两个 .ms-btn 常驻不重渲，
-  // 但委托写法与其它侧栏控件一致，且 setSbMode 已内部落地全部渲染（applySbMode）。
-  $('mode-switch').addEventListener('click', (e) => {
-    const b = e.target.closest('.ms-btn')
-    if (b && b.dataset.sbmode !== state.sbMode) setSbMode(b.dataset.sbmode)
-  })
-  $('recent-write').innerHTML = I.pen
-  $('recent-write').addEventListener('click', () => { state.newProject = null; navigate('#/'); if (isMobile()) setPanel(false) })
-  // 2026-08-24 定案：开启新会话只用「笔」图标（recent-write → 回首页空态），
+  // 新建入口 = 「最近」行右侧加号（会话 tab 回首页新建，文件 tab 开新建菜单；绑定见 sidebar/work/work-mount.js）。
+  // 2026-08-24 定案：开启新会话只用入口图标（回首页空态），
   // 首条消息触发创建（gwSend 空态分支调 newWebSession）；不再有独立的「新建独立会话」按钮。
-  $('recent-more').addEventListener('click', (e) => { e.stopPropagation(); $('organize-pop').classList.toggle('show') })
+  // 「最近」三点 = 项目选择下拉 + 整理会话（绑定见 sidebar/work/work-mount.js）。
 
   // 项目/聊天 tab
   document.querySelectorAll('.mtab').forEach((b) =>
@@ -110,20 +108,6 @@ import { renderSummary } from './chat/summary.js'
     if (state.mgr === k) navigate('#/')
     else { saveMgrView(); navigate('#mgr/' + k) }
   })
-
-  // 整理会话弹层
-  document.querySelectorAll('.org-opt').forEach((b) =>
-    b.addEventListener('click', () => {
-      document.querySelectorAll('.org-opt').forEach((x) => x.classList.toggle('on', x === b))
-      state.mode = b.dataset.mode
-      syncModeUI()
-      $('organize-pop').classList.remove('show')
-    }),
-  )
-  function syncModeUI() {
-    document.querySelectorAll('.org-opt').forEach((x) => x.classList.toggle('on', x.dataset.mode === state.mode))
-    renderRecent()
-  }
 
   // 搜索
   $('s-mag').innerHTML = I.mag
@@ -165,18 +149,16 @@ import { renderSummary } from './chat/summary.js'
       data: { loadMgrData, loadModelsData, ensureWork },
       send: { syncGwSend },
     })
-    setViewportAdapter({ syncStage: stageSync }) // 键盘适配：可视区变矮后重算两层消息流占位/跟随
     setLiveModelHook(applySessionModel) // 实时同步：CLI 上报模型 → 校准输入栏模型 seat
     setLiveEffortHook(applySessionEffort) // 2026-11-06 思考等级同链：实时刷新回程校准本会话档位
-    initViewport() // 键盘弹出适配（visualViewport）：只压缩消息流底界与底栏
     setPanel(false)
     setChar(1) // 启动默认形象
     // 2026-08-30 改定案（用户）：刷新保留当前界面——/session/<hash> 直进恢复，boot 不再把会话路径
     // 重置回首页（2026-08-28「进入/刷新一律默认初始界面」旧定案作废）。刷新瞬间列表未就绪由
     // renderSession 占位「加载中」，WS 验证通过 → hideGate 的 loadSessions().then 恢复链落地重渲。
     renderRecent()
-    // work 模式启动恢复（2026-09-25）：恢复持久化模式/项目/文件 → 绑事件 → 落地；须在 route() 之前，
-    // route 进入 mgr/preview 时会把模式强制切回 chat（视图卡与 work 两栏互斥，见 chat/route.js）。
+    // 启动恢复：恢复持久化项目/文件/开放 tab → 绑事件 → 落地；须在 route() 之前，
+    // 否则开放集兜底会读到尚未赋值的 currentHash。
     // 2026-10-06 根修「work 刷新多出一枚新会话胶囊」：先把真实路由 hash 落地，否则 initWork→applyPanes
     // 的开放集兜底（wkEnsureTab(wkActiveKey())）会读到尚未赋值的 currentHash('') ⇒ 当哨兵 'new' 塞一枚。
     state.currentHash = bootHash()
@@ -184,7 +166,7 @@ import { renderSummary } from './chat/summary.js'
     // （registry 不再在自身顶层渲染，避免模块求值期副作用；须在 initWork/route 之前就位）。
     bootRegistry()
     initWork()
-    initSideBrowser() // 侧边浏览器（chat 模式右缘抽屉）：挂载 + inline 卡注册
+    initSideBrowser() // 侧边浏览器（右缘抽屉）：挂载 + inline 卡注册
     initHeroBar() // 新建会话下栏（项目/文件/插件）：只读渲染，空态显示
     route()
     if (GATEWAY) initGateway()

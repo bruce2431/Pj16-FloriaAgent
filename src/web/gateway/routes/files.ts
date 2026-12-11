@@ -29,11 +29,9 @@ import {
 import { archiveProject, deleteTempProject, renameProjectDir } from '../../domain/projectOps.js'
 import {
   deriveProjectDescription,
-  findProjectByLabel,
   findProjectReadme,
   findProjects,
   listOneLevel,
-  projectRootDir,
   TREE_BUDGET,
   walkProjectTree,
 } from '../../domain/projects.js'
@@ -67,12 +65,29 @@ function withinRealRoot(root: string, abs: string): boolean {
   }
 }
 
+// 文件操作基址：空 label = 全局（工作区根），与全局文件树/会话落点一致。
+function entryBase(root: string, label: string): { base: string; name: string } | null {
+  if (!label) {
+    const g = findProjects(root).find((x) => x.scope === 'global')
+    return g ? { base: resolve(g.dir, '..', '..'), name: g.label } : null
+  }
+  const p = findProjects(root).find((g) => g.label === label)
+  return p ? { base: resolve(p.dir, '..', '..'), name: label } : null
+}
+// 全局（空 label）禁止操作点开头路径（.claude/.trash 等内部目录）；项目内行为不变。
+function globalDotPath(label: string, p: string): boolean {
+  return !label && (String(p || '').split(/[\\/]/)[0] || '').startsWith('.')
+}
+
 export async function handleFileRoutes(ctx: RouteContext): Promise<boolean> {
   const { req, res, url, root } = ctx
 
   if (req.method === 'GET' && url.pathname === '/gateway/project') {
     const pLabel = url.searchParams.get('label') || ''
-    const pProj = findProjects(root).find((g) => g.label === pLabel)
+    // 空 label = 全局（工作区根）：列工作区根文件树，与全局会话的落点一致。
+    const pProj = pLabel
+      ? findProjects(root).find((g) => g.label === pLabel)
+      : findProjects(root).find((g) => g.scope === 'global')
     if (!pProj) {
       sendJson(res, 404, { error: 'project not found' })
       return true
@@ -84,7 +99,9 @@ export async function handleFileRoutes(ctx: RouteContext): Promise<boolean> {
       const readme = findProjectReadme(pDir)
       const list = await listSessions(root)
       const pSessions = (list.sessions as Array<Record<string, unknown>>)
-        .filter((s) => s.projectScope === pProj.scope && s.projectLabel === pLabel)
+        .filter((s) => pLabel
+          ? s.projectScope === pProj.scope && s.projectLabel === pLabel
+          : s.projectScope === 'global')
         .map((s) => ({
           hash: String(s.file).replace(/\.jsonl$/, ''),
           id: s.id,
@@ -122,7 +139,11 @@ export async function handleFileRoutes(ctx: RouteContext): Promise<boolean> {
       // 无 label（工作区根会话）：默认拒绝点开头的内部路径；仅放行本会话任务输出
       // `.claude/tasks/<sessionId>/<taskId>.output`（摘要「后台任务」页只读查看用）。
       const globalTaskOutput = /^\.claude[\\/]tasks[\\/][A-Za-z0-9_-]{1,80}[\\/][A-Za-z0-9_-]{1,80}\.output$/.test(fPath)
-      if (!globalTaskOutput && (fPath.split(/[\\/]/)[0] || '').startsWith('.')) {
+      // 插件 / 技能条目自声明图标：只放行 `<条目目录>/**/图片`，供 <img src> 读取
+      const globalPluginIcon =
+        /^\.claude[\\/](?:plugins|skills)[\\/][^\\/]+[\\/](?:[^\\/]+[\\/])*[^\\/]+\.(?:svg|png|jpe?g|webp|gif|ico)$/i.test(fPath) &&
+        !/[\\/]\.\.(?:[\\/]|$)/.test(fPath)
+      if (!globalTaskOutput && !globalPluginIcon && (fPath.split(/[\\/]/)[0] || '').startsWith('.')) {
         sendJson(res, 403, { error: 'forbidden' })
         return true
       }
@@ -243,13 +264,18 @@ export async function handleFileRoutes(ctx: RouteContext): Promise<boolean> {
   if (req.method === 'POST' && url.pathname === '/gateway/file/rename') {
     try {
       const rp = await readReportBody(req)
-      const rProj = findProjects(root).find((g) => g.label === (typeof rp.label === 'string' ? rp.label : ''))
-      if (!rProj) {
+      const rLabel = typeof rp.label === 'string' ? rp.label : ''
+      const rBase = entryBase(root, rLabel)
+      if (!rBase) {
         sendJson(res, 404, { error: 'project not found' })
         return true
       }
+      if (globalDotPath(rLabel, typeof rp.path === 'string' ? rp.path : '')) {
+        sendJson(res, 403, { error: 'forbidden' })
+        return true
+      }
       const rOut = renameProjectEntry(
-        resolve(rProj.dir, '..', '..'),
+        rBase.base,
         typeof rp.path === 'string' ? rp.path : '',
         typeof rp.name === 'string' ? rp.name : '',
       )
@@ -264,13 +290,18 @@ export async function handleFileRoutes(ctx: RouteContext): Promise<boolean> {
   if (req.method === 'POST' && url.pathname === '/gateway/file/move') {
     try {
       const mp = await readReportBody(req)
-      const mProj = findProjects(root).find((g) => g.label === (typeof mp.label === 'string' ? mp.label : ''))
-      if (!mProj) {
+      const mLabel = typeof mp.label === 'string' ? mp.label : ''
+      const mBase = entryBase(root, mLabel)
+      if (!mBase) {
         sendJson(res, 404, { error: 'project not found' })
         return true
       }
+      if (globalDotPath(mLabel, typeof mp.path === 'string' ? mp.path : '') || globalDotPath(mLabel, typeof mp.dir === 'string' ? mp.dir : '')) {
+        sendJson(res, 403, { error: 'forbidden' })
+        return true
+      }
       const mOut = moveProjectEntry(
-        resolve(mProj.dir, '..', '..'),
+        mBase.base,
         typeof mp.path === 'string' ? mp.path : '',
         typeof mp.dir === 'string' ? mp.dir : '',
       )
@@ -307,13 +338,18 @@ export async function handleFileRoutes(ctx: RouteContext): Promise<boolean> {
         }
         wsid = wp.sid
       }
-      const wProj = findProjects(root).find((g) => g.label === (typeof wp.label === 'string' ? wp.label : ''))
-      if (!wProj) {
+      const wLabel = typeof wp.label === 'string' ? wp.label : ''
+      const wBase = entryBase(root, wLabel)
+      if (!wBase) {
         sendJson(res, 404, { error: 'project not found' })
         return true
       }
+      if (globalDotPath(wLabel, typeof wp.path === 'string' ? wp.path : '')) {
+        sendJson(res, 403, { error: 'forbidden' })
+        return true
+      }
       const wOut = writeProjectFile(
-        resolve(wProj.dir, '..', '..'),
+        wBase.base,
         typeof wp.path === 'string' ? wp.path : '',
         typeof wp.content === 'string' ? wp.content : '',
         typeof wp.baseMtime === 'number' ? wp.baseMtime : undefined,
@@ -418,12 +454,17 @@ export async function handleFileRoutes(ctx: RouteContext): Promise<boolean> {
   if (req.method === 'POST' && url.pathname === '/gateway/file/archive') {
     try {
       const ap2 = await readReportBody(req)
-      const aProj = findProjects(root).find((g) => g.label === (typeof ap2.label === 'string' ? ap2.label : ''))
-      if (!aProj) {
+      const aLabel = typeof ap2.label === 'string' ? ap2.label : ''
+      const aBase = entryBase(root, aLabel)
+      if (!aBase) {
         sendJson(res, 404, { error: 'project not found' })
         return true
       }
-      const aOut2 = await archiveProjectEntry(resolve(aProj.dir, '..', '..'), typeof ap2.path === 'string' ? ap2.path : '')
+      if (globalDotPath(aLabel, typeof ap2.path === 'string' ? ap2.path : '')) {
+        sendJson(res, 403, { error: 'forbidden' })
+        return true
+      }
+      const aOut2 = await archiveProjectEntry(aBase.base, typeof ap2.path === 'string' ? ap2.path : '')
       if (!aOut2.ok) sendJson(res, aOut2.code, { error: aOut2.error })
       else sendJson(res, 200, aOut2)
     } catch (e) {
@@ -435,12 +476,17 @@ export async function handleFileRoutes(ctx: RouteContext): Promise<boolean> {
   if (req.method === 'POST' && url.pathname === '/gateway/file/delete') {
     try {
       const dp = await readReportBody(req)
-      const dProj = findProjects(root).find((g) => g.label === (typeof dp.label === 'string' ? dp.label : ''))
-      if (!dProj) {
+      const dLabel = typeof dp.label === 'string' ? dp.label : ''
+      const dBase = entryBase(root, dLabel)
+      if (!dBase) {
         sendJson(res, 404, { error: 'project not found' })
         return true
       }
-      const dOut = trashProjectEntry(resolve(dProj.dir, '..', '..'), typeof dp.path === 'string' ? dp.path : '')
+      if (globalDotPath(dLabel, typeof dp.path === 'string' ? dp.path : '')) {
+        sendJson(res, 403, { error: 'forbidden' })
+        return true
+      }
+      const dOut = trashProjectEntry(dBase.base, typeof dp.path === 'string' ? dp.path : '')
       if (!dOut.ok) sendJson(res, dOut.code, { error: dOut.error })
       else sendJson(res, 200, dOut)
     } catch (e) {
@@ -453,23 +499,28 @@ export async function handleFileRoutes(ctx: RouteContext): Promise<boolean> {
     const tRevealIn = Date.now()
     try {
       const vp = await readReportBody(req)
-      const vProj = findProjects(root).find((g) => g.label === (typeof vp.label === 'string' ? vp.label : ''))
-      if (!vProj) {
+      const vLabel = typeof vp.label === 'string' ? vp.label : ''
+      const vBase = entryBase(root, vLabel)
+      if (!vBase) {
         sendJson(res, 404, { error: 'project not found' })
+        return true
+      }
+      if (globalDotPath(vLabel, typeof vp.path === 'string' ? vp.path : '')) {
+        sendJson(res, 403, { error: 'forbidden' })
         return true
       }
       if (process.platform !== 'win32') {
         sendJson(res, 501, { error: 'unsupported platform' })
         return true
       }
-      const vAbs = resolveWithinRoot(resolve(vProj.dir, '..', '..'), typeof vp.path === 'string' ? vp.path : '')
+      const vAbs = resolveWithinRoot(vBase.base, typeof vp.path === 'string' ? vp.path : '')
       if (!vAbs || !existsSync(vAbs)) {
         sendJson(res, vAbs ? 404 : 403, { error: vAbs ? 'not found' : 'forbidden' })
         return true
       }
       const isDirFlag = statSync(vAbs).isDirectory()
       console.log(
-        `[gateway] 资源管理器定位 ${vProj.label} → ${vAbs}（${isDirFlag ? '目录' : '文件'} · 请求到发起 ${Date.now() - tRevealIn}ms）`,
+        `[gateway] 资源管理器定位 ${vBase.name} → ${vAbs}（${isDirFlag ? '目录' : '文件'} · 请求到发起 ${Date.now() - tRevealIn}ms）`,
       )
       revealInExplorer(vAbs, isDirFlag)
       sendJson(res, 200, { ok: true })
@@ -482,13 +533,18 @@ export async function handleFileRoutes(ctx: RouteContext): Promise<boolean> {
   if (req.method === 'POST' && url.pathname === '/gateway/file/create') {
     try {
       const cp = await readReportBody(req)
-      const cProj = findProjects(root).find((g) => g.label === (typeof cp.label === 'string' ? cp.label : ''))
-      if (!cProj) {
+      const cLabel = typeof cp.label === 'string' ? cp.label : ''
+      const cBase = entryBase(root, cLabel)
+      if (!cBase) {
         sendJson(res, 404, { error: 'project not found' })
         return true
       }
+      if (globalDotPath(cLabel, typeof cp.path === 'string' ? cp.path : '')) {
+        sendJson(res, 403, { error: 'forbidden' })
+        return true
+      }
       const cOut = createProjectEntry(
-        resolve(cProj.dir, '..', '..'),
+        cBase.base,
         typeof cp.path === 'string' ? cp.path : '',
         typeof cp.name === 'string' ? cp.name : '',
         cp.dir === true,
@@ -504,9 +560,13 @@ export async function handleFileRoutes(ctx: RouteContext): Promise<boolean> {
   if (req.method === 'POST' && url.pathname === '/gateway/file/upload') {
     try {
       const upLabel = url.searchParams.get('label') || ''
-      const uProj = findProjectByLabel(root, upLabel)
-      if (!uProj) {
+      const uBase = entryBase(root, upLabel)
+      if (!uBase) {
         sendJson(res, 404, { error: 'project not found' })
+        return true
+      }
+      if (globalDotPath(upLabel, url.searchParams.get('path') || '')) {
+        sendJson(res, 403, { error: 'forbidden' })
         return true
       }
       let uBuf: Buffer
@@ -520,7 +580,7 @@ export async function handleFileRoutes(ctx: RouteContext): Promise<boolean> {
         throw e
       }
       const uOut = uploadProjectFile(
-        projectRootDir(uProj),
+        uBase.base,
         url.searchParams.get('path') || '',
         url.searchParams.get('name') || '',
         uBuf,

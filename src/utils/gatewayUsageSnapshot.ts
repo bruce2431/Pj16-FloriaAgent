@@ -18,13 +18,17 @@ import {
   roughTokenCountEstimationForMessage,
 } from '../services/tokenEstimation.js'
 import {
+  formatCost,
   getTotalCacheCreationInputTokens,
   getTotalCacheReadInputTokens,
+  getTotalCost,
   getTotalInputTokens,
   getTotalOutputTokens,
+  hasUnknownModelCost,
 } from '../cost-tracker.js'
 import type { Message } from '../types/message.js'
 import { getContextWindowForModel } from './context.js'
+import { getUsdCnyRate } from './modelPricing.js'
 import { getTokenUsage } from './tokens.js'
 
 export type UsageBreakdown = {
@@ -37,6 +41,18 @@ export type UsageBreakdown = {
   attachment: number
 }
 
+/** 会话累计成本（与 /cost 同一来源：cost-tracker 按每次 API 调用的模型+usage 累加） */
+export type SessionCostSnapshot = {
+  /** 内部计价单位 USD */
+  usd: number
+  /** 人民币金额；汇率未知时 null（与 /cost 同口径，不硬算） */
+  cny: number | null
+  /** 展示字符串：¥xx / $xx（formatCost，与 /cost 同口径） */
+  label: string
+  /** 存在未定价模型（该部分按 0 计，不计入金额） */
+  unpriced: boolean
+}
+
 export type SessionUsageSnapshot = {
   total: number
   input: number
@@ -45,6 +61,7 @@ export type SessionUsageSnapshot = {
   output: number
   cacheHit: number | null
   model: string | null
+  cost: SessionCostSnapshot
 }
 
 export type ContextSnapshot = {
@@ -202,6 +219,21 @@ function lastModelOf(messages: readonly Message[]): string | null {
   return null
 }
 
+/**
+ * 会话累计成本：直接取 cost-tracker 的累加器（每次 API 调用按当时的模型+usage 计价，
+ * 含官网峰谷分档；恢复会话时由转录按 message.id 去重派生）。绝不在 web 侧重算价格。
+ */
+export function buildSessionCost(): SessionCostSnapshot {
+  const usd = getTotalCost()
+  const rate = getUsdCnyRate()
+  return {
+    usd,
+    cny: rate === null ? null : usd * rate,
+    label: formatCost(usd),
+    unpriced: hasUnknownModelCost(),
+  }
+}
+
 export function buildSessionUsage(model: string | null): SessionUsageSnapshot {
   const input = getTotalInputTokens()
   const cacheRead = getTotalCacheReadInputTokens()
@@ -216,6 +248,7 @@ export function buildSessionUsage(model: string | null): SessionUsageSnapshot {
     output,
     cacheHit: billedInput > 0 ? Math.round((cacheRead / billedInput) * 1000) / 10 : null,
     model,
+    cost: buildSessionCost(),
   }
 }
 

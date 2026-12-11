@@ -43,8 +43,8 @@ import { setAssetFreshBusyHook } from '../../engine/live.js'
     return wkEdPrefs
   }
 
-  // 编辑卡只读开关：暂时关闭编辑功能（可看不可改）；恢复编辑时置 false 并重建 view 所在页面。
-  const WK_EDIT_READONLY = true
+  // 编辑卡只读开关：false = 可编辑（Ctrl+S 保存）。
+  const WK_EDIT_READONLY = false
 
   // ---------- CM6 引擎实例（包内惰性建单 view，跨文件复用） ----------
   const wkEditor = FloriaCM6.createWorkEditor({

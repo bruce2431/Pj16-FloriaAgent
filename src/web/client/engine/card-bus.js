@@ -250,8 +250,8 @@ const cardBus = (function () {
     if (!sourceOpener) return
     const path = typeof d.path === 'string' ? d.path : ''
     if (!path) return
-    if (state.sbMode !== 'work' || !state.workProj || f.label !== state.workProj) {
-      toast('该卡片不属于当前工作项目，已忽略跳转请求')
+    if (!state.workProj || f.label !== state.workProj) {
+      toast('该卡片不属于当前项目，已忽略跳转请求')
       return
     }
     const n = Number(d.line)
@@ -269,7 +269,7 @@ const cardBus = (function () {
     if (!sourceMarker) return
     const path = typeof d.path === 'string' ? d.path : ''
     if (!path) return
-    if (state.sbMode !== 'work' || !state.workProj || f.label !== state.workProj) return
+    if (!state.workProj || f.label !== state.workProj) return
     // 归一化：只保留 l0/l1 均为有限数字且 l0<=l1 的条目（1 基行号）；去重/上限 50 由上报侧保证。
     // 每条可带 color（自定义标记色）与 msg（悬停文案）：color 非法/缺省 = 空串 ⇒ 渲染侧回落默认红。
     const marks = (Array.isArray(d.marks) ? d.marks : [])

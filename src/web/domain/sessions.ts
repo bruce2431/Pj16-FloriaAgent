@@ -1,17 +1,14 @@
-import type { UUID } from 'crypto'
 import { existsSync, readdirSync, readFileSync, statSync } from 'node:fs'
 import { stat } from 'node:fs/promises'
 import { basename, join, resolve, sep } from 'node:path'
 import { filterConversationForDisplay } from '../../utils/conversationDisplay.js'
 import { parseSessionInfoFromLite } from '../../utils/listSessionsImpl.js'
-import { saveAgentName, saveCustomTitle } from '../../utils/sessionStorage.js'
 import {
   extractJsonStringField,
   findLastCustomTitleCached,
   readSessionLite,
 } from '../../utils/sessionStoragePortable.js'
 import { sessionActivity, sweepStaleMaps, turnEndAt } from '../core/state.js'
-import { routeToClient } from '../gateway/transport.js'
 import { isDir, isPidAlive, SESSION_UUID_RE } from '../core/utils.js'
 import { findProjects } from './projects.js'
 import { ensureSseWatches } from './sse.js'
@@ -242,10 +239,4 @@ export function mergeDisplayMessages(disk: MergeMsg[], live: MergeMsg[]): MergeM
   if (dLast == null || lLast == null || lLast <= dLast) return disk
   const tail = live.filter((m) => (tsMs(m.timestamp) ?? 0) > dLast)
   return tail.length ? [...disk, ...tail] : disk
-}
-
-export async function applySessionTitle(uuid: string, title: string, path: string): Promise<boolean> {
-  await saveCustomTitle(uuid as UUID, title, path)
-  await saveAgentName(uuid as UUID, title, path)
-  return routeToClient(uuid, { type: 'rename', sessionId: uuid, title })
 }

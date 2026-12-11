@@ -1,6 +1,7 @@
 // 用量按钮/明细面板 + token/时刻格式化 + 剪贴板写入
 import { esc } from '../../core/util.js'
 import { modelProviderOf } from '../../sidebar/mgr-data.js'
+import { usageMeterEl, usageBtnEl, usagePanelEl } from '../../engine/state.js'
 /* @module chat/messages/usage.js */
   // ---- 消息复制按钮（2026-08-21 移植 DSH MessageIconActions：28px 圆形图标钮，copy → check 1s 反馈。
   // path 取自 ui-primitives/icons IconCopyOutline16；成功对勾复用 I.dshCheck）----
@@ -78,4 +79,81 @@ import { modelProviderOf } from '../../sidebar/mgr-data.js'
     el.select()
     try { return exec('copy') } catch { return false } finally { el.remove() }
   }
+
+  // ---------- 会话 token 用量胶囊（2026-11-28 dsh UsagePill/StatsPills 形态；2026-12-09 自 inputbar/ctx-meter.js 迁入）----------
+  // 数据 = CLI usage-state 快照的 usage 字段：会话累计 billedInput（未缓存输入+缓存读取+缓存写入）
+  // + 输出；缓存命中率 = 缓存读取 / billedInput（dsh StatsPills 契约，单源在 CLI）。
+  // 无 token 活动（total<=0）→ hidden（与 dsh 隐藏口径一致）。
+  const um = { data: null, open: false }
+
+  function usageHitText(hit) {
+    if (hit == null || !Number.isFinite(Number(hit))) return ''
+    const n = Math.round(Number(hit) * 10) / 10
+    return ' · 缓存命中 ' + (Number.isInteger(n) ? String(n) : n.toFixed(1)) + '%'
+  }
+
+  // 成本展示：CLI 已按 /cost 同口径算好 label（¥/$ + 位数规则），web 只排版不重算价格。
+  // 无成本字段（旧快照）= 不显示，兼容旧网关/旧 CLI。
+  function usageCostLabel(u) {
+    const c = u && u.cost
+    if (!c || typeof c.label !== 'string' || !c.label) return ''
+    if (c.unpriced && !(Number(c.usd) > 0)) return '未定价'
+    return c.label
+  }
+
+  function usagePanelHtml(u) {
+    const costLabel = usageCostLabel(u)
+    const costNote = u.cost && u.cost.unpriced && Number(u.cost.usd) > 0 ? ' · 含未定价模型' : ''
+    const rows = [
+      ['Token 用量', fmtTok(u.total) + ' tok'],
+      ['缓存命中', u.cacheHit == null ? '—' : (Math.round(Number(u.cacheHit) * 10) / 10) + '%'],
+      ['未缓存输入', fmtTok(u.input) + ' tok'],
+      ['缓存读取', fmtTok(u.cacheRead) + ' tok'],
+      ['缓存写入', fmtTok(u.cacheWrite) + ' tok'],
+      ['输出', fmtTok(u.output) + ' tok'],
+    ]
+      .concat(costLabel ? [['总消费', costLabel + costNote]] : [])
+      .map(([k, v]) => '<div class="um-row"><span class="um-k">' + k + '</span><span class="um-v">' + esc(v) + '</span></div>')
+      .join('')
+    return '<div class="um-head"><span class="um-title">' + ICON_USAGE + '会话用量</span>' +
+      '<span class="um-total">' + fmtTok(u.total) + ' tok</span></div>' +
+      '<div class="um-rows">' + rows + '</div>'
+  }
+
+  function renderUsageMeter(u) {
+    um.data = u && typeof u === 'object' ? u : null
+    const total = um.data ? Number(um.data.total) || 0 : 0
+    if (!um.data || total <= 0) {
+      usageMeterEl.hidden = true
+      um.open = false
+      usagePanelEl.hidden = true
+      usageBtnEl.setAttribute('aria-expanded', 'false')
+      return
+    }
+    const text = fmtUsage(total) + ' tok' + usageHitText(um.data.cacheHit)
+    const costLabel = usageCostLabel(um.data)
+    usageBtnEl.innerHTML = '<span class="um-ico">' + ICON_USAGE + '</span>' +
+      '<span class="um-txt">' + text + '</span>' +
+      (costLabel ? '<span class="um-cost">' + esc(costLabel) + '</span>' : '')
+    usageBtnEl.title = '会话 token 用量：' + text + (costLabel ? ' · 总消费 ' + costLabel : '')
+    usageBtnEl.setAttribute('aria-label', usageBtnEl.title)
+    usagePanelEl.innerHTML = usagePanelHtml(um.data)
+    usageMeterEl.hidden = false
+    if (um.open) usagePanelEl.hidden = false
+  }
+
+  function setUsageOpen(open) {
+    um.open = open
+    usagePanelEl.hidden = !open
+    usageBtnEl.setAttribute('aria-expanded', open ? 'true' : 'false')
+  }
+  function closeUsageMeter() { if (um.open) setUsageOpen(false) }
+
+export {
+  closeUsageMeter,
+  renderUsageMeter,
+  setUsageOpen,
+  um,
+  usagePanelHtml,
+}
 

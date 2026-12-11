@@ -5,11 +5,12 @@ import { stage, progScrollUntil, stageRelease, stageFollow, stageSync } from '..
 import { gateSubmit } from '../engine/auth.js'
 import { gateAwait, gws } from '../engine/gateway.js'
 import { I } from '../core/icons.js'
-import { sendBtn, ctxMeterEl, ctxBtnEl, ctxPanelEl, usageMeterEl, usageBtnEl, usagePanelEl, bubblePop, overlay, state } from '../engine/state.js'
-import { ICON_USAGE, fmtUsage, fmtTok } from '../chat/messages/usage.js'
+import { sendBtn, ctxMeterEl, ctxBtnEl, ctxPanelEl, usageMeterEl, usageBtnEl, bubblePop, overlay, state } from '../engine/state.js'
+import { um, setUsageOpen, closeUsageMeter } from '../chat/messages/usage.js'
 import { toast, isMobile, esc } from '../core/util.js'
-import { renderSettle, btnMode } from './approval.js'
-import { cmd, msel, cmdPop, modelPop, modelSeatEl, psel, projPop, projSeatEl, closeProjPop, toggleCmdPop, closeCmdPop, closeRiskModal, cmdMove, cmdSelect, renderCmdPop } from './commands.js'
+import { renderSettle } from '../chat/transient.js'
+import { btnMode } from '../chat/approval-state.js'
+import { cmd, msel, cmdPop, modelPop, modelSeatEl, toggleCmdPop, closeCmdPop, closeRiskModal, cmdMove, cmdSelect, renderCmdPop } from './commands.js'
 import { addImageFiles, addUploadFiles } from './images.js'
 import { mention, closeMentionPop, moveMentionSel, selectMention } from './mention.js'
 import { toggleModelPop, closeModelPop, modelEscape, mselMove } from './model-select.js'
@@ -153,60 +154,6 @@ import { setPanel } from '../sidebar/recent.js'
   }
   function closeCtxMeter() { if (ctx.open) setCtxOpen(false) }
 
-  // ---------- 会话 token 用量胶囊（2026-11-28 dsh UsagePill/StatsPills 形态）----------
-  // 数据 = CLI usage-state 快照的 usage 字段：会话累计 billedInput（未缓存输入+缓存读取+缓存写入）
-  // + 输出；缓存命中率 = 缓存读取 / billedInput（dsh StatsPills 契约，单源在 CLI）。
-  // 无 token 活动（total<=0）→ hidden（与 dsh 隐藏口径一致）。
-  const um = { data: null, open: false }
-
-  function usageHitText(hit) {
-    if (hit == null || !Number.isFinite(Number(hit))) return ''
-    const n = Math.round(Number(hit) * 10) / 10
-    return ' · 缓存命中 ' + (Number.isInteger(n) ? String(n) : n.toFixed(1)) + '%'
-  }
-
-  function usagePanelHtml(u) {
-    const rows = [
-      ['Token 用量', fmtTok(u.total) + ' tok'],
-      ['缓存命中', u.cacheHit == null ? '—' : (Math.round(Number(u.cacheHit) * 10) / 10) + '%'],
-      ['未缓存输入', fmtTok(u.input) + ' tok'],
-      ['缓存读取', fmtTok(u.cacheRead) + ' tok'],
-      ['缓存写入', fmtTok(u.cacheWrite) + ' tok'],
-      ['输出', fmtTok(u.output) + ' tok'],
-    ]
-      .map(([k, v]) => '<div class="um-row"><span class="um-k">' + k + '</span><span class="um-v">' + esc(v) + '</span></div>')
-      .join('')
-    return '<div class="um-head"><span class="um-title">' + ICON_USAGE + '会话用量</span>' +
-      '<span class="um-total">' + fmtTok(u.total) + ' tok</span></div>' +
-      '<div class="um-rows">' + rows + '</div>'
-  }
-
-  function renderUsageMeter(u) {
-    um.data = u && typeof u === 'object' ? u : null
-    const total = um.data ? Number(um.data.total) || 0 : 0
-    if (!um.data || total <= 0) {
-      usageMeterEl.hidden = true
-      um.open = false
-      usagePanelEl.hidden = true
-      usageBtnEl.setAttribute('aria-expanded', 'false')
-      return
-    }
-    const text = fmtUsage(total) + ' tok' + usageHitText(um.data.cacheHit)
-    usageBtnEl.innerHTML = '<span class="um-ico">' + ICON_USAGE + '</span><span class="um-txt">' + text + '</span>'
-    usageBtnEl.title = '会话 token 用量：' + text
-    usageBtnEl.setAttribute('aria-label', usageBtnEl.title)
-    usagePanelEl.innerHTML = usagePanelHtml(um.data)
-    usageMeterEl.hidden = false
-    if (um.open) usagePanelEl.hidden = false
-  }
-
-  function setUsageOpen(open) {
-    um.open = open
-    usagePanelEl.hidden = !open
-    usageBtnEl.setAttribute('aria-expanded', open ? 'true' : 'false')
-  }
-  function closeUsageMeter() { if (um.open) setUsageOpen(false) }
-
   // 「点是否落在底栏（#input-wrap = 输入栏 + 命令浮窗）」——底栏是过滤文本的唯一输入面，
   // 在底栏内点击/聚焦/拖选不得收起 @ 浮窗（2026-11-08 用户实报「@ 时点底栏工具栏就消失」）。
   // 用 composedPath：行内点击会先重渲 innerHTML，冒泡到这里时 e.target 可能已脱离 DOM。
@@ -234,8 +181,6 @@ import { setPanel } from '../sidebar/recent.js'
     if (cmd.open && !inBottomBar(e)) closeCmdPop()
     // 模型菜单：点 root 外（模型 trigger 除外，其 click toggle 接管开合）= 关闭（dsh ModelSelect mousedown + rootRef.contains）
     if (msel.open && !modelPop.contains(e.target) && !modelSeatEl.contains(e.target)) closeModelPop()
-    // 项目选择器：点 root 外（seat 除外，其 click toggle 接管开合）= 关闭
-    if (psel.open && !projPop.contains(e.target) && !projSeatEl.contains(e.target)) closeProjPop()
   })
   // 点击空白关闭弹层（@ 浮窗 / 整理会话 / 最近气泡）
   document.addEventListener('click', (e) => {
@@ -248,7 +193,6 @@ import { setPanel } from '../sidebar/recent.js'
     const inCmdPop = e.composedPath ? e.composedPath().includes(cmdPop) : (e.target.closest && !!e.target.closest('#cmd-pop'))
     // 底栏内点击不关 @ 浮窗（2026-11-08 用户定案）：点在底栏外（侧栏/消息流/浮层外）才收。
     if (!inCmdPop && !inBottomBar(e)) closeMentionPop()
-    if (!$('organize-pop').contains(e.target) && !e.target.closest('#recent-more')) $('organize-pop').classList.remove('show')
     if (!bubblePop.contains(e.target)) bubblePop.classList.remove('show')
   })
   // 风险确认门：Escape 关闭（dsh Modal 的 Escape onClose 监听；输入栏 keydown 不覆盖遮罩态）
@@ -389,43 +333,6 @@ import { setPanel } from '../sidebar/recent.js'
   //    touchend 后 scroll 静默 500ms 判停）期 touchHold 冻结程序跟随防 WebKit 触摸滚动基准
   //    断裂，静默后 yielded 永久让位；tap（拖拽位移 ≤6px）不让位。stageRelease 仅剩视图级
   //    退出调用（切会话/回首页/管理视图/项目预览）。
-  $('chat-scroll').addEventListener('wheel', () => {
-    if (stage.active && !stage.touchHold) stage.yielded = true
-  }, { passive: true })
-  const touchYield = () => {
-    if (stage.releaseT) clearTimeout(stage.releaseT)
-    stage.releaseT = setTimeout(() => {
-      stage.releaseT = null
-      stage.touchHold = false
-      stage.yielded = true
-    }, 500)
-  }
-  let touchY0 = 0
-  let touchY = 0
-  $('chat-scroll').addEventListener('touchstart', (e) => {
-    stage.touchHold = true
-    if (stage.releaseT) { clearTimeout(stage.releaseT); stage.releaseT = null }
-    touchY0 = touchY = e.touches[0] ? e.touches[0].clientY : 0
-  }, { passive: true })
-  $('chat-scroll').addEventListener('touchmove', (e) => {
-    touchY = e.touches[0] ? e.touches[0].clientY : touchY
-  }, { passive: true })
-  $('chat-scroll').addEventListener('touchend', () => {
-    if (!stage.touchHold) return
-    if (Math.abs(touchY - touchY0) > 6) touchYield() // 拖拽过 = 滚动接管 → 惯性静默后让位
-    else stage.touchHold = false // tap：不算滚动操作
-  }, { passive: true })
-  $('chat-scroll').addEventListener('touchcancel', () => {
-    if (stage.touchHold) touchYield() // 系统打断（来电/手势争夺）：按拖拽保守处理
-  }, { passive: true })
-  $('chat-scroll').addEventListener('scroll', () => {
-    if (stage.touchHold) {
-      if (stage.releaseT) touchYield() // touchend 后惯性滚动：续期静默窗
-      return // 手势中的 scroll 不构成滚动输入信号（与触摸无法从事件本身区分，靠持有窗屏蔽）
-    }
-    // 非程序滚动（progScrollUntil 窗外）= 用户拖滚动条/键盘滚动 → 只让位，永不摘占位
-    if (stage.active && Date.now() >= progScrollUntil) stage.yielded = true
-  })
   // 旧体系三类内容几何监听（折叠 toggle 重算/收起 click 接管/图片 load 重算）随动态占位退役：
   // 占位恒定 → 内容收起不再令 scrollTop 越出 maxScroll（无 clamp 闪动），图片异步撑高只改变
   // 跟随目标而跟随每次渲染出口现算（renderSettle→stageSync→stageFollow），无需事件驱动重算。
@@ -434,7 +341,6 @@ export {
   CTX_CIRC,
   CTX_RADIUS,
   closeCtxMeter,
-  closeUsageMeter,
   ctx,
   ctxPanelHtml,
   dragDepth,
@@ -442,9 +348,7 @@ export {
   formatTokensCompact,
   logoBtn,
   renderCtxMeter,
-  renderUsageMeter,
   setCtxOpen,
-  setUsageOpen,
   touchY,
   touchY0,
   touchYield,

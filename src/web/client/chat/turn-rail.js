@@ -18,6 +18,7 @@
 //  · 回复取该轮**最后一个非空** [data-t="a"] 文本（dsh findLast(text!=='') 同义），避免收尾工具步空文本覆盖。
 // 挂载=动态建 nav 追加到 #session-card（position:absolute，不参与 flex 流；随会话卡 hidden 一起消失）；刷新=对 #messages 挂
 // MutationObserver（覆盖面重建/增量 append/流式文本），节流（非 debounce——连续流式下 debounce 会饥饿不触发）。
+// 2026-12-09：轨可见时给 #chat-area 加 .has-rail，按 --rail-w 给 #chat-scroll 预留左侧独立列（消息左缩让位）。
 
 import { stage, topInScroll } from './stage.js'
 import { messagesEl } from '../engine/state.js'
@@ -233,6 +234,13 @@ import { messagesEl } from '../engine/state.js'
     if (nav) railPaint(nav)
   }
 
+  // 轨可见 ⇄ #chat-area.has-rail：按 --rail-w 给消息流预留左侧独立列（见 styles.css）。
+  function railApplyLane(area, on) {
+    if (!area) return
+    if (on) area.classList.add('has-rail')
+    else area.classList.remove('has-rail')
+  }
+
   function railRefresh() {
     const nav = railNav()
     if (!nav) return
@@ -246,9 +254,11 @@ import { messagesEl } from '../engine/state.js'
       railActiveIdx = -1
       railPreviewKey = null
       railShowPreview(nav, null)
+      railApplyLane(area, false)
       return
     }
     nav.hidden = false
+    railApplyLane(area, true)
     const keys = railItems.map((it) => it.key).join('\u0001')
     if (keys !== railKeys) {
       railKeys = keys

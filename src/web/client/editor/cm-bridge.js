@@ -13,7 +13,6 @@
     apiUrl: (p) => apiUrl(p),
     getContext: () => ({
       currentHash: state.currentHash,
-      sbMode: state.sbMode,
       workProj: state.workProj,
       workFile: state.workFile,
       curUuid: live.curUuid,

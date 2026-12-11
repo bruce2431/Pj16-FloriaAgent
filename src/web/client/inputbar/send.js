@@ -8,9 +8,12 @@ import { refreshSession } from '../engine/live.js'
 import { chatArea, messagesEl, inputWrap, inputEl, sendBtn, state, live } from '../engine/state.js'
 import { toast, newSessionProject } from '../core/util.js'
 import { sessionCwd, setSessionCwd } from '../engine/sessions.js'
-import { renderTransient, turnLive, setBtnMode } from './approval.js'
+import { renderTransient } from '../chat/transient.js'
+import { turnLive } from '../chat/approval-state.js'
+import { setBtnMode } from '../chat/turn-live.js'
 import { pendingImages, pendingFiles, clearPendingImages, clearPendingFiles } from './images.js'
 import { serializeInput, closeMentionPop } from './mention.js'
+import { fileLinkMarkdown } from '../core/mention-syntax.js'
 import { summaryPluginNames } from '../chat/summary.js'
 import { webCreating, firstSendHash, newWebSession, getNewSessionAgentTeams, setNewSessionAgentTeams } from '../sidebar/recent.js'
 import { getNewSessionModel, setNewSessionModel, getNewSessionProvider, setNewSessionProvider } from './model-select.js'
@@ -108,7 +111,7 @@ import { getNewSessionModel, setNewSessionModel, getNewSessionProvider, setNewSe
       // 即用所选模型。旧「建会话后 apiSetModel 补投」链退役：wsession 自 2026-09-06 异步化（预分配
       // sid 立即返回、spawn+注册后台进行），补投时目标 CLI 尚未注册 → routeToClient 恒 miss 400，
       // 「启动后仍用默认模型」即此竞速；--model 从出生固化，无时序问题。
-      const fph = files.map((f) => `[文件:${relUploadPath(f.abs)}]`).join(' ')
+      const fph = files.map((f) => fileLinkMarkdown(relUploadPath(f.abs))).filter(Boolean).join(' ')
       const sendText = fph ? (text ? text + ' ' + fph : fph) : text
       gws.send(JSON.stringify({ type: 'send', text: sendText, sessionId: d.hash, ...imgPayload, ...summaryPluginsField(d.hash) }))
       // 主张折叠已由 addUser → renderTransient 上屏（事务期乐观 DOM 是权威），此处无需再挂
@@ -120,11 +123,10 @@ import { getNewSessionModel, setNewSessionModel, getNewSessionProvider, setNewSe
       inputWrap.classList.add('docked')
       chatArea.classList.add('in-session')
     }
-    // 2026-09-12 文件占位：[文件:<会话 cwd 相对路径>]，与图片占位同模式——消息文本原样上行
-    // （CLI/模型端按 cwd 解析读文件），web 渲染层剥占位出文件卡片（userFilesHtml）。
+    // 上传文件随消息上行 = 标准 md 链接 `[名](cwd 相对路径)`（模型按 cwd 解析读文件，渲染层出文件 chip）。
     if (files.length) {
-      const fph = files.map((f) => `[文件:${relUploadPath(f.abs)}]`).join(' ')
-      text = text ? text + ' ' + fph : fph
+      const fph = files.map((f) => fileLinkMarkdown(relUploadPath(f.abs))).filter(Boolean).join(' ')
+      if (fph) text = text ? text + ' ' + fph : fph
     }
     addUser(text, imgs, files)
     // 2026-08-17 网关独立化：带当前会话 hash，网关按 sessionId 精确路由给对应 CLI 进程
@@ -150,7 +152,7 @@ import { getNewSessionModel, setNewSessionModel, getNewSessionProvider, setNewSe
     // md 就地渲染链（mdPreviewRefresh）随 CM6 接管退役：live preview 输入即渲染，无换层刷新口
   }
 
-  // 2026-09-12 文件占位相对化（用户定案「使用相对路径」）：[文件:<会话 cwd 相对路径>]——CLI/模型
+  // 上传文件按会话 cwd 相对路径进 md 链接（用户定案「使用相对路径」）——CLI/模型
   // Read 按会话启动根解析即得文件；落盘同轮定案改跟随会话（上传带 sid/project，网关按会话根落盘）
   // → 同会话上传+发送恒为 <配置根>/file-cache/<会话id>/<名> 的 cwd 相对形；跨会话/跨目录按 B 的 cwd
   // 相对化。Windows 大小写不敏感、\ / 通用；跨盘符无法相对 → 原样绝对路径

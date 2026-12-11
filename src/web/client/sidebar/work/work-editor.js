@@ -1,6 +1,8 @@
 // 编辑区渲染与读写：原文评论标记 / renderEditor / 读文件 / 自动保存 / 冲突处置 / 开关文件。（拆自 sidebar/work.js，纯搬迁零行为变更；符号经单 IIFE 共享作用域可见）
 import { wkPdfClose, wkPdfRender } from './work-pdf.js'
 import { cmtRangesFor } from '../../feature/comment/comment-data.js'
+import { viewportBottom } from '../../core/device.js'
+import { popLayer } from '../../core/pop-layer.js'
 /* @module sidebar/work/work-editor.js */
   // ---------- 评论标记（原文行打标，2026-10-06；2026-10-07 改编辑器行装饰器） ----------
   // 每条评论的行范围 l0..l1 落成 CodeMirror 行装饰：未解决 .cmt-mark-open / 已解决 .cmt-mark-res。
@@ -125,11 +127,10 @@ import { cmtRangesFor } from '../../feature/comment/comment-data.js'
     const pop = document.createElement('div')
     pop.className = 'wk-ed-prefs-pop'
     pop.innerHTML = wkEdPrefsPopHtml()
-    document.body.appendChild(pop)
+    popLayer().appendChild(pop)
     const w = pop.offsetWidth
     const h = pop.offsetHeight
-    const vv = window.visualViewport
-    const bottom = vv ? vv.offsetTop + vv.height : window.innerHeight
+    const bottom = viewportBottom()
     pop.style.left = Math.round(Math.max(8, Math.min(x, window.innerWidth - w - 8))) + 'px'
     pop.style.top = Math.round(Math.max(8, Math.min(y, bottom - h - 8))) + 'px'
     pop.addEventListener('contextmenu', (e) => e.preventDefault())
@@ -177,11 +178,6 @@ import { cmtRangesFor } from '../../feature/comment/comment-data.js'
     if (!state.workFile) {
       wkEdReset()
       body.innerHTML = '<div class="wk-ed-empty">从左侧文件树选择一个文件</div>'
-      return
-    }
-    if (!state.workProj) {
-      wkEdReset()
-      body.innerHTML = '<div class="wk-ed-empty">未选择项目</div>'
       return
     }
     // 返回载入 Promise（新文件/新项目才读盘）：调用方要等「文档真进编辑器」才能定位行（如卡片 src-open 跳行）。
@@ -423,7 +419,7 @@ import { cmtRangesFor } from '../../feature/comment/comment-data.js'
   async function wkEdSave(opts) {
     const force = !!(opts && opts.force)
     if (!force && !(opts && opts.manual)) return 'clean'
-    if (!state.workFile || !state.workProj) return 'clean'
+    if (!state.workFile) return 'clean'
     if (wkEdSaving) return 'busy'
     if (!wkEdDirty && !force) return 'clean'
     const content = wkEdDocText() // 落盘 payload = 当前真源；**不**写进 wkEdText（那是磁盘基线，三方合并的 base）
@@ -486,7 +482,7 @@ import { cmtRangesFor } from '../../feature/comment/comment-data.js'
       if (state.wkMainTab !== 'file') {
         state.wkMainTab = 'file'
         applyPanes()
-        renderWorkBody()
+        renderFileSection()
       }
       return
     }
@@ -499,7 +495,7 @@ import { cmtRangesFor } from '../../feature/comment/comment-data.js'
     state.wkMainTab = 'file' // 点文件 = 明确要看内容 → 文件 tab 顶上来（不静默什么都不发生）
     saveWork()
     applyPanes()
-    renderWorkBody()
+    renderFileSection()
     // 「用户打开了某文件」是一条**事实**，广播给当前工作项目的在场卡（Pj18 预览卡据此切到该篇 PDF）；
     // 内容判断（只认 .tex / 目录段推书稿名）由卡片自己定，宿主不替卡做过滤。带 label 限定 = 不跨项目串台。
     // 切激活项（点另一枚 pill）同样走这里 ⇒ 每次都重发一次；卡侧按路径去重，重复广播不会 reload。
@@ -561,6 +557,6 @@ import { cmtRangesFor } from '../../feature/comment/comment-data.js'
     state.wkMainTab = 'chat'
     saveWork()
     renderEditor()
-    renderWorkBody()
+    renderFileSection()
     applyPanes()
   }

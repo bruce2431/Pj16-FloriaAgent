@@ -8,7 +8,10 @@
  */
 import type { IncomingMessage } from 'node:http'
 
-export const BP_COOKIE_NAME = 'floria_bp'
+// 2026-12-07 换名轮换：旧 floria_bp 票（错绑窗口期可能带旧端口语义）一律不再认可，
+// 新票用 floria_bp2；发新票时同时过期旧名。
+export const BP_COOKIE_NAME = 'floria_bp2'
+export const BP_LEGACY_COOKIE_NAME = 'floria_bp'
 export const AUTH_COOKIE_NAME = 'floria_auth'
 
 /** 解析 Cookie 请求头为键值表（值按 URI 组件反转义；无头/坏段安全跳过） */
@@ -25,6 +28,28 @@ export function parseCookieHeader(header: string | undefined): Record<string, st
     }
   }
   return out
+}
+
+/** 同名 cookie 可能因 Path 不同同时存在多条，按出现顺序全部取出。 */
+export function parseCookieValues(header: string | undefined, name: string): string[] {
+  const out: string[] = []
+  if (!header) return out
+  for (const part of header.split(';')) {
+    const i = part.indexOf('=')
+    if (i < 0) continue
+    if (part.slice(0, i).trim() !== name) continue
+    try {
+      out.push(decodeURIComponent(part.slice(i + 1).trim()))
+    } catch {
+      /* 反转义失败跳过该段 */
+    }
+  }
+  return out
+}
+
+/** /backend 反代票证 cookie 的 Path：按 label 隔离，同名多票互不覆盖。 */
+export function bpCookiePath(label: string): string {
+  return '/backend/' + encodeURIComponent(label)
 }
 
 export interface AuthDeps {

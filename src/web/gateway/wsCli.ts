@@ -1,7 +1,8 @@
-import { randomUUID } from 'node:crypto'
+import { randomUUID, type UUID } from 'node:crypto'
 import { join } from 'node:path'
 import type { WebSocket } from 'ws'
 import { findModelProvider } from '../../utils/credentials/pool.js'
+import { saveAgentName, saveCustomTitle } from '../../utils/sessionStorage.js'
 import {
   cliClients,
   cliPids,
@@ -28,7 +29,6 @@ import {
 } from '../core/state.js'
 import { isPidAlive, normalizeGatewayTasks } from '../core/utils.js'
 import { applyPendingModelSwitch } from '../domain/models.js'
-import { applySessionTitle } from '../domain/sessions.js'
 import { ensureSseWatches, scheduleSseFlush } from '../domain/sse.js'
 import {
   cliHelloPids,
@@ -44,7 +44,7 @@ import {
   pendingApprovalsDropSession,
   pendingApprovalsSet,
 } from '../domain/wsBridge.js'
-import { broadcast, sendAll, triggerIdleShutdownCheck } from './transport.js'
+import { broadcast, routeToClient, sendAll, triggerIdleShutdownCheck } from './transport.js'
 import { markAlive } from './wsHeartbeat.js'
 
 export function attachCliSocket(ws: WebSocket, sid: string, root: string): void {
@@ -265,6 +265,13 @@ export function attachCliSocket(ws: WebSocket, sid: string, root: string): void 
             })
             return
           }
+          if (m.type === 'retry-state') {
+            const s = `data: ${JSON.stringify({ type: 'retry-state', session: sid, active: m.active === true })}\n\n`
+            sendAll(sseClients, (c) => {
+              c.res.write(s)
+            })
+            return
+          }
           if (m.type === 'turn-state') {
             if (m.live === false) {
               turnEndAt.set(sid, Date.now())
@@ -332,6 +339,7 @@ export function attachCliSocket(ws: WebSocket, sid: string, root: string): void 
           if (m.type === 'session-create') {
             const requestId = typeof m.requestId === 'string' ? m.requestId : ''
             const project = typeof m.project === 'string' ? m.project.trim() : ''
+            const title = typeof m.title === 'string' ? m.title.trim() : ''
             const text = typeof m.text === 'string' ? m.text : ''
             const modelRaw = typeof m.model === 'string' && m.model.trim() ? m.model.trim() : ''
             const f = m.from as { sid?: unknown; title?: unknown } | undefined
@@ -359,6 +367,8 @@ export function attachCliSocket(ws: WebSocket, sid: string, root: string): void 
               }
             }
             if (!project) reply(false, '缺少 project：新建会话必须指定项目')
+            else if (!title) reply(false, '缺少 title：新建会话必须指定标题')
+            else if (title.length > 200) reply(false, 'title 过长（最多 200 字符）')
             else if (!text.trim()) reply(false, '消息内容为空')
             else if (modelRaw && !findModelProvider(modelRaw)) {
               reply(false, `model "${modelRaw}" 不在凭据池任何供应商模型清单中`)
@@ -375,7 +385,9 @@ export function attachCliSocket(ws: WebSocket, sid: string, root: string): void 
                 .then(async () => {
                   const p = join(webSessionProjectRoot(project), '.claude', 'projects', `${newSid}.jsonl`)
                   try {
-                    const routed = await applySessionTitle(newSid, `${from.title ?? '未命名会话'}拉起的会话`, p)
+                    await saveCustomTitle(newSid as UUID, title, p)
+                    await saveAgentName(newSid as UUID, title, p)
+                    const routed = routeToClient(newSid, { type: 'rename', sessionId: newSid, title })
                     approvalTrailPush('session-create-named', newSid, undefined, routed ? 'hit' : 'miss')
                     scheduleSseFlush(root)
                   } catch (e) {

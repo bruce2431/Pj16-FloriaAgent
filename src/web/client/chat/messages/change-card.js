@@ -76,7 +76,7 @@ import { toast } from '../../core/util.js'
     btn.textContent = open ? '收起' : `全部 ${total} 个文件`
   })
 
-  // 变更卡文件行（或单文件标题行）点击 → chat 模式经侧边浏览器打开「编辑标签页」；work 模式走 work 卡。
+  // 变更卡文件行（或单文件标题行）点击 → 侧边浏览器「编辑标签页」打开本轮改动。
   // data-chg-abs 是改动记录的原始路径（绝对或相对启动根），优先用它；缺失时回退展示路径（按当前项目解析）。
   function runChangedFile(el) {
     const raw = el.dataset.chgAbs || el.dataset.chgPath

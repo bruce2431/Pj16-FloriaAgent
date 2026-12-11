@@ -55,7 +55,7 @@
 
   async function wkLiveTick(force) {
     if (wkLiveBusy) return
-    if (state.sbMode !== 'work' || document.visibilityState !== 'visible' || needToken()) return
+    if (document.visibilityState !== 'visible' || needToken()) return
     if (!state.workFile || !state.workProj) return
     if (!wkEdMeta || !wkEdMeta.editable) return
     if (wkEdSaving) return

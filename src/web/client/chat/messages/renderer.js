@@ -5,7 +5,7 @@ import { esc } from '../../core/util.js'
 import { findSession } from '../../engine/sessions.js'
 import { live, messagesEl } from '../../engine/state.js'
 import { toolMeta, toolLine, askLineHtml, groupTools, liveFoldBody, vacuumOf } from '../messages.js'
-import { isContinuationMsg, isRealUser, isEndStop, whoHtml, userBodyHtml, userImgsHtml, userFilesHtml, fmtDur, processTextHtml } from './msg-actions.js'
+import { isContinuationMsg, isRealUser, isEndStop, whoHtml, userBodyHtml, userImgsHtml, fmtDur, processTextHtml } from './msg-actions.js'
 import { renderChangeCardHtml } from './change-card.js'
 import { usageButtonHtml, fmtClock, ICON_COPY } from './usage.js'
 import { CHEV } from './icons.js'
@@ -74,7 +74,7 @@ import { CHEV } from './icons.js'
         const gbody = userBodyHtml(g.m)
         out.splice(Math.min(g.pos, out.length), 0, {
           kind: 'guide', gi,
-          html: `<div class="msg user" data-m="${s.key}" data-t="g${gi}"${g.i != null ? ` data-g="${g.i}"` : ''}>${whoHtml(g.m)}${gbody ? `<div class="body md-scope">${gbody}</div>` : ''}${userImgsHtml(g.m)}${userFilesHtml(g.m)}</div>`, // 引导气泡不带复制按钮（用户 2026-08-30 定案）；纯图无文本不出空气泡（2026-09-07 空气炮根修）
+          html: `<div class="msg user" data-m="${s.key}" data-t="g${gi}"${g.i != null ? ` data-g="${g.i}"` : ''}>${whoHtml(g.m)}${gbody ? `<div class="body md-scope">${gbody}</div>` : ''}${userImgsHtml(g.m)}</div>`, // 引导气泡不带复制按钮（用户 2026-08-30 定案）；纯图无文本不出空气泡（2026-09-07 空气炮根修）
         })
       }
       return out
@@ -147,7 +147,7 @@ import { CHEV } from './icons.js'
         // 纯图消息（文本剥 [Image #N] 占位后为空）不出 .body 空气泡，复制按钮同去（无文本可复制；
         // 乐观气泡同构同去防接管帧形态跳变）——2026-09-07 空气炮根修
         const ubody = userBodyHtml(m)
-        segHtml += `<div class="msg user" data-m="${s.key}" data-t="u">${whoHtml(m)}${ubody ? `<div class="body md-scope">${ubody}</div>` : ''}${userImgsHtml(m)}${userFilesHtml(m)}${ubody ? `<div class="msg-actions"><button class="msg-copy" title="复制" aria-label="复制">${ICON_COPY}</button></div>` : ''}</div>`
+        segHtml += `<div class="msg user" data-m="${s.key}" data-t="u">${whoHtml(m)}${ubody ? `<div class="body md-scope">${ubody}</div>` : ''}${userImgsHtml(m)}${ubody ? `<div class="msg-actions"><button class="msg-copy" title="复制" aria-label="复制">${ICON_COPY}</button></div>` : ''}</div>`
         lastNode = { key: s.key, type: 'u' }
       }
 

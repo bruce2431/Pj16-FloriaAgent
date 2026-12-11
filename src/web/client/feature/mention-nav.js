@@ -1,18 +1,18 @@
 // @ 提及 / 引用 chip 的点击派发器（2026-11-08）：chip 的**唯一业务落点**。
 // 三层分工：core/mention-syntax.js 只给链接凭据（data-mjump/data-mname/…）+ CM6 包只透传点击
 // （H.chips.activate(spec)）+ 消息区/输入栏只做事件委托；本件把两者归一成 target，解析路径所属项目、
-// 准备上下文（work 模式 / 工作项目），再经**卡片公开 API**（engine/card-bus.js）驱动目标卡。
-// 跳转目标：会话 → chat 卡 open{sid}（切会话）；文件 → work 卡 scroll{path,line}（work 打开 + 定位行）；
+// 准备上下文（当前项目），再经**卡片公开 API**（engine/card-bus.js）驱动目标卡。
+// 跳转目标：会话 → chat 卡 open{sid}（切会话）；文件 → work 卡 scroll{path,line}（主区编辑器打开 + 定位行）；
 // 目录 → work 卡 reveal{path}（文件树展开并定位）；插件/技能 → 插件卡 openDetail{name}，全局没有时
-// 落到当前项目的 work 插件页；引用（qjump）保持原行为（reply → chat scroll；file → work scroll）。
-// 依赖方向：feature → engine/core 与同层 sidebar（setSbMode / selectProject 为共享 IIFE 内的函数声明）。
+// 落到当前项目的插件页；引用（qjump）保持原行为（reply → chat scroll；file → work scroll）。
+// 依赖方向：feature → engine/core 与同层 sidebar（setCurrentProject 为共享 IIFE 内的函数声明）。
 import { cardBus } from '../engine/card-bus.js'
 import { apiUrl } from '../engine/gateway.js'
 import { ALL, state } from '../engine/state.js'
 import { findSession, hashOf, loadSessions } from '../engine/sessions.js'
-import { splitSessionToken, unescapeMentionPath } from '../core/mention-syntax.js'
+import { unescapeMentionPath } from '../core/mention-syntax.js'
 import { sessionProjLabel, toast } from '../core/util.js'
-import { setSbMode } from '../sidebar/work.js'
+import { setCurrentProject } from '../sidebar/work.js'
 /* @module feature/mention-nav.js */
 
   const MENTION_NAV_CARD_TIMEOUT = 15000
@@ -25,8 +25,7 @@ import { setSbMode } from '../sidebar/work.js'
     if (q === 'file') return { kind: 'ref', path: el.dataset.qpath || '', line: Number(el.dataset.ql0) || 0 }
     const m = el.dataset.mjump
     if (m === 'session') {
-      const t = splitSessionToken(el.dataset.mname || '')
-      return { kind: 'session', title: t.title, sid: t.sid }
+      return { kind: 'session', title: el.textContent || '', sid: el.dataset.msid || '' }
     }
     if (m === 'path') {
       return { kind: 'path', ptype: el.dataset.mptype === 'dir' ? 'dir' : 'file', path: el.dataset.mname || '', line: Number(el.dataset.mline) || 0 }
@@ -35,21 +34,16 @@ import { setSbMode } from '../sidebar/work.js'
     return null
   }
 
-  // CM6 token spec（SubPj4 composer 的 CM_TOKENS 产物）：session{name='标题|sid'}、path{ptype,name}、
-  // plugin{name}、ref{rkind,file,l0,idx}。att（上传附件）不是链接，调用方已排除。
+  // 链接解析产物（core/mention-syntax.js 的 parseRefUrl）→ 跳转目标。
+  // session{sid}、plugin/skill{name}、dir{path}、quote{qkind,idx|path,p0}、pj15（外部页自己消费）。
   function mentionTargetFromSpec(spec) {
     if (!spec || typeof spec !== 'object') return null
-    if (spec.kind === 'session') {
-      const t = splitSessionToken(spec.name || '')
-      return { kind: 'session', title: t.title, sid: t.sid }
-    }
-    if (spec.kind === 'path') {
-      return { kind: 'path', ptype: spec.ptype === 'dir' ? 'dir' : 'file', path: spec.name || '' }
-    }
-    if (spec.kind === 'plugin') return { kind: 'plugin', name: spec.name || '' }
-    if (spec.kind === 'ref') {
-      if (spec.rkind === 'reply') return { kind: 'reply', idx: Number(spec.idx) || 0 }
-      return { kind: 'ref', path: spec.file || '', line: Number(spec.l0) || 0 }
+    if (spec.kind === 'session') return { kind: 'session', sid: spec.sid || '' }
+    if (spec.kind === 'plugin' || spec.kind === 'skill') return { kind: 'plugin', name: spec.name || '' }
+    if (spec.kind === 'dir') return { kind: 'path', ptype: 'dir', path: spec.path || '' }
+    if (spec.kind === 'quote') {
+      if (spec.qkind === 'reply') return { kind: 'reply', idx: Number(spec.idx) || 0 }
+      return { kind: 'ref', path: spec.path || '', line: Number(spec.p0) || 0 }
     }
     return null
   }
@@ -97,14 +91,13 @@ import { setSbMode } from '../sidebar/work.js'
     return ws + sep + r.project + (rel ? sep + rel : '')
   }
 
-  // 切到 work 模式并选中目标项目（树/预览等补拉由 selectProject 自己完成；同项目时保持现状）。
+  // 选中目标项目（树/编辑器补拉由 selectProject 自己完成；同项目时保持现状；不导航）。
   async function ensureMentionWork(project) {
     if (!project) throw new Error('无法确定目标项目')
     if (!state.projects.length) {
-      try { await loadSessions() } catch { /* 拉取失败仍可试切（selectProject 会导航） */ }
+      try { await loadSessions() } catch { /* 拉取失败仍可试切 */ }
     }
-    if (state.sbMode !== 'work') setSbMode('work')
-    if (state.workProj !== project) await selectProject(project)
+    if (state.workProj !== project) await setCurrentProject(project)
     if (state.workProj !== project) throw new Error('切换到项目失败：' + project)
   }
 
@@ -155,34 +148,22 @@ import { setSbMode } from '../sidebar/work.js'
     }
     if (t.kind === 'path') {
       const r = resolveMentionPath(t.path)
-      // chat 模式的文件链接 = 侧边浏览器内部页「编辑标签页」：比对当前会话 .claude/file-history 的
-      // 最新一轮改动。work 模式与目录链接保持原 work 文件树链路（浏览器只在 chat 模式在场）。
-      if (state.sbMode !== 'work' && t.ptype !== 'dir') {
-        return callMentionCard({ instanceId: 'floria-side-browser' }, 'page', {
-          id: 'edit',
-          payload: { label: r.project, path: r.rel, session: state.currentHash },
-        })
-      }
       await ensureMentionWork(r.project)
       if (t.ptype === 'dir') return callMentionCard({ instanceId: 'floria-work' }, 'reveal', { path: r.rel })
       return callMentionCard({ instanceId: 'floria-work' }, 'scroll', { path: r.rel, line: t.line || 0 }) // 文件链接带行号（`[名](路径:行)`）
     }
   }
 
-  // 变更卡文件行入口（chat/messages/change-card.js 调用）：与 md 文件链接同一条落点规则——
-  // chat 模式经侧边浏览器「编辑标签页」看本轮改动 diff；work 模式走 work 卡定位文件。
+  // 变更卡文件行入口（chat/messages/change-card.js 调用）：改动 = 本轮 diff，统一走侧边浏览器
+  // 「编辑标签页」（与普通文件链接不同，后者进主区编辑器）。
   async function openChangedFile(rawPath) {
     // 改动记录里是文件系统原始路径（Windows 反斜杠）；先归一分隔符——resolveMentionPath 的
     // unescape 会把「\X」当转义符吃掉整条路径。
     const r = resolveMentionPath(String(rawPath == null ? '' : rawPath).replace(/\\/g, '/'))
-    if (state.sbMode !== 'work') {
-      return callMentionCard({ instanceId: 'floria-side-browser' }, 'page', {
-        id: 'edit',
-        payload: { label: r.project, path: r.rel, session: state.currentHash },
-      })
-    }
-    await ensureMentionWork(r.project)
-    return callMentionCard({ instanceId: 'floria-work' }, 'scroll', { path: r.rel, line: 0 })
+    return callMentionCard({ instanceId: 'floria-side-browser' }, 'page', {
+      id: 'edit',
+      payload: { label: r.project, path: r.rel, session: state.currentHash },
+    })
   }
 
   // 消息内文件引用 chip 的「在资源管理器中打开」（dsh 文件卡同形）：复用 work 文件树同一条

@@ -37,19 +37,32 @@
   // 结构镜像后端返回：{ plugins:{personal}, skills:{personal} }，每项 {n, d, v, k, en}。
   // 首次进入管理视图 fetch，刷新按钮 force 重新拉取；失败显示错误 + 重试（不回落假数据）。
   let MGR = null
+  let MGR_LABEL = '' // MGR 当前所属项目（'' = 工作区根）
   let MGR_LOADING = false
   let MGR_ERR = ''
+  // 按项目取清单：选中项目 → GET /gateway/plugins?label=（只扫 <Pj>/.claude/{plugins,skills}）；
+  // 全局（''）→ 工作区根清单。结构统一成 {plugins:{personal}, skills:{personal}} 供插件卡消费。
   async function loadMgrData(force) {
-    if (MGR && !force) return MGR
+    const label = state.workProj || ''
+    if (MGR && MGR_LABEL === label && !force) return MGR
     if (needToken()) return null // token 门锁定态：不发起数据请求（hideGate 解锁后刷新）
     MGR_LOADING = true
     MGR_ERR = ''
+    MGR = null // 换项目/强制刷新先清旧表，避免短暂展示别的项目条目
+    MGR_LABEL = label
     refreshCard('plugins')
     try {
-      const res = await fetch(apiUrl('/gateway/plugins'))
+      const res = await fetch(apiUrl('/gateway/plugins' + (label ? '?label=' + encodeURIComponent(label) : '')))
       const data = await res.json()
-      if (!data || !data.plugins || !data.skills) throw new Error(data.error || 'bad response')
-      MGR = data
+      if (label) {
+        if (!data || !Array.isArray(data.plugins) || !Array.isArray(data.skills)) {
+          throw new Error((data && data.error) || 'bad response')
+        }
+        MGR = { workspace: '', label, plugins: { personal: data.plugins }, skills: { personal: data.skills } }
+      } else {
+        if (!data || !data.plugins || !data.skills) throw new Error(data.error || 'bad response')
+        MGR = data
+      }
     } catch (e) {
       MGR_ERR = e.message || String(e)
     } finally {
@@ -181,58 +194,129 @@
 
   // ---------- 状态 ----------
   // currentHash 无会话态 = ''（与 recent.js firstSendHash 同一表示，禁止再引入 null）：乐观项
-  // pendingUserMsgs.hash 的「未归属」判定（p.hash === ''）依赖此约定——两套空值表示会让首页
-  // 发送的乐观气泡在 navigate 进会话时被 renderSession 的归属守卫判为异类而丢弃（消息先闪现后消失）。
-  // panelOpen = 侧栏**此刻可见**（含左缘悬停预览式唤出）；panelPinned = 侧栏**被主动打开**（汉堡/视图浮层
-  // 开关，鼠标移出不自动收）。二者不同源：悬停唤出只置 panelOpen，故「侧边栏」开关的真源是 panelPinned
-  // ——开关亮 = 侧栏常在，不是「此刻恰好露出」（见 sidebar/recent.js setPanel、sidebar/work.js paneOn）。
+  // pendingUserMsgs.hash 的「未归属」判定（p.hash === ''）依赖此约定。
+  // panelOpen = 侧栏**此刻可见**（含左缘悬停预览式唤出）；panelPinned = 侧栏**被主动打开**。
   const state = { mode: 'list', pt: 'projects', panelOpen: false, panelPinned: false, currentHash: '', mgr: null, preview: null, previewMounted: null, newProject: null, mgrView: { kind: 'plugins', q: '' },
-    // work 模式（2026-09-25）：sbMode = 侧栏模式（chat=现状 / work=Prism 式工作区）；
-    // projects = /gateway/sessions 的 groups（全部项目，含无会话者，chat 侧栏不用）；
-    // workProj = 当前项目 label（= 槽键，见下 workSlots）；workFile = 打开的文件（项目内相对路径）。
-    // wkPreview = 预览列（最右，常驻）；wkMainTab = 下沉区当前 tab（'chat' 助手 / 'file' 编辑区 / 'plugins' 项目插件页），同时只显一个；
-    // wkAssist = 聊天 tab 是否在场；wkPrevW = 预览列宽 px（拖分界条调，见 work.js applyWorkCols）——**全局，不按项目分槽**
-    // （是窗口几何，不是项目内容）。
-    // wkAssistMode = 助手形态（'side'=靠栏 = 聊天 tab 内容 / 'float'=悬浮卡 / 'slim'=收敛输入栏）；
-    // wkAssistH = 悬浮卡高度（宽由锚栏宽给定，见 sidebar/work.js applyAssistMode）。
-    // wkPvTab = 右栏「页态」：'' = 预览态（挂项目预览帧 #wk-pv-body）/ 已注册工具 id = 工具态（顶 tab 条
-    // + 该工具 pane 互斥显隐，注册表见 sidebar/work-tools.js）。与 wkPreview（栏在不在场）正交：
-    // 预览态 ⇄ 工具态由顶栏「工具栏」胶囊切（工具态时胶囊变「关闭」，点回预览态）。
-    // wkPvCard = 预览态下当前激活的卡片 id（<项目>/.claude/preview/<id>/，元信息 card.json）；
-    // '' = 无卡项目（传统 index.html 单页）。随项目入槽；项目卡表变化时由 renderWorkPreview 归一。
-    sbMode: 'chat', projects: [], workspace: '', workProj: '', workFile: '', wkAssist: true, wkPreview: true,
-    wkMainTab: 'chat', wkPrevW: 420, wkPvTab: '', wkPvCard: '',
-    // wkTab = 侧栏体当前页（'files' 文件树 / 'chat' 会话列表）。2026-10-15 由
-    // sidebar/work.js 的模块局部变量提升到 state 并**随项目入槽**（此前不持久化 ⇒ 重启恒回「文件」，
-    // 这既是待办 #5 的一半，也让「切项目恢复上次侧栏页」成为可能）。
-    wkTab: 'files',
-    // wkChats = 下沉区打开的聊天 tab 开放集（浏览器 tab 模型）：条目 = 会话 hash，或 'new'（空对话 /
-    // 首页的哨兵键）。增/删/切换唯一口 = sidebar/work-layout.js（wkEnsureTab / wkCloseTab；路由落地由
-    // syncWorkTabs 并入）。× 只从顶栏移除，不删会话。
+    // projects = /gateway/sessions 的 groups（全部项目，含无会话者）；
+    // workProj = 当前项目 label（= 槽键，见 workSlots）；workFile = 打开的文件（项目内相对路径）；
+    // sessionProject = 当前路由会话所属项目（全局会话 = ''），供项目槽 activeChat 归属判定。
+    projects: [], workspace: '', workProj: '', workFile: '', sessionProject: '',
+    // wkMainTab = 主区当前态：'chat' 会话 / 'file' 编辑区 / 'plugins' 项目插件页，同时只显一个。
+    wkMainTab: 'chat',
+    // wkChats = 顶栏打开的聊天 tab 开放集：条目 = 会话 hash。
     wkChats: [],
-    // wkFiles = 下沉区打开的文件 tab 开放集（与 wkChats 完全同构的浏览器 tab 模型，2026-10-12 加入）：
-    // 条目 = **项目内相对 POSIX 路径**（如 MATH/main.tex —— 顶栏标签必须带目录段才认得出是哪一本）；
-    // 激活项仍是单值 state.workFile。增唯一口 = sidebar/work/work-layout.js wkEnsureFileTab
-    // （applyPanes 兜底并入当前 workFile）；删/切换 = work-editor.js closeWkFile。**非激活 tab 不保留
-    // 编辑器态**——本模型是单编辑器 + 切前 flush，刻意不承诺「各自保留未保存内容」。
+    // wkFiles = 顶栏打开的文件 tab 开放集：条目 = 项目内相对 POSIX 路径。
+    // 激活项 = 单值 state.workFile。增唯一口 = work-layout.js wkEnsureFileTab；删/切换 = work-editor.js closeWkFile。
     wkFiles: [],
-    // wkPins = work 侧栏会话列表的置顶集（会话 hash 数组，右键/长按浮窗「置顶」写入）。
-    // **只在 work 侧栏渲染与排序**（chat 侧栏列表不读它）；**全局、不按项目分槽**——会话 hash 全局
-    // 唯一，且 work 列表只列当前项目会话，天然按项目隔离。持久化随 saveWork 同一 patch。
+    // wkPins = 最近列表置顶集（会话 hash 数组）；全局，不按项目分槽。
     wkPins: [],
-    wkAssistMode: 'side', wkAssistH: 430,
-    // ---------- 项目槽（2026-10-15 待办 #5/#8/#9 根治）----------
-    // workSlots: <项目 label> → 该项目的一整套 work 界面状态（键 = WORK_SLOT_DEF，sidebar/work-state.js）。
-    // 上面那些同名 live 字段 = **当前项目槽的活视图**：切项目 = stash 旧槽 → 换 workProj → load 新槽
-    // （唯一口 = stashWorkSlot / loadWorkSlot，core/storage.js），因此**切项目不再清空**（旧的
-    // `state.wkChats = []` / `wkFiles = []` 重置已删——那等于把「切回来恢复」永久做掉），跨项目串台
-    // 由「槽按 label 分家」保证：任何一槽只装自己项目的条目。
-    // 语境唯一源 = getWorkContext()（sidebar/work-context.js）；顶栏该显示什么 = getWorkSurfaceProjection()。
+    // sbTab = 侧栏内容区当前页：'chats' 会话列表 / 'files' 文件树（同一区域互斥显示）。
+    sbTab: 'chats',
+    // ---------- 项目槽 ----------
+    // workSlots: <项目 label> → 该项目的一整套界面状态（键 = WORK_SLOT_DEF，sidebar/work-state.js）。
+    // 同名 live 字段 = 当前项目槽的活视图：切项目 = stash 旧槽 → 换 workProj → load 新槽。
+    // 语境唯一源 = getWorkContext()；顶栏显示什么 = getWorkSurfaceProjection()。
     workSlots: {},
-    // workSlotKey = **live 字段当前镜像的那一槽的键**。不变量：workSlotKey === workProj
-    // （空 workProj 时两者皆空）。两者不等 = live 与语境脱钩（漂移），由 reconcileWorkSurface 归一。
-    // 它是「切项目」这件事的唯一判据——stash 用 workSlotKey 而不是 workProj，否则换指针后归档会写错槽。
+    // workSlotKey = live 字段当前镜像的那一槽的键。不变量：workSlotKey === workProj。
     workSlotKey: '' }
+
+  // iPadOS Safari 桌面模式 UA 与 macOS 全同（无 iPad 字样），网关按 UA 判设备恒显示 Mac——
+  // iPad 判定只能前端做（MacIntel + 多点触控）。
+  const isIpadDesktopMode = () =>
+    navigator.platform === 'MacIntel' && navigator.maxTouchPoints > 1
+  const deviceHint = () => (isIpadDesktopMode() ? 'iPad' : '')
+
+  // 纯触屏设备（iPad/iPhone Safari）：打开弹层时不得程序化聚焦输入框——iOS 会因此弹出系统键盘。
+  // 注意 iPad 桌面模式报 hover:hover，本判据只覆盖手机会报的 hover:none + 粗指针。
+  const isTouch = () => window.matchMedia('(hover: none) and (pointer: coarse)').matches
+
+  // 真触屏判定：hover:none（手机）或 MacIntel+多点触控（iPad 桌面模式骗过 hover:none）→ body.touch。
+  // CSS「hover 才显」规则在 iPad 上会触发「首击只应用 hover 吞 click」，须由 body.touch 恒显覆盖。
+  const IS_TOUCH_DEVICE =
+    window.matchMedia('(hover: none)').matches || isIpadDesktopMode()
+  if (IS_TOUCH_DEVICE) document.body.classList.add('touch')
+
+  // 可视视口底（键盘上沿）：innerHeight 是布局视口，软键盘在场不缩，按它 clamp 浮层会落进键盘后。
+  const viewportBottom = () => {
+    const vv = window.visualViewport
+    return vv ? vv.offsetTop + vv.height : window.innerHeight
+  }
+
+  // 触摸滚动持有：WebKit 触摸滚动基准在手势中若被程序改动 scrollHeight 会断裂（iPad「滑动就死」）。
+  // 持有期 = 触摸起手到抬手；拖拽过（>6px）则含惯性滚动，末次 scroll 静默 500ms 后才结算。
+  // tap（位移 ≤6px）不算滚动操作，抬手即释放。
+  const TOUCH_SCROLL_SLOP = 6
+  const TOUCH_INERTIA_MS = 500
+  function bindTouchScrollHold(el, { onHold, onSettled, onUserScroll } = {}) {
+    let holding = false
+    let releaseT = null
+    let y0 = 0
+    let y = 0
+    const setHold = (v) => {
+      if (holding === v) return
+      holding = v
+      if (onHold) onHold(v)
+    }
+    const settle = () => {
+      if (releaseT) clearTimeout(releaseT)
+      releaseT = setTimeout(() => {
+        releaseT = null
+        setHold(false)
+        if (onSettled) onSettled()
+      }, TOUCH_INERTIA_MS)
+    }
+    el.addEventListener('touchstart', (e) => {
+      if (releaseT) { clearTimeout(releaseT); releaseT = null }
+      setHold(true)
+      y0 = y = e.touches[0] ? e.touches[0].clientY : 0
+    }, { passive: true })
+    el.addEventListener('touchmove', (e) => {
+      y = e.touches[0] ? e.touches[0].clientY : y
+    }, { passive: true })
+    el.addEventListener('touchend', () => {
+      if (!holding) return
+      if (Math.abs(y - y0) > TOUCH_SCROLL_SLOP) settle()
+      else setHold(false)
+    }, { passive: true })
+    el.addEventListener('touchcancel', () => { if (holding) settle() }, { passive: true })
+    el.addEventListener('scroll', () => {
+      if (holding) {
+        if (releaseT) settle() // touchend 后惯性滚动：续期静默窗
+        return
+      }
+      if (onUserScroll) onUserScroll()
+    })
+    return {
+      holding: () => holding,
+      // 视图级退出（切会话/回首页）：撤销未结算的惯性窗，避免旧手势在 new 会话上误置 yielded
+      reset: () => {
+        if (releaseT) { clearTimeout(releaseT); releaseT = null }
+        setHold(false)
+      },
+    }
+  }
+
+  // 禁止双指缩放（唯一实现，仅本文件自调）：iOS Safari 忽略 viewport 的 user-scalable，
+  // 须拦 gesture 事件与双指 touchmove；桌面触控板 pinch 以 ctrl+wheel 送达，同样拦截。
+  function lockPageZoom() {
+    const stop = (e) => e.preventDefault()
+    document.addEventListener('gesturestart', stop, { passive: false })
+    document.addEventListener('gesturechange', stop, { passive: false })
+    document.addEventListener('gestureend', stop, { passive: false })
+    document.addEventListener('touchmove', (e) => {
+      if (e.touches.length > 1) e.preventDefault()
+    }, { passive: false })
+    window.addEventListener('wheel', (e) => {
+      if (e.ctrlKey) e.preventDefault()
+    }, { passive: false })
+  }
+  lockPageZoom()
+
+
+function popLayer() {
+  const el = document.getElementById('pop-layer')
+  return el || document.body
+}
 
   // ---------- 元素 ----------
   // 一元素一所有者：仅本模块（会话视图骨架）持有下列 DOM 句柄；charEl → core/char.js、
@@ -258,14 +342,9 @@
   const bubblePop = $('bubble-pop')
   const overlay = $('search-overlay')
   const sInput = $('search-input')
-  const recentLabel = $('recent-label')
   const modeTabsEl = $('mode-tabs')
-  // 界面状态持久化（2026-08-16）：管理视图内部状态（mgrView：插件/技能切换、搜索词）
-  // 存 localStorage，刷新后由 route 的 mgr 分支 loadMgrView 恢复——配合 hash 路由 #mgr/<kind>/#preview/<label>
-  // 实现「刷新保持当前界面」（会话/管理/预览三态均可恢复，不再回退初始界面）。
+  // 界面状态持久化：管理视图内部状态（mgrView）与项目槽存 localStorage；写口恒为 patchUI。
   const UI_KEY = 'floria-ui-v1'
-  // 写入 = read-modify-write 打补丁：mgrView 与 work 两族状态共用同一 key，
-  // 直接 setItem(整份) 会让后写者抹掉先写者（两族各自保存时都会发生）。
   function patchUI(patch) {
     try {
       const raw = localStorage.getItem(UI_KEY)
@@ -288,154 +367,101 @@
       const d = JSON.parse(raw)
       if (!d || !d.mgrView) return
       const m = { ...state.mgrView, ...d.mgrView }
-      // 枚举边界归一（持久化区是外部边界）：kind∈{plugins,skills,apps}，脏值回落缺省；
+      // 枚举边界归一（持久化区 = 外部边界）：kind∈{plugins,skills,apps}，脏值回落缺省；
       // 旧版本的 cat（公开/个人）已随市场入口移除，读盘时丢弃。
       if (m.kind !== 'plugins' && m.kind !== 'skills' && m.kind !== 'apps') m.kind = 'plugins'
       delete m.cat
       state.mgrView = m
     } catch { /* 忽略 */ }
   }
-  // ---------- 项目槽（2026-10-15 待办 #5/#8/#9 根治）----------
-  // 槽 = <项目 label> → 一整套 work 界面状态（键见 sidebar/work-state.js 的 WORK_SLOT_DEF）。
-  // state 上那些同名 live 字段是**当前项目槽的活视图**：切项目 = stash 旧槽 → 换 workProj → load 新槽。
-  // 因此「切项目清空顶栏」被**删除**（那等于把「切回来恢复」永久做掉）；跨项目串台由槽分家保证。
+  // ---------- 项目槽 ----------
+  // 槽 = <项目 label> → 一整套界面状态（键见 sidebar/work-state.js 的 WORK_SLOT_DEF）。
   // live → 槽（唯一写口；saveWork 与切项目共用）。写进 **workSlotKey**（live 当前镜像的那一槽），
   // 不是 workProj——切项目时两者在换指针的瞬间不等，认 workProj 会把旧 live 写进新槽。
   function stashWorkSlot() {
     const key = state.workSlotKey || state.workProj
     if (!key) return
-    // activeChat 只在 **work 模式**下由 state.currentHash 记入：chat 模式里 currentHash 会被侧栏
-    // 别处导航改写（全局/他项目会话），若照记会把不属于该项目的会话写进槽（存档来自外部边界，
-    // 后续切回会导到错会话）。非 work 模式保留槽里原有值。
+    // activeChat 只记归属本项目的会话：路由停在全局/他项目会话时保留槽里原值。
     const prevAC = state.workSlots[key] && typeof state.workSlots[key].activeChat === 'string' ? state.workSlots[key].activeChat : ''
     state.workSlots[key] = {
-      wkTab: state.wkTab,
       wkMainTab: state.wkMainTab,
-      wkAssist: !!state.wkAssist,
-      wkAssistMode: state.wkAssistMode,
-      wkAssistH: state.wkAssistH,
       wkChats: state.wkChats.slice(),
       wkFiles: state.wkFiles.slice(),
-      activeChat: state.sbMode === 'work' ? state.currentHash || '' : prevAC, // 该项目当前会话（切回时的恢复目标；见 work-context.switchWorkProject）
+      activeChat: state.currentHash && state.sessionProject === state.workProj ? state.currentHash : prevAC,
       workFile: state.workFile,
-      wkPreview: !!state.wkPreview,
-      wkPvTab: state.wkPvTab,
-      wkPvCard: state.wkPvCard,
-      panelPinned: !!state.panelPinned,
     }
   }
-  // 槽 → live（唯一读口）：有槽用槽，无槽回落 def（def 由调用方传入 WORK_SLOT_DEF——本模块是 core 叶子，
-  // 不依赖 feature 的 work-state.js）。槽值是**持久化区 = 外部边界**，逐键做类型/枚举归一后才落 state；
-  // 只写 state，渲染由调用方负责（applyPanes / applySidebarPin）——纯函数不许碰 DOM。
+  // 槽 → live（唯一读口）：有槽用槽，无槽回落 def。槽值是持久化区 = 外部边界，逐键类型归一。
   function loadWorkSlot(label, def) {
     const s = (label && state.workSlots[label]) || null
     const str = (k, ok) => (s && typeof s[k] === 'string' && (!ok || ok.includes(s[k])) ? s[k] : def[k])
-    const num = (k) => (s && typeof s[k] === 'number' && s[k] > 0 ? s[k] : def[k])
-    const bool = (k) => (s && typeof s[k] === 'boolean' ? s[k] : def[k])
     const arr = (k) => (s && Array.isArray(s[k]) ? s[k].filter((x) => typeof x === 'string' && x) : def[k].slice())
-    state.wkTab = str('wkTab', ['files', 'chat'])
     state.wkMainTab = str('wkMainTab', ['chat', 'file', 'plugins'])
-    state.wkAssist = bool('wkAssist')
-    state.wkAssistMode = str('wkAssistMode', ['side', 'float', 'slim'])
-    state.wkAssistH = num('wkAssistH')
     state.wkChats = arr('wkChats')
     state.wkFiles = arr('wkFiles')
-    state.workFile = str('workFile') // 非字符串 → def（''）
-    state.wkPreview = bool('wkPreview')
-    state.wkPvTab = str('wkPvTab')
-    state.wkPvCard = str('wkPvCard')
-    state.panelPinned = bool('panelPinned')
+    state.workFile = str('workFile')
   }
-  // work 模式状态持久化（2026-09-25）：刷新后恢复模式 + 当前项目 + **全部项目槽**（每项目各自的
-  // 顶栏开放集 / 侧栏页 / 开关 / 打开的文件）。落盘时机 = applyPanes（布局落地唯一口，见 work-layout.js）。
-  // 全局量（模式、当前项目、预览列宽）与槽同一次 patch，绝不各自分写。
-  // 注意：wkPins **不在这里写**（2026-10-21 待办「置顶状态没有持久化」根治）。布局保存是高频动作
-  // （applyPanes / 切项目 / 开关面板全走本函数），而置顶集只由 togglePin 一处改；若跟着整包写，
-  // 另开着的标签页用自己内存里的旧 wkPins 保存一次布局就把别处刚置顶的结果覆盖回空——置顶看起来
-  // 「没持久化」。置顶因此独立写口 savePins()，布局保存不再携带它。
+  // 项目槽持久化：落盘时机 = applyPanes（布局落地唯一口）。wkPins 与接口其它段分开写（见 savePins）。
   function saveWork() {
-    stashWorkSlot() // 当前 live 视图先归入自己项目的槽（唯一写口），与下面同一次 patch
-    patchUI({ sbMode: state.sbMode, workProj: state.workProj, wkPrevW: state.wkPrevW, workSlots: state.workSlots })
-  }
-  // 工具栏开合的生命周期 = **同一网关进程运行期内**（用户定案）：存档里的 gwBoot 是上次写盘时网关的
-  // 启动时刻（/gateway/health 的 boot）。本次 boot 与存档不同 ⇒ 全部项目槽的工具栏复位折叠
-  // （wkPreview=false / wkPvTab=''）；相同 ⇒ 原样保持（刷新不清打开状态）。boot 未知（旧网关 / 非网关
-  // 环境）= 不动现状。调用点 = initWork（loadWork 之后、落地之前）。
-  function resetWorkPreviewOnBoot(bootAt) {
-    if (!bootAt) return
-    let prev = 0
-    try {
-      const raw = localStorage.getItem(UI_KEY)
-      const d = raw ? JSON.parse(raw) : null
-      if (d && typeof d.gwBoot === 'number') prev = d.gwBoot
-    } catch { /* 存储不可用：按首次处理 */ }
-    patchUI({ gwBoot: bootAt })
-    if (prev === bootAt) return
-    for (const s of Object.values(state.workSlots)) {
-      if (!s || typeof s !== 'object') continue
-      s.wkPreview = false
-      s.wkPvTab = ''
-    }
-    state.wkPreview = false
-    state.wkPvTab = ''
+    stashWorkSlot()
+    patchUI({ workProj: state.workProj, workSlots: state.workSlots })
   }
   // 置顶集唯一写口（togglePin 调用；read-modify-write 由 patchUI 保证不碰其它段）。
   function savePins() {
     patchUI({ wkPins: state.wkPins })
   }
-  // 旧形态（扁平字段 + wkPanes）→ 槽形态的一次性迁移：把扁平量折进当时的 workProj 槽。
-  // 只在读不到 workSlots 时执行（此后存档恒为新形态，迁移条件不再成立）。
+  // 旧形态（扁平字段 + wkPanes）→ 槽形态的一次性迁移：只取仍然有效的字段。
   function migrateLegacyWork(d, def) {
     const key = typeof d.workProj === 'string' ? d.workProj : ''
     if (!key) return
-    const panes = (d.wkPanes && d.wkPanes[key]) || null
     const slot = { ...def, wkChats: [], wkFiles: [] }
     if (Array.isArray(d.wkChats)) slot.wkChats = d.wkChats.filter((x) => typeof x === 'string' && x)
     if (Array.isArray(d.wkFiles)) slot.wkFiles = d.wkFiles.filter((x) => typeof x === 'string' && x)
     if (typeof d.workFile === 'string') slot.workFile = d.workFile
     if (d.wkMainTab === 'chat' || d.wkMainTab === 'file' || d.wkMainTab === 'plugins') slot.wkMainTab = d.wkMainTab
-    if (typeof d.wkAssist === 'boolean') slot.wkAssist = d.wkAssist
-    if (d.wkAssistMode === 'side' || d.wkAssistMode === 'float' || d.wkAssistMode === 'slim') slot.wkAssistMode = d.wkAssistMode
-    if (typeof d.wkAssistH === 'number' && d.wkAssistH > 0) slot.wkAssistH = d.wkAssistH
-    if (typeof d.wkPvTab === 'string') slot.wkPvTab = d.wkPvTab
-    if (panes) {
-      if (typeof panes.workspace === 'boolean') slot.wkPreview = panes.workspace
-      if (typeof panes.sidebar === 'boolean') slot.panelPinned = panes.sidebar
-    }
     state.workSlots[key] = slot
-    // 其余项目的旧 wkPanes 槽只剩两开关，用 def 补齐成完整槽（保住「每项目记住预览/侧栏开关」）
-    for (const [k, v] of Object.entries(d.wkPanes || {})) {
-      if (!k || !v || typeof v !== 'object' || state.workSlots[k]) continue
-      const s = { ...def, wkChats: [], wkFiles: [] }
-      if (typeof v.workspace === 'boolean') s.wkPreview = v.workspace
-      if (typeof v.sidebar === 'boolean') s.panelPinned = v.sidebar
-      state.workSlots[k] = s
+  }
+  // 旧存档清理：去掉已退役的模式/预览/助手字段，避免旧值残留在同一 key 里被反复读。
+  function sanitizeStoredUi() {
+    const d = readUI()
+    if (!d || typeof d !== 'object') return
+    const drop = ['sbMode', 'wkPrevW', 'wkAssist', 'wkAssistMode', 'wkAssistH', 'wkPreview', 'wkPvTab', 'wkPvCard', 'newProject', 'wkTab']
+    let dirty = false
+    for (const k of drop) if (k in d) { delete d[k]; dirty = true }
+    if (d.workSlots && typeof d.workSlots === 'object') {
+      for (const s of Object.values(d.workSlots)) {
+        if (!s || typeof s !== 'object') continue
+        for (const k of ['wkTab', 'wkAssist', 'wkAssistMode', 'wkAssistH', 'wkPreview', 'wkPvTab', 'wkPvCard']) {
+          if (k in s) { delete s[k]; dirty = true }
+        }
+      }
+    }
+    if (dirty) {
+      try { localStorage.setItem(UI_KEY, JSON.stringify(d)) } catch { /* 存储不可用忽略 */ }
     }
   }
   function loadWork(def) {
     try {
+      sanitizeStoredUi()
       const raw = localStorage.getItem(UI_KEY)
       if (!raw) return
       const d = JSON.parse(raw)
       if (!d) return
-      if (d.sbMode === 'work' || d.sbMode === 'chat') state.sbMode = d.sbMode
       if (typeof d.workProj === 'string') state.workProj = d.workProj
-      if (typeof d.wkPrevW === 'number' && d.wkPrevW > 0) state.wkPrevW = d.wkPrevW // 全局：预览列宽
-      // 置顶集（全局，仅 work 侧栏消费）：持久化区 = 外部边界，只收非空字符串
       if (Array.isArray(d.wkPins)) state.wkPins = d.wkPins.filter((x) => typeof x === 'string' && x)
       if (d.workSlots && typeof d.workSlots === 'object') {
         for (const [k, v] of Object.entries(d.workSlots)) if (k && v && typeof v === 'object') state.workSlots[k] = v
       } else {
-        migrateLegacyWork(d, def) // 旧扁平形态 → 槽（一次性；此后存档恒新形态）
+        migrateLegacyWork(d, def)
       }
-      loadWorkSlot(state.workProj, def) // 当前项目槽 → live（无槽回落缺省）
-      state.workSlotKey = state.workProj // 恢复即对齐：live 自此镜像该项目槽（不变量见 ui-state.js）
+      loadWorkSlot(state.workProj, def)
+      state.workSlotKey = state.workProj
     } catch { /* 忽略 */ }
   }
 
   let ALL = []
   // 阶段1 实时同步：SSE 变更驱动的去重/防抖状态
-  const live = { es: null, listSig: '', curSig: '', listT: null, sessT: null, lastUserSig: '', pinnedUserSig: '', lastMsgLen: null, lastDataTs: 0, curUuid: null, queueRemote: [], maxImgId: 0, compactFlags: new Map(), turnEndFlags: new Map(), restoredFlags: new Map(), turnBeat: new Map(), spinnerLabel: new Map(), txProcStart: 0, localMessages: null, deltaSeq: null, streamText: '', tasks: [], taskOpen: false }
+  const live = { es: null, listSig: '', curSig: '', listT: null, sessT: null, lastUserSig: '', pinnedUserSig: '', lastMsgLen: null, lastDataTs: 0, curUuid: null, queueRemote: [], maxImgId: 0, compactFlags: new Map(), retryFlags: new Map(), turnEndFlags: new Map(), restoredFlags: new Map(), turnBeat: new Map(), spinnerLabel: new Map(), txProcStart: 0, localMessages: null, deltaSeq: null, streamText: '', tasks: [], taskOpen: false }
   let connUp = false // 2026-09-07 网关 WS 在线（setConn 维护）：运行态计时 tick 据此标「连接中断」
 
 function setAll(v) { ALL = v }
@@ -502,192 +528,340 @@ function setConnUp(v) { connUp = v }
     charEl.src = '/char/' + n + '.jpg'
   }
 
-  const MENTION_PLUGIN_RE = /\[插件:([^\]]+)\]/g
-  const MENTION_SESSION_RE = /\[会话:([^\]]+)\]/g
-  // @ 提及 icon（2026-09-28 换 dsh v0.2.0-rc.1 产品图标集，16 描线/currentColor；旧 24 手绘那套作废）。
-  // 语义与 dsh 一致：会话=ChatLines、插件=PluginPinwheel、技能=Skill、目录=FolderClose、文件=Browse
-  // ——与 + 浮窗行图标同源（同一批 I.* 常量），两处不得分叉。
+  // @mirror:ref-begin scheme
+  const REF_SCHEME = 'floria:'
+  // @mirror:ref-end scheme
   const MENTION_SESSION_ICON = I.dshChat
-  // 目录 / 文件引用令牌（2026-09-26）：令牌 [@目录:路径] / [@文件:路径] 与上传附件占位 [文件:<路径>]
-  // 刻意不同名：后者会被 messages.js 的附件卡片链（userFilesHtml/userBodyHtml）剥走，同名会吞掉 @ chip。
-  // 路径里允许出现 `]`（Windows 文件名唯一禁用的是 `\ / : * ? " < > |`），而 `]` 正是令牌收口符 ⇒
-  // 不转义会把令牌提前截断（2026-10-25 用户实报：`[@文件:…_[1617+第5组+…] 1(1).pdf]` 只渲前半截，
-  // 后面 `1(1).pdf]` 裸露成黑字）。转义符用 `\`（Windows 路径不可能含它）：`\`→`\\`、`]`→`\]`。
-  // 正则 `(?:[^\]\\\n]|\\.)+` 认两种字符；旧令牌不含反斜杠 ⇒ 同一正则原样兼容，不引入双语法。
-  const MENTION_PATH_RE = /\[@(目录|文件):((?:[^\]\\\n]|\\.)+)\]/g
-  // 选中引用令牌（2026-09-28，inputbar/quote.js 产出）：`[@引用:<路径>#L12-L20]`——**只给位置**，
-  // 模型自己 Read 该文件（与 `[文件:]` 上传占位、`[@文件:]` 路径 chip 都不同名，三者互不吞）。
-  // 无行号（拿不到原文行偏移的文件）退化为 `[@引用:<路径>]`。MENTION_PATH_RE 只认「目录|文件」，
-  // 不会抢「引用」。
-  const QUOTE_REF_RE = /\[@引用:([^\]#]+?)(?:#L(\d+)-L?(\d+))?\]/g
-  // 回复引用令牌（2026-09-28，同由 inputbar/quote.js 产出）：回复不属于任何文件、没有位置可查 ⇒
-  // **原文必须进消息**（模型直接读到，以普通正文给出），进令牌的只是**锚点行**——`[@引用回复:<第N条>|<标题>]`。
-  // 2026-10-21 起渲染侧（inputbar/mention.js quoteBodiesAsMarkdown）把原文块折成令牌的**第三个字段**
-  // `[@引用回复:<第N条>|<标题>|<百分号编码原文>]`：气泡里「图标 + 原文」合成一枚蓝色引用胶囊（用户定案：
-  // 不要「引用自…」字样，用引用的真实文本替换）。百分号编码是必需的——mdInline 在令牌替换之前先跑
-  // 粗体/斜体/代码/链接/裸 URL，原文若原样夹带这些记号会被就地改写（*、~、反引号、括号等）。
-  // 第三段省略 = 旧消息/纯锚点，退回来源标签形态。形态与 `[@引用:]`、`[@目录|文件:]` 互不吞。
-  const QUOTE_REPLY_RE = /\[@引用回复:(\d+)\|([^\]|]*)(?:\|([^\]]*))?\]/g
-  // PDF 引用令牌（2026-09-28，同由 inputbar/quote.js 经 floria-quote-open 产出）：`[@引用PDF:<路径>#p7]`。
-  // PDF **没有行号**（Read 工具用 pages 参数，>10 页必须传），故位置粒度 = **路径 + 页码**（跨页 `#p7-9`，
-  // 无页码退化纯路径）——与 `[@引用:]`（行号语义）刻意分家，混用会误导模型。
-  // 第三段同回复引用 = 渲染侧折进来的百分号编码原文（2026-10-21）；省略 = 纯锚点。
-  const QUOTE_PDF_RE = /\[@引用PDF:([^\]#|]+?)(?:#p(\d+)(?:-p?(\d+))?)?(?:\|([^\]]*))?\]/g
-  const MENTION_FILE_ICON = I.dshFile
-
-  // 令牌形态解析（会话令牌可带 sid：`标题|sid`，@ 提及 chip 序列化产出，CLI 侧按它精确寻址——
-  // 见 src/utils/sessionAddressing.ts）。渲染一律只显示标题，sid 是给工具用的寻址键。
-  function splitSessionToken(v) {
-    const i = String(v).indexOf('|')
-    return i >= 0 ? { title: String(v).slice(0, i), sid: String(v).slice(i + 1) } : { title: String(v), sid: '' }
+  // 插件/技能 chip 的图标：优先条目自声明图标（feature 层注入），未声明回落通用字形。
+  // @mirror:ref-begin icon-resolver
+  let refIconResolver = null
+  function setRefIconResolver(fn) { refIconResolver = typeof fn === 'function' ? fn : null }
+  function customRefIcon(kind, name) {
+    if (!refIconResolver) return ''
+    try { return refIconResolver(kind, name) || '' } catch (_) { return '' }
   }
+  // @mirror:ref-end icon-resolver
 
-  // 路径令牌的转义/解码 + 唯一序列化口（@ 插入与「+」直选共用，禁各自拼字符串）。
-  // 解码只认 `\X` → `X`：序列化侧保证反斜杠本身也成对转义，故不会误吞真实字符。
+  // ---------- md 链接文字 / 地址的转义 ----------
+  // 链接文字里的 `\` 与 `]` 是 md 语法字符，按 CommonMark 反斜杠转义；展示端还原。
+  function escapeMdLabel(s) {
+    return String(s == null ? '' : s).replace(/\\/g, '\\\\').replace(/\]/g, '\\]')
+  }
+  // @mirror:ref-begin unescape-label
+  function unescapeMdLabel(s) {
+    return String(s == null ? '' : s).replace(/\\(.)/g, '$1')
+  }
+  // @mirror:ref-end unescape-label
+  // 地址字段的最小转义：只编码会拆坏 md 链接的字符（空格/括号/尖括号），中文与 `/` 原样保留，
+  // 源码与模型侧都能直接读到真实路径。
+  function encLoose(s) {
+    return String(s == null ? '' : s).replace(/[ ()<>&#%+]/g, (c) => encodeURIComponent(c))
+  }
+  function encPath(p) {
+    return String(p == null ? '' : p).split('/').map(encLoose).join('/')
+  }
+  // @mirror:ref-begin dec-path
+  function decPath(p) {
+    return String(p == null ? '' : p).split('/').map((s) => {
+      try { return decodeURIComponent(s) } catch (_) { return s }
+    }).join('/')
+  }
+  // @mirror:ref-end dec-path
+  function mdLink(label, url) {
+    return `[${escapeMdLabel(label)}](${url})`
+  }
+  // 路径字段的转义/解码（调用方自行决定是否内联进 URL）。
   function escapeMentionPath(p) {
     return String(p == null ? '' : p).replace(/\\/g, '\\\\').replace(/\]/g, '\\]')
   }
   function unescapeMentionPath(p) {
     return String(p == null ? '' : p).replace(/\\(.)/g, '$1')
   }
-  function mentionPathToken(p, ptype) {
-    return `[@${ptype === 'dir' ? '目录' : '文件'}:${escapeMentionPath(p)}]`
+
+  // ---------- 链接构造（唯一序列化口集合） ----------
+  function sessionLink(title, sid) {
+    return mdLink(title || '未命名会话', `${REF_SCHEME}session/${sid ? encLoose(sid) : ''}`)
   }
-  // 文件引用的统一形态 = 标准 Markdown 行内链接：[`文件名`](路径)。目录仍用令牌。
-  // 名字含 md 链接语法无法表达/会拆坏链接的字符（`]`、反引号）时退回令牌形态——两种形态渲成同一 chip。
-  // 所有「把文件引用塞进正文」的入口（@ 选择 / 上传文件 / 右键「使用 AI 编辑」/ 编辑区选区引用）都走这一处。
-  // 行范围（l0/l1，2026-11-26）只进 URL：`路径#L12-L20`（parseFileLink 单真源已认），
-  // 链接文字恒为文件名——chip 显示名 `名:12-20` 由 fileLinkLabel / mdInline 统一拼，文字自带行号会重复。
+  function pluginLink(name) {
+    return mdLink(name, `${REF_SCHEME}plugin/${encLoose(name)}`)
+  }
+  function skillLink(name) {
+    return mdLink(name, `${REF_SCHEME}skill/${encLoose(name)}`)
+  }
+  function dirLink(path) {
+    const base = String(path || '').split('/').pop() || path
+    return mdLink(base, `${REF_SCHEME}dir/${encPath(path)}`)
+  }
+  // Pj15 媒体条目：`[标题](floria:pj15/<label>/<id>?kind=&path=&title=)`。
+  function pj15Link(f) {
+    const label = (f && f.title) || (f && f.id) || '媒体'
+    // 查询串手工拼：只做最小转义，中文路径原样可读；解析仍走 URLSearchParams（兼容 % 与 +）。
+    const parts = ['kind=' + encLoose((f && f.kind) || 'file')]
+    if (f && f.path) parts.push('path=' + encLoose(f.path))
+    if (f && f.title) parts.push('title=' + encLoose(f.title))
+    return mdLink(label, `${REF_SCHEME}pj15/${encLoose((f && f.label) || '')}/${encLoose((f && f.id) || '')}?${parts.join('&')}`)
+  }
+  // 回复引用：折叠形态 = 单枚 md 链接，原文放在地址的 body 字段（发送前由 unfoldQuoteBodies 还原成
+  // 引用块 + 锚点）。链接文字 = 原文单行化；无原文退「引用自…」。
+  function quoteReplyLink(idx, title, body) {
+    // title 最小转义保持可读；body 必须全量编码（可能含换行/&/#/括号）。
+    let q = 'title=' + encLoose(title || '')
+    if (body) q += '&body=' + encodeURIComponent(String(body)).replace(/['()*!~]/g, (c) => '%' + c.charCodeAt(0).toString(16).toUpperCase())
+    // 链接文字恒为来源标签：原文只在地址的 body 字段里（显示与发送都由它还原），
+    // 避免原文里的 md 记号在行内渲染阶段被改写。
+    const label = `引用自「${title || '本会话'}」· 第 ${Number(idx) || 0} 条回复`
+    return mdLink(label, `${REF_SCHEME}quote/reply/${Number(idx) || 0}?${q}`)
+  }
+  function quotePdfLink(path, p0, p1, body) {
+    const name = String(path || '').split('/').pop()
+    const pages = p0 ? ' · 第 ' + p0 + (p1 && p1 !== p0 ? '-' + p1 : '') + ' 页' : ''
+    const parts = []
+    if (p0) parts.push('p0=' + p0)
+    if (p1) parts.push('p1=' + p1)
+    if (body) parts.push('body=' + encodeURIComponent(String(body)).replace(/['()*!~]/g, (c) => '%' + c.charCodeAt(0).toString(16).toUpperCase()))
+    // 同回复引用：链接文字只放来源标签，原文进 body 字段。
+    const label = `引用自 ${name}${pages}`
+    return mdLink(label, `${REF_SCHEME}quote/pdf/${encPath(path)}${parts.length ? '?' + parts.join('&') : ''}`)
+  }
+  // 文件引用的统一形态 = 标准 Markdown 行内链接：[`文件名`](路径#L12-L20)。
+  // 链接文字用行内代码包裹，避免文件名里的 md 记号被行内渲染改写；URL 用 encodeURI（括号再补编码）。
   function fileLinkMarkdown(p, l0, l1) {
     const s = String(p == null ? '' : p)
     const base = s.split('/').pop()
     const range = l0 ? `${l0}${l1 && l1 !== l0 ? '-' + l1 : ''}` : ''
-    if (!base || /[\]`]/.test(s)) return range ? `[@引用:${escapeMentionPath(s)}#L${l0}-${l1 || l0}]` : mentionPathToken(s, 'file')
-    const url = encodeURI(s).replace(/\(/g, '%28').replace(/\)/g, '%29') + (range ? '#L' + range : '')
-    return '[\u0060' + base + '\u0060](' + url + ')'
+    if (!base) return ''
+    // 只编码会拆坏 md 链接/片段语义的字符（空格/括号/尖括号/#/&/%）；中文原样保留。
+    const url = s.replace(/[ ()<>&#%]/g, (c) => encodeURIComponent(c)) + (range ? '#L' + range : '')
+    return '[\u0060' + escapeMdLabel(base) + '\u0060](' + url + ')'
   }
-  // PDF 引用的来源链接（2026-11-26）：位置粒度 = 路径 + 页码，URL 用 `#p7` / `#p7-9`（parseFileLink 只取
-  // fragment 前的路径，页码靠文字呈现；与 `[@引用PDF:]` 旧令牌同一粒度，混用不误导）。
+  // PDF 引用的来源链接：位置粒度 = 路径 + 页码（`#p7` / `#p7-9`）。
   function pdfLinkMarkdown(p, p0, p1) {
     const s = String(p == null ? '' : p)
     const base = s.split('/').pop() || s
     const pages = p0 ? ` · 第 ${p0}${p1 && p1 !== p0 ? '-' + p1 : ''} 页` : ''
-    const url = encodeURI(s).replace(/\(/g, '%28').replace(/\)/g, '%29') + (p0 ? `#p${p0}${p1 && p1 !== p0 ? '-' + p1 : ''}` : '')
-    return '[\u0060' + base + pages + '\u0060](' + url + ')'
+    const url = s.replace(/[ ()<>&#%]/g, (c) => encodeURIComponent(c)) + (p0 ? `#p${p0}${p1 && p1 !== p0 ? '-' + p1 : ''}` : '')
+    return '[\u0060' + escapeMdLabel(base + pages) + '\u0060](' + url + ')'
   }
-  // 引用原文的 Markdown 形态（2026-11-26 用户定案「文件相关的引用全部回归 md」）：逐行引用块。
+  // 引用原文的 Markdown 形态：逐行引用块（发给模型的原文必须可读）。
   function quoteBlockMarkdown(text) {
     return String(text == null ? '' : text).replace(/\r\n/g, '\n').replace(/\s+$/, '')
       .split('\n').map((l) => (l ? '> ' + l : '>')).join('\n')
   }
 
-  // chip HTML（name 为已转义文本：mdInline/addUser 入口已 esc，这里不再二次转义）
-  // 消息内渲染=透明胶囊（无图标），仅保留名称文本（用户要求「只要一个白色浮窗似的胶囊」→ 透明胶囊）
-  // 路径 chip 额外包一层 .mc-t：长路径在胶囊内省略号收口（inline-flex 直挂文本无法 text-overflow）
-  // 2026-10-24 用户定案「发送后的引用 UI 要与底栏一致」：气泡侧三种 chip（路径/会话/插件）
-  // 一律 = 图标 + 蓝字（与底栏 .mention 同构），不再有边框胶囊/等宽灰字/无图标形态。
-  function mentionChipHtml(kind, name, ptype) {
-    if (kind === 'path') {
-      // chip 只显示**末段文件名**，全路径进 title：长路径前缀会把真正要看的文件名挤出可视区
-      // （2026-10-25 用户实测：宽 180px 的胶囊只剩「@20261013120000-形…」）。
-      const full = unescapeMentionPath(name)
-      const base = full.split('/').pop()
-      // 展示不带头部 @（2026-10-26 用户定案「引用的文本应该过滤掉艾特这个字符」）：
-      // @ 只是输入侧唤出提及的手势字符，落地文本里它既不参与令牌解析也不属文件名。
-      const label = base
-      const icon = ptype === 'dir' ? I.dshFolder : fileIcon(full)
-      // data-m* = 链接凭据（2026-11-08 单击跳转）：path/name 为令牌原文（name 已 esc），
-      // 派发器 feature/mention-nav.js 据此解析项目与相对路径，不在渲染层做业务判断。
-      // 右键（chat/messages/msg-actions.js）= 在资源管理器打开 / 复制文件路径 / 使用 AI 编辑，
-      // 不在 chip 内嵌悬停按钮（悬停图标会挤占文件名宽度且误触）。
-      return `<span class="mention-chip m-path" title="${full}" data-mjump="path" data-mname="${name}" data-mptype="${ptype === 'dir' ? 'dir' : 'file'}"><span class="mc-ic">${icon}</span><span class="mc-t">${label}</span></span>`
+  // ---------- 地址 → 引用类型（唯一解析口；图标由它推导） ----------
+  // @mirror:ref-begin parse-ref
+  function parseRefUrl(url) {
+    const u = String(url == null ? '' : url)
+    if (!u.startsWith(REF_SCHEME)) return null
+    const rest = u.slice(REF_SCHEME.length)
+    const qi = rest.indexOf('?')
+    const head = qi >= 0 ? rest.slice(0, qi) : rest
+    const qs = qi >= 0 ? rest.slice(qi + 1) : ''
+    let q = null
+    try { q = new URLSearchParams(qs) } catch (_) { q = null }
+    const seg = head.split('/')
+    const kind = seg[0]
+    if (kind === 'session') return { kind: 'session', sid: decPath(seg.slice(1).join('/')) }
+    if (kind === 'plugin') return { kind: 'plugin', name: decPath(seg.slice(1).join('/')) }
+    if (kind === 'skill') return { kind: 'skill', name: decPath(seg.slice(1).join('/')) }
+    if (kind === 'dir') return { kind: 'dir', path: decPath(seg.slice(1).join('/')) }
+    if (kind === 'pj15') {
+      return {
+        kind: 'pj15',
+        ref: decPath(seg[1] || '') + '/' + decPath(seg[2] || ''),
+        ekind: (q && q.get('kind')) || 'file',
+        path: (q && q.get('path')) || '',
+        title: (q && q.get('title')) || '',
+      }
     }
-    if (kind === 'session') {
-      const title = splitSessionToken(name).title
-      return `<span class="mention-chip m-session" data-mjump="session" data-mname="${name}"><span class="mc-ic">${MENTION_SESSION_ICON}</span><span class="mc-t">${title}</span></span>`
+    if (kind === 'quote' && seg[1] === 'reply') {
+      return {
+        kind: 'quote', qkind: 'reply', idx: Number(seg[2]) || 0,
+        title: (q && q.get('title')) || '', body: (q && q.get('body')) || '',
+      }
     }
-    return `<span class="mention-chip m-plugin" data-mjump="plugin" data-mname="${name}"><span class="mc-ic">${I.dshPlugin}</span><span class="mc-t">${name}</span></span>`
+    if (kind === 'quote' && seg[1] === 'pdf') {
+      return {
+        kind: 'quote', qkind: 'pdf', path: decPath(seg.slice(2).join('/')),
+        p0: Number(q && q.get('p0')) || 0,
+        p1: Number(q && q.get('p1')) || 0,
+        body: (q && q.get('body')) || '',
+      }
+    }
+    return null
   }
+  // @mirror:ref-end parse-ref
 
-  // 引用原文编码（2026-10-21）：原文要挤进令牌的一行字段，必须先抹掉会被 mdInline 预处理的记号
-  // （粗体/斜体 `*`、删除线 `~`、行内代码反引号、图片/链接括号、裸 URL 的 `:/`、以及会被 esc 改写的 `'`）。
-  // encodeURIComponent 本身不含 `'()*!~`，逐个补编码；解码失败（旧令牌/手改文本）原样返回，不丢内容。
-  const quoteEscChars = /['()*!~]/g
-  function encodeQuoteBody(s) {
-    return encodeURIComponent(String(s == null ? '' : s))
-      .replace(quoteEscChars, (c) => '%' + c.charCodeAt(0).toString(16).toUpperCase())
+  // ---------- 渲染：引用链接 → chip（图标由解析结果推导，地址永不上屏） ----------
+  // 契约：text = **已 HTML 转义且已 md 转义**的链接文字（mdInline 的 s 或 refChipDom 的 esc(text)）。
+  // 标签原样入 HTML；只有从 URL 解码出的字段（body/title/name/path）才在这里 esc。
+  // @mirror:ref-begin ref-chip
+  function refChipHtml(url, text) {
+    const r = parseRefUrl(url)
+    if (!r) return ''
+    const shown = collapse(unescapeMdLabel(text))
+    if (r.kind === 'session') {
+      const label = shown || '未命名会话'
+      return `<span class="mention-chip m-session" data-mjump="session" data-msid="${esc(r.sid)}" title="${label}"><span class="mc-ic">${MENTION_SESSION_ICON}</span><span class="mc-t">${label}</span></span>`
+    }
+    if (r.kind === 'plugin' || r.kind === 'skill') {
+      const icon = customRefIcon(r.kind, r.name) || (r.kind === 'skill' ? I.dshSkill : I.dshPlugin)
+      const label = shown || esc(r.name)
+      return `<span class="mention-chip m-plugin" data-mjump="plugin" data-mname="${esc(r.name)}" title="${label}"><span class="mc-ic">${icon}</span><span class="mc-t">${label}</span></span>`
+    }
+    if (r.kind === 'dir') {
+      const label = shown || esc(String(r.path).split('/').pop())
+      return `<span class="mention-chip m-path" data-mjump="path" data-mname="${esc(r.path)}" data-mptype="dir" title="${esc(r.path)}"><span class="mc-ic">${I.dshFolder}</span><span class="mc-t">${label}</span></span>`
+    }
+    if (r.kind === 'pj15') {
+      const label = shown || esc(r.title || String(r.path || r.ref).split('/').pop())
+      const icon = r.ekind === 'dir' ? I.dshFolder : fileIcon(r.path || r.ref)
+      return `<span class="mention-chip m-path m-pj15" data-pj15="${esc(r.ref)}" title="${esc(r.path || r.ref)}"><span class="mc-ic">${icon}</span><span class="mc-t">${label}</span></span>`
+    }
+    if (r.kind === 'quote' && r.qkind === 'reply') {
+      const where = `引用自「${r.title || '本会话'}」· 第 ${r.idx} 条回复`
+      const body = esc(String(r.body || '').replace(/\s+/g, ' ').trim())
+      return `<span class="mention-chip m-ref${body ? ' m-quote' : ''}" data-qjump="reply" data-qidx="${r.idx}" title="${esc(where)}（点击跳转）"><span class="mc-ic">${MENTION_SESSION_ICON}</span><span class="mc-t">${body || esc(where)}</span></span>`
+    }
+    if (r.kind === 'quote' && r.qkind === 'pdf') {
+      const name = String(r.path || '').split('/').pop()
+      const pages = r.p0 ? ' · 第 ' + r.p0 + (r.p1 && r.p1 !== r.p0 ? '-' + r.p1 : '') + ' 页' : ''
+      const where = `引用自 ${name}${pages}`
+      const body = esc(String(r.body || '').replace(/\s+/g, ' ').trim())
+      return `<span class="mention-chip m-ref${body ? ' m-quote' : ''}" data-qjump="file" data-qpath="${esc(r.path)}" data-ql0="${r.p0 || ''}" title="${esc(where)}"><span class="mc-ic">${fileIcon(r.path)}</span><span class="mc-t">${body || esc(where)}</span></span>`
+    }
+    return ''
   }
-  function decodeQuoteBody(s) {
-    const raw = String(s == null ? '' : s)
-    if (!raw) return ''
-    try { return decodeURIComponent(raw) } catch (_) { return raw }
+  // @mirror:ref-end ref-chip
+  // DOM 版：variant='input' = 底栏输入栏 chip（类名 `.mention` + `.m-ic/.m-nm`，与 @ 落地件完全同观感）；
+  // 缺省 = 消息区 chip（复用 refChipHtml 的 `.mention-chip` 结构）。同一解析，两处只差外壳类名。
+  function refChipDom(url, text, opts) {
+    const r = parseRefUrl(url)
+    if (!r) return null
+    const shown = collapse(unescapeMdLabel(text))
+    if (opts && opts.variant === 'input') return inputChipDom(r, shown)
+    const tmp = document.createElement('span')
+    tmp.innerHTML = refChipHtml(url, esc(text)) // 输入的是文档原文：先 HTML 转义再交给同一构造器
+    return tmp.firstElementChild
   }
+  function inputChipDom(r, shown) {
+    const chip = document.createElement('span')
+    chip.className = 'mention'
+    let icon = ''
+    let label = shown
+    let title = ''
+    if (r.kind === 'session') {
+      chip.dataset.kind = 'session'
+      chip.dataset.name = shown
+      if (r.sid) chip.dataset.sid = r.sid
+      icon = MENTION_SESSION_ICON
+    } else if (r.kind === 'plugin' || r.kind === 'skill') {
+      chip.dataset.kind = r.kind
+      chip.dataset.name = r.name
+      icon = customRefIcon(r.kind, r.name) || (r.kind === 'skill' ? I.dshSkill : I.dshPlugin)
+    } else if (r.kind === 'dir') {
+      chip.dataset.kind = 'path'
+      chip.dataset.name = r.path
+      chip.dataset.ptype = 'dir'
+      icon = I.dshFolder
+      label = shown || String(r.path).split('/').pop()
+    } else if (r.kind === 'pj15') {
+      chip.dataset.kind = 'path'
+      chip.dataset.name = (r.path || r.ref).replace(/\\/g, '/')
+      chip.dataset.ptype = r.ekind === 'dir' ? 'dir' : 'file'
+      icon = r.ekind === 'dir' ? I.dshFolder : fileIcon(r.path || r.ref)
+      label = shown || String(r.path || r.ref).split('/').pop()
+    } else if (r.kind === 'quote' && r.qkind === 'reply') {
+      const body = String(r.body || '').replace(/\s+/g, ' ').trim()
+      chip.className = 'mention ref' + (body ? ' m-quote' : '')
+      chip.dataset.qjump = 'reply'
+      chip.dataset.qidx = String(r.idx)
+      icon = MENTION_SESSION_ICON
+      label = body || `引用自「${r.title || '本会话'}」· 第 ${r.idx} 条回复`
+      title = `引用自「${r.title || '本会话'}」· 第 ${r.idx} 条回复`
+    } else if (r.kind === 'quote' && r.qkind === 'pdf') {
+      const body = String(r.body || '').replace(/\s+/g, ' ').trim()
+      const name = String(r.path || '').split('/').pop()
+      const pages = r.p0 ? ' · 第 ' + r.p0 + (r.p1 && r.p1 !== r.p0 ? '-' + r.p1 : '') + ' 页' : ''
+      chip.className = 'mention ref' + (body ? ' m-quote' : '')
+      chip.dataset.qjump = 'file'
+      chip.dataset.qpath = r.path
+      chip.dataset.ql0 = String(r.p0 || '')
+      icon = fileIcon(r.path)
+      label = body || `引用自 ${name}${pages}`
+      title = `引用自 ${name}${pages}`
+    } else {
+      return null
+    }
+    if (title) chip.title = title
+    const ic = document.createElement('span')
+    ic.className = 'm-ic'
+    ic.innerHTML = icon
+    const nm = document.createElement('span')
+    nm.className = 'm-nm'
+    nm.textContent = label
+    chip.appendChild(ic)
+    chip.appendChild(nm)
+    return chip
+  }
+  // @mirror:ref-begin collapse
+  function collapse(s) { return String(s == null ? '' : s).replace(/\s+/g, ' ').trim() }
+  // @mirror:ref-end collapse
 
-  // ---------- 引用原文块 ⇄ 折叠令牌（唯一真源）----------
-  // 块形态（模型侧/旧消息）：`[@引用回复:idx|标题]\n原文\n[/引用回复]`。
-  // 折叠形态（渲染侧/底栏 doc）：`[@引用回复:idx|标题|<百分号编码原文>]`——单行，可整体装饰成一枚胶囊。
-  // 底栏 doc 存折叠形态（chip 即所见），**发送时 unfoldQuoteBodies 还原块形态**，模型读到的仍是原文。
-  const QUOTE_REPLY_BODY_RE = /\[@引用回复:(\d+)\|([^\]]*)\]([\s\S]*?)\[\/引用回复\]/g
-  const QUOTE_PDF_BODY_RE = /(\[@引用PDF:[^\]]*\])([\s\S]*?)\[\/引用PDF\]/g
-  const QUOTE_REPLY_FOLDED_RE = /\[@引用回复:(\d+)\|([^\]|\n]*)\|([^\]\n]*)\]/g
-  const QUOTE_PDF_FOLDED_RE = /\[@引用PDF:([^\]|]+)\|([^\]\n]*)\]/g
-  // 块 → 折叠。收尾令牌不保证独占一行（退格/编辑会把它与正文并到同行），故用非贪婪全量捕获。
-  // **折叠后严禁补换行**（2026-10-24 用户实报「引用发送后后面总有莫名其妙的换行」）：mdHtml 按行
-  // 拆段、行间落 <br>，块形态里锚点/原文/收尾三行只服务于模型；渲染侧整块折成一枚行内胶囊，
-  // 用户话术必须紧接胶囊流动（补 \n 会变成紧跟在胶囊后的额外 <br>）。
-  function foldQuoteBodies(text) {
-    const clean = (body) => String(body == null ? '' : body).replace(/^\s+|\s+$/g, '')
-    const withBody = (token, body) => token.replace(/\]$/, '|' + encodeQuoteBody(clean(body)) + ']')
-    return String(text || '')
-      .replace(QUOTE_REPLY_BODY_RE, (m, idx, title, body) => withBody(`[@引用回复:${idx}|${title}]`, body))
-      .replace(QUOTE_PDF_BODY_RE, (m, token, body) => withBody(token, body))
-  }
-  // 折叠 → 块（发送口）：底栏 doc 的折叠胶囊在这里还原成模型可读的原文块。
+  // ---------- 发送口：折叠链接 → 引用块 + 锚点（模型读原文，不是百分号编码） ----------
   function unfoldQuoteBodies(text) {
     return String(text || '')
-      .replace(QUOTE_REPLY_FOLDED_RE, (m, idx, title, bodyEnc) => {
-        const body = decodeQuoteBody(bodyEnc)
-        return body ? `[@引用回复:${idx}|${title}]\n${body}\n[/引用回复]` : m
+      .replace(/\[((?:\\.|[^\]\\])*)\]\(floria:quote\/reply\/(\d+)\?([^)\s]*)\)/g, (m, _label, idx, qs) => {
+        let q
+        try { q = new URLSearchParams(qs) } catch (_) { q = null }
+        const body = (q && q.get('body')) || ''
+        const title = (q && q.get('title')) || ''
+        const anchor = `[引用自「${title || '本会话'}」· 第 ${idx} 条回复](floria:quote/reply/${idx})`
+        return body ? anchor + '\n\n' + quoteBlockMarkdown(body) : anchor
       })
-      .replace(QUOTE_PDF_FOLDED_RE, (m, token, bodyEnc) => {
-        const body = decodeQuoteBody(bodyEnc)
-        return body ? `${token}\n${body}\n[/引用PDF]` : m
+      .replace(/\[((?:\\.|[^\]\\])*)\]\(floria:quote\/pdf\/([^?)\s]+)\?([^)\s]*)\)/g, (m, _label, penc, qs) => {
+        let q
+        try { q = new URLSearchParams(qs) } catch (_) { q = null }
+        const body = (q && q.get('body')) || ''
+        const p0 = Number(q && q.get('p0')) || 0
+        const p1 = Number(q && q.get('p1')) || 0
+        const name = decPath(penc).split('/').pop()
+        const pages = p0 ? ' · 第 ' + p0 + (p1 && p1 !== p0 ? '-' + p1 : '') + ' 页' : ''
+        const anchor = `[引用自 ${name}${pages}](floria:quote/pdf/${penc})`
+        return body ? anchor + '\n\n' + quoteBlockMarkdown(body) : anchor
       })
+  }
+  // 底栏 doc 存折叠形态；发送时展开。setText 保持原样（新格式无需块→折叠改写）。
+  function foldQuoteBodies(text) { return String(text == null ? '' : text) }
+
+
+  const DIR_OF = { plugin: 'plugins', skill: 'skills' }
+
+  // 按 kind + 名称找条目：便携根清单优先，项目技能次之（与 @ 落地/插件跳转同序）。
+  function findItem(kind, name) {
+    const key = DIR_OF[kind]
+    const n = String(name || '').trim()
+    if (!key || !n) return null
+    const personal = (MGR && MGR[key] && MGR[key].personal) || []
+    const hit = personal.find((x) => x && x.n === n)
+    if (hit) return { x: hit, label: '' }
+    if (kind === 'skill') {
+      const p = projSkillsOf(state.workProj || '').list.find((x) => x && x.n === n)
+      if (p) return { x: p, label: state.workProj || '' }
+    }
+    return null
   }
 
-  // 选中引用的消息内形态（透明胶囊 + 文件图标 + 「引用自 <文件名>」，与输入栏内 .mention.ref 同族观感）。
-  // path 来自已 esc 的文本（mdInline/renderUserText 入口已整体转义），此处不再二次转义。
-  // data-qjump/q* = 点击跳转凭据（chat/messages/msg-actions.js 委托 → 卡片公开 API）。
-  function quoteRefChipHtml(path, l0, l1) {
-    const name = String(path).split('/').pop()
-    const range = l0 ? ':' + l0 + (l1 && l1 !== l0 ? '-' + l1 : '') : ''
-    return `<span class="mention-chip m-ref" data-qjump="file" data-qpath="${path}" data-ql0="${l0 || ''}" title="${path}${range}（work 模式下点击打开）"><span class="mc-ic">${fileIcon(path)}</span><span class="mc-t">引用自 ${name}${range}</span></span>`
+  // 返回图标 HTML（SVG 表键或 <img>）；条目无声明 → ''（调用方回落通用字形）。
+  function mentionIconHtml(kind, name) {
+    const hit = findItem(kind, name)
+    if (!hit || !hit.x.icon) return ''
+    const dir = `.claude/${DIR_OF[kind]}/${hit.x.k || hit.x.n}/`
+    const base = `/gateway/file?label=${encodeURIComponent(hit.label)}&path=${encodeURIComponent(dir)}`
+    return iconHtml(hit.x.icon, base)
   }
-  // 回复引用的消息内形态（2026-10-21 用户定案）：**图标跟随引用的真实文本**，不再显示「引用自…第 N 条回复」；
-  // 文本沿用 .m-ref 的蓝色，data-qidx = 第 N 条（1-based .msg 文档序，与令牌同源），点击经 chat 卡片 scroll 跳转。
-  // 原文来自编码字段 → 此处解码后必须 esc 一次（其余 chip 入参已由渲染入口整段转义，唯此段是解码产物）。
-  function quoteReplyChipHtml(idx, title, bodyEnc) {
-    const t = String(title || '').trim() || '本会话'
-    const where = `引用自「${t}」· 第 ${idx} 条回复`
-    const n = Number(idx) || 0
-    const body = decodeQuoteBody(bodyEnc)
-    if (body) {
-      return `<span class="mention-chip m-ref m-quote" data-qjump="reply" data-qidx="${n}" title="${where}（点击跳转）"><span class="mc-ic">${MENTION_SESSION_ICON}</span><span class="mc-t">${esc(body)}</span></span>`
-    }
-    return `<span class="mention-chip m-ref" data-qjump="reply" data-qidx="${n}" title="${where}"><span class="mc-ic">${MENTION_SESSION_ICON}</span><span class="mc-t">${where}</span></span>`
-  }
-  // PDF 引用的消息内形态：同样「图标 + 真实原文」（蓝色）；位置（文件/页码）退到 title 提示，不再占正文。
-  // 位置粒度 = 路径 + 页码（跨页「第 s-e 页」，无页码退化为仅文件名）。
-  function quotePdfChipHtml(path, p0, p1, bodyEnc) {
-    const name = String(path).split('/').pop()
-    const pages = p0 ? ' · 第 ' + p0 + (p1 && p1 !== p0 ? '-' + p1 : '') + ' 页' : ''
-    const where = `引用自 ${name}${pages}`
-    const body = decodeQuoteBody(bodyEnc)
-    if (body) {
-      return `<span class="mention-chip m-ref m-quote" title="${where}"><span class="mc-ic">${fileIcon(path)}</span><span class="mc-t">${esc(body)}</span></span>`
-    }
-    return `<span class="mention-chip m-ref" title="${where}"><span class="mc-ic">${fileIcon(path)}</span><span class="mc-t">${where}</span></span>`
-  }
+
+  setRefIconResolver((kind, name) => mentionIconHtml(kind, name))
 
   // 源串（不带 flag）：消费方各自 new RegExp(src, 'g') —— 共享同一个 RegExp 对象会踩 lastIndex 状态。
   const MATH_SRC_BLOCK_DOLLAR = '\\$\\$([\\s\\S]+?)\\$\\$'   // $$…$$（可跨行）
@@ -857,15 +1031,21 @@ function setConnUp(v) { connUp = v }
     })
     // 附件文件引用（file-cache/）：与编辑器同形 = 类型徽标 + 文件名（@ 上传组插入的 `[名](file-cache/…)`）；
     // 非 file-cache 链接仍走普通外链。
-    s = s.replace(/\[([^\]]+)\]\(([^)\s]+)\)/g, (_, t, u) => {
+    s = s.replace(/\[((?:\\.|[^\]\\])+)\]\(((?:\\.|[^)\s])+)\)/g, (_, t, u) => {
       if (MD_ATT_CODE.test(u)) {
         // 链接文字可能是行内代码占位符（fileLinkMarkdown 形态 `` `名` `` 先被抽走）——经 codes 还原，
         // 展示名统一走 cm6 的 attLinkLabel（去反引号 / 空则回落路径末段），与底栏、编辑卡 chip 同口径。
         const ph = /^\u0000(\d+)\u0000$/.exec(t)
         const raw = ph ? (codes[+ph[1]] || '') : t
         const label = window.FloriaCM6 && window.FloriaCM6.attLinkLabel ? window.FloriaCM6.attLinkLabel(raw, u) : raw
-        return `<span class="mention-chip m-path m-att" title="${u}"><span class="mc-ic">${fileIcon(u)}</span><span class="mc-t">${label}</span></span>`
+        // 地址永不显示：title 用解码后的路径（百分号编码只留在 href 之外）。
+        let shown = u
+        try { shown = decodeURI(u) } catch (_) { /* 非法编码原样 */ }
+        return `<span class="mention-chip m-path m-att" title="${shown}"><span class="mc-ic">${fileIcon(u)}</span><span class="mc-t">${label}</span></span>`
       }
+      // 应用内引用（floria:session/plugin/skill/dir/pj15/quote…）：唯一解析口在 core/mention-syntax.js，
+      // 图标由 scheme 推导，显示文字只取方括号内——链接地址绝不上屏。
+      if (parseRefUrl(u)) return refChipHtml(u, t)
       // 文件引用 `[`名`](路径:行号)`：解析与展示文本口径归 @floria/cm6（parseFileLink 单真源），
       // 这里只落 chip DOM（与 @ 文件 chip 同族 + 行号跳转凭据），点击由 feature/mention-nav 派发。
       const fl = window.FloriaCM6 && window.FloriaCM6.parseFileLink ? window.FloriaCM6.parseFileLink(u) : null
@@ -879,15 +1059,7 @@ function setConnUp(v) { connUp = v }
       return MD_LINK_OK(u) ? `<a href="${u}" target="_blank" rel="noopener">${linkGlyph(u)}${t}</a>` : t
     })
     s = s.replace(/(^|[\s(])(https?:\/\/[^\s<)]+)/g, (_, p, u) => p + `<a href="${u}" target="_blank" rel="noopener">${linkGlyph(u)}${u}</a>`)
-    // @ 提及令牌 → chip（[插件:名称] / [会话:名称]，名称已转义）。
-    // ⚠️ 必须在行内代码还原（下一行）之前替换：行内代码 `[插件:X]` 已抽成占位符 \u0000N\u0000，
-    // 令牌替换命中不到代码内文本，避免 chip 嵌套进 <code>（白胶囊+灰代码气泡叠一起）。
-    s = s.replace(MENTION_PLUGIN_RE, (_, n) => mentionChipHtml('plugin', n))
-         .replace(MENTION_SESSION_RE, (_, n) => mentionChipHtml('session', n))
-         .replace(MENTION_PATH_RE, (_, t, p) => mentionChipHtml('path', p, t === '目录' ? 'dir' : 'file'))
-         .replace(QUOTE_REF_RE, (_, p, a, b) => quoteRefChipHtml(p, a, b))
-         .replace(QUOTE_REPLY_RE, (_, i, t, b) => quoteReplyChipHtml(i, t, b))
-         .replace(QUOTE_PDF_RE, (_, p, a, b, q) => quotePdfChipHtml(p, a, b, q))
+    // 旧令牌（[插件:X]/[会话:X]/[@文件:…]/[@引用…]/[@Pj15:…]）彻底废弃：不再解析，按普通文本呈现。
     s = s.replace(/\u0000(\d+)\u0000/g, (_, i) => `<code>${codes[+i]}</code>`)
     return restoreMath(s)
   }
@@ -1170,20 +1342,40 @@ function setConnUp(v) { connUp = v }
   const sessionInWork = (s, workProj) =>
     isTempProjLabel(workProj) ? !!s && s.projectScope === 'global' : !!s && s.projectLabel === workProj
 
-  // 新会话的落项目（唯一真源）：work 模式 = 「在项目中工作」，目标项目恒 = 工作项目（state.workProj）；
-  // 其余情况 = chat 侧栏/初始界面选的 state.newProject（null = 全局）。所有建会话/上传的落项目判定
-  // 都读本函数——写死 state.newProject 的消费点会在 work 模式下漏掉工作项目（会话落到全局）。
-  // 临时项目例外：返回空串（= 全局根），否则新会话带临时项目 label，会从「展示全局会话」的列表里消失。
+  // 新会话的落项目（唯一真源）：底栏项目选择器显式选定的目标（state.newProject，null = 未选）
+  // 优先；未选则回退当前项目 state.workProj（侧栏项目选择器的筛选目标）。所有建会话/上传的
+  // 落项目判定都读本函数。临时项目例外：返回空串（= 全局根），否则新会话带临时项目 label，
+  // 会从「展示全局会话」的列表里消失。
   function newSessionProject() {
-    if (state.sbMode !== 'work' || !state.workProj) return state.newProject
-    return isTempProjLabel(state.workProj) ? '' : state.workProj
+    const label = state.newProject != null ? state.newProject : state.workProj
+    if (!label) return null
+    return isTempProjLabel(label) ? '' : label
+  }
+
+  // 底栏目标项目唯一写口：'' = 显式选「全局（默认）」，与 null = 未选（回退 workProj）区分。
+  function setNewSessionProject(label) {
+    state.newProject = label || ''
+  }
+
+  // 项目列表（唯一定义）：state.projects 的 scope==='project' 组，按该项目最近一次会话时间
+  // 降序（updatedAt，缺省 createdAt）；无会话项目保持 findProjects 枚举序。
+  // 侧栏顶栏选择器与底栏 hero 项目弹层共用本函数，禁止各写一套排序。
+  function sortedProjects() {
+    const at = new Map()
+    for (const s of ALL) {
+      const label = s.projectLabel
+      if (!label) continue
+      const t = s.updatedAt || s.createdAt || 0
+      if (!(at.get(label) >= t)) at.set(label, t)
+    }
+    return (state.projects || [])
+      .filter((g) => g && g.label && g.scope === 'project')
+      .sort((a, b) => (at.get(b.label) || 0) - (at.get(a.label) || 0))
   }
 
   // 手机端（≤720px）：侧栏为全屏抽屉，选择会话后自动收起
   const isMobile = () => window.matchMedia('(max-width: 720px)').matches
-  // 纯触屏设备（iPad/iPhone Safari）：打开弹层时不得程序化聚焦输入框——iOS 会因此弹出系统键盘
-  // （2026-08-28：+ 命令菜单搜索框 / 模型菜单回填输入栏焦点均被识别为文本输入；桌面不受影响，方向键导航保留）
-  const isTouch = () => window.matchMedia('(hover: none) and (pointer: coarse)').matches
+  // 纯触屏判定（isTouch）见 core/device.js：iOS 弹键盘时不得程序化聚焦输入框。
 
 
 const cardBus = (function () {
@@ -1413,8 +1605,8 @@ const cardBus = (function () {
     if (!sourceOpener) return
     const path = typeof d.path === 'string' ? d.path : ''
     if (!path) return
-    if (state.sbMode !== 'work' || !state.workProj || f.label !== state.workProj) {
-      toast('该卡片不属于当前工作项目，已忽略跳转请求')
+    if (!state.workProj || f.label !== state.workProj) {
+      toast('该卡片不属于当前项目，已忽略跳转请求')
       return
     }
     const n = Number(d.line)
@@ -1432,7 +1624,7 @@ const cardBus = (function () {
     if (!sourceMarker) return
     const path = typeof d.path === 'string' ? d.path : ''
     if (!path) return
-    if (state.sbMode !== 'work' || !state.workProj || f.label !== state.workProj) return
+    if (!state.workProj || f.label !== state.workProj) return
     // 归一化：只保留 l0/l1 均为有限数字且 l0<=l1 的条目（1 基行号）；去重/上限 50 由上报侧保证。
     // 每条可带 color（自定义标记色）与 msg（悬停文案）：color 非法/缺省 = 空串 ⇒ 渲染侧回落默认红。
     const marks = (Array.isArray(d.marks) ? d.marks : [])
@@ -1848,6 +2040,15 @@ function setSessionCwd(v) { sessionCwd = v }
         if (typeof ev.session === 'string') {
           if (ev.active) live.compactFlags.set(ev.session, Date.now())
           else live.compactFlags.delete(ev.session)
+          if (ev.session === live.curUuid) refreshSession()
+        }
+      }
+      else if (ev.type === 'retry-state') {
+        // 2026-12-11 空回合重试态：CLI 检出「只有 thinking、无正文无工具调用」的回合并自动重试
+        // → 网关 SSE 群发。Map 按会话存到达时刻（render 侧 2min TTL 防结束时信号丢失），结束即删。
+        if (typeof ev.session === 'string') {
+          if (ev.active) live.retryFlags.set(ev.session, Date.now())
+          else live.retryFlags.delete(ev.session)
           if (ev.session === live.curUuid) refreshSession()
         }
       }
@@ -2568,18 +2769,12 @@ function setLivePorts(p) { liveMsgPort = p.msg; liveUiPort = p.ui; liveStagePort
   // 会话 hash 归一（全长 / 旧短 hash → 列表内规范 hash；查无原样透传，由 renderSession 显示「不存在」）。
   const resolveSessionHash = (h) => { const s = findSession(h); return s ? hashOf(s) : h }
 
-  // chat 模式顶栏（2026-11-28）：work 顶栏同构条（.wk-topbar + .wk-tb-pill）里只渲当前会话标题
-  // 一枚只读胶囊，不参与任何 tab 开合。标题源 = 会话列表（findSession.title，与侧栏行/work 胶囊同源）；
-  // 列表未就绪或标题缺失回落「未命名会话」。显隐归 CSS（chat 会话态 + 会话卡在槽内），本函数只落内容；
-  // work 模式与无会话（首页）清空。列表刷新（renderRecent）与重命名都会回调本函数保持标题即时。
-  function renderChatTopbar() {
-    const box = $('chat-tb-tabs')
-    if (!box) return
-    if (state.sbMode === 'work' || !state.currentHash) { if (box.innerHTML) box.innerHTML = ''; return }
-    const s = findSession(state.currentHash)
-    const title = (s && s.title) || '未命名会话'
-    const html = `<span class="wk-tb-pill chat-tb-title" title="${esc(title)}"><span class="wk-tb-name">${esc(title)}</span></span>`
-    if (box.innerHTML !== html) box.innerHTML = html
+  // 打开侧栏浏览器里的项目预览页（/project/<label> 的替代落点：主区不再渲染预览卡）。
+  function openProjectInBrowser(label) {
+    if (!label) return
+    const url = '/preview/' + encodeURIComponent(label) + '/'
+    const p = cardBus.callCard({ instanceId: 'floria-side-browser' }, 'open', { url, localName: label })
+    if (p && p.catch) p.catch(() => {})
   }
 
   // 启动期预解析当前路由 hash（唯一调用点 = app.js，须在 initWork 之前）：让 initWork→applyPanes 的
@@ -2597,12 +2792,8 @@ function setLivePorts(p) { liveMsgPort = p.msg; liveUiPort = p.ui; liveStagePort
     // 入站语境快照（2026-10-15 注册域隔离 Step2）：state.mgr/state.preview 在本函数内会被清空/改写，
     // 而「这张卡在不在域内」必须按**入站时**的语境判——否则 r.mgr 一旦写进 state.mgr，卡就靠自己的
     // id 认领了自己（自授权），隐藏卡再度可由手敲/残留路由打开。快照后立刻被下面清空的两行作废，
-    // 只在此处读一次。sbMode/workProj 一并带上（work 语境口径）。
-    const ctx0 = { mgr: state.mgr, preview: state.preview, sbMode: state.sbMode, workProj: state.workProj }
-    // work 模式与视图卡（管理/预览）互斥（2026-09-25）：work 主区两栏只在会话卡在场时成立，
-    // 进入 mgr/preview 一律强制回 chat 模式（顶部 tab 高亮、#work-panel 显隐、主区 .work 由
-    // applySbMode 一并落地）。反向（work 里点开管理 tab）由 mgr-tabs 点击走 navigate → 命中此处。
-    if ((r.name === 'mgr' || r.name === 'preview') && state.sbMode === 'work') setSbMode('chat')
+    // 只在此处读一次。workProj 一并带上（项目语境口径）。
+    const ctx0 = { mgr: state.mgr, preview: state.preview, workProj: state.workProj }
     // 任何导航（route 被调用）→ 退出管理视图；管理视图只由 mgr-tab 点击直接 renderMgr 进入，不走 route
     state.mgr = null
     state.preview = null
@@ -2622,8 +2813,10 @@ function setLivePorts(p) { liveMsgPort = p.msg; liveUiPort = p.ui; liveStagePort
     // 未知 hash 原样透传（renderSession 显示「会话不存在」）。
     if (r.name === 'session') r.hash = resolveSessionHash(r.hash)
     state.currentHash = r.name === 'session' ? r.hash : ''
-    renderChatTopbar() // chat 模式：会话标题落顶栏（work 模式空跑清空）
-    syncWorkTabs() // work 模式：把当前路由并入聊天 tab 开放集并重渲顶栏（chat 模式空跑）
+    // 当前会话的项目归属：全局/临时项目会话 = ''（不改变当前项目）。
+    const curSession = r.name === 'session' ? findSession(r.hash) : null
+    state.sessionProject = sessionProjLabel(curSession)
+    syncOpenTabs() // 把当前路由并入聊天 tab 开放集并重渲顶栏
     renderRecent()
     if (r.name === 'home') renderHome()
     // 外部卡（ext:<label>:<id>）先按缓存回填运行时表再渲染卡：EXT 只活在内存里，刷新直进
@@ -2635,9 +2828,11 @@ function setLivePorts(p) { liveMsgPort = p.msg; liveUiPort = p.ui; liveStagePort
     else if (r.name === 'mgr') {
       hydrateExtCardId(r.mgr)
       if (!isCardAllowedInContext(r.mgr, ctx0)) { navigate('#/'); return }
+      state.wkMainTab = 'chat'
+      applyPanes()
       state.mgr = r.mgr; loadMgrView(); renderMgr()
     }
-    else if (r.name === 'preview') { state.preview = r.label; openProjectPreview(r.label, true) }
+    else if (r.name === 'preview') { openProjectInBrowser(r.label) }
     else renderSession(r.hash)
     // 注册域随语境重算（2026-10-15 注册域隔离）：#mgr-tabs 的 EXT 段只在「当前语境 = EXT 所属项目」
     // （chat 语境 = 预览路由 state.preview / 正在看其 ext 卡 state.mgr）时进表——离开预览后 EXT 内存表
@@ -2645,6 +2840,7 @@ function setLivePorts(p) { liveMsgPort = p.msg; liveUiPort = p.ui; liveStagePort
     // 须落在 state.mgr / state.preview 定值之后（上面分支），并随后重落高亮（重渲可能重建按钮节点）。
     renderMgrTabs()
     syncMgrTabs()
+    syncSideBrowserScope({ forceShow: r.name === 'preview' }) // 管理卡 / 插件页 / 空态隐藏侧栏浏览器，仅在会话卡与编辑卡共存
   }
 
   // 同步管理 tab 高亮（route/renderRecent 前调用）
@@ -2770,7 +2966,7 @@ function setLivePorts(p) { liveMsgPort = p.msg; liveUiPort = p.ui; liveStagePort
     renderSummary(null) // 无会话文件快照：隐藏摘要钮
   }
 
-  // 会话卡离场钩子（session-card.js 的 deactivate 契约；registry.openCard 切异卡时调用，preview-card
+  // 会话卡离场钩子（session-card.js 的 deactivate 契约；registry.openCard 切异卡时调用，管理卡
   // 硬进入分支经 registry.deactivateCard('session') 显式调用）——停实时计时 → 拆 stage 占位 →
   // 清全局槽 → 复位 currentHash。**仅此一处合成**：离开会话视图的清单不再散落各入口（三次同根
   // 复发教训：就地补清单必漏下一个入口）。
@@ -2779,6 +2975,7 @@ function setLivePorts(p) { liveMsgPort = p.msg; liveUiPort = p.ui; liveStagePort
     stageRelease()
     clearSessionSlots()
     state.currentHash = ''
+    state.sessionProject = '' // 与 currentHash 同清：离场后 side-browser 等仍读该槽
   }
 
   function renderHome() {
@@ -2786,7 +2983,9 @@ function setLivePorts(p) { liveMsgPort = p.msg; liveUiPort = p.ui; liveStagePort
     setTurnLive(false); syncGwSend() // 2026-09-04 打断按钮：离开会话还原发送键
     stageRelease()
     state.currentHash = ''
-    renderChatTopbar() // 首页无会话标题：清空顶栏内容（壳随 .in-session 一并隐藏）
+    state.sessionProject = ''
+    state.wkMainTab = 'chat'
+    applyPanes() // 首页 = 聊天态，文件/插件页让位
     messagesEl.innerHTML = ''
     clearSessionSlots() // 回首页（空态）同样清「当前会话」全局槽（不变量见上）
     setPendingUserMsgs(pendingUserMsgs.filter((p) => p.hash)) // 首页无事务归属：丢弃 hash='' 残留项（防主张气泡飘上空态）
@@ -2799,9 +2998,6 @@ function setLivePorts(p) { liveMsgPort = p.msg; liveUiPort = p.ui; liveStagePort
   }
 
   function renderSession(hash) {
-    // work 模式不变量（判定点见 sidebar/work.js workScopeOk）：助手栏只显示工作项目的会话——
-    // 直接打开别的项目/全局的会话路径（含刷新恢复）时退回工作项目的新对话空态，与切模式/切项目同一条。
-    if (!workScopeOk(hash)) { navigate('#/'); return }
     stopLiveFoldTimer()
     setTurnLive(false); syncGwSend() // 2026-09-04 打断按钮：切会话先复位，busy 会话由下方 syncTurnLive 按实况恢复
     // 切换会话：丢空态（hash=null）乐观项；各会话 pending 保留（2026-08-29 用户反馈
@@ -2828,13 +3024,15 @@ function setLivePorts(p) { liveMsgPort = p.msg; liveUiPort = p.ui; liveStagePort
     applySessionEffort(undefined)
     stageRelease()
     clearTakeover() // 切换会话：清掉残留的提问/审批 takeover（输入栏恢复）
-    closeProjPop() // 切换会话：项目选择器弹层一并收起（初始界面专属件）
-    renderProjSeat() // 会话态：工作文件夹标识按当前会话项目重渲（锁定只读）
+    closeHdrPop() // 切换会话：顶栏项目弹层收起
     openCard('session') // 整卡换回会话卡（须先于 flipInput：隐藏卡的矩形为零，FLIP 会退化成硬切）
     flipInput(false) // 输入栏移回会话卡沉底（FLIP 像素级补间）
     const s = findSession(hash)
     state.currentHash = hash
-    renderChatTopbar() // 会话标题落顶栏（route 之外的直接调用入口同样补渲）
+    // sessionProject 已由 route() 按入站 hash 落定（见上），此处不重复派生。
+    renderProjSeat() // 会话态：底栏显示本会话所属项目
+    state.wkMainTab = 'chat'
+    applyPanes() // 会话态 = 聊天页；顶栏随开放集重渲
     sendSubscribe() // 2026-08-30 pending 重放：切会话即订阅 → 网关回放该会话未决审批/提问（补弹交互卡）
     if (!s) {
       // 2026-08-30 刷新直进 /session/<hash>：token 门未过时会话列表未拉（loadSessions 空跑），
@@ -3116,6 +3314,10 @@ function setLastNavHash(v) { lastNavHash = v }
     // （TTL 5min 防 compact_end 丢失卡死）；结束回退思考态逻辑。显式实证，先于工具在飞取证。
     const cfTs = live.compactFlags.get(live.curUuid)
     if (s.lastStep === 'compact' || (cfTs && now - cfTs < 300000)) return 'compact'
+    // 空回合重试态（2026-12-11）：CLI 检出「只有 thinking、无正文无工具调用」的回合并自动重试，
+    // 经 retry-state 显式上报；与压缩同档的实证状态，先于工具在飞取证。2min TTL 防结束信号丢失。
+    const rtTs = live.retryFlags ? live.retryFlags.get(live.curUuid) : 0
+    if (rtTs && now - rtTs < 120000) return 'retry'
     if (s.pendingTools.length > 0) {
       const beatAt = live.curUuid ? (live.turnBeat.get(live.curUuid) || 0) : 0
       const turnStart = (s.user && s.user.timestamp) || s.startTs || 0
@@ -3134,6 +3336,7 @@ function setLastNavHash(v) { lastNavHash = v }
   // 「正在运行：<工具>」拼成一句，仍用「并思考/并生成」短词；缺省回落既有文案。
   function vacuumLabel(mode, join, spinLabel) {
     if (mode === 'compact') return join ? '并压缩中' : '正在压缩会话中……'
+    if (mode === 'retry') return join ? '并重试' : '模型空回合，正在重试……'
     if (join) return mode === 'generating' ? '并生成' : '并思考'
     if (spinLabel) return spinLabel + '…'
     return mode === 'generating' ? '正在生成' : '正在思考'
@@ -3327,7 +3530,7 @@ function setLastNavHash(v) { lastNavHash = v }
     btn.textContent = open ? '收起' : `全部 ${total} 个文件`
   })
 
-  // 变更卡文件行（或单文件标题行）点击 → chat 模式经侧边浏览器打开「编辑标签页」；work 模式走 work 卡。
+  // 变更卡文件行（或单文件标题行）点击 → 侧边浏览器「编辑标签页」打开本轮改动。
   // data-chg-abs 是改动记录的原始路径（绝对或相对启动根），优先用它；缺失时回退展示路径（按当前项目解析）。
   function runChangedFile(el) {
     const raw = el.dataset.chgAbs || el.dataset.chgPath
@@ -3434,7 +3637,7 @@ function setLastNavHash(v) { lastNavHash = v }
     }
     // raw 是已转义的令牌原文：先还原再走唯一的序列化口（文件 = Markdown 行内链接，目录 = 令牌），避免二次转义
     const p = unescapeMentionPath(raw)
-    composerAppendToken(ptype === 'dir' ? mentionPathToken(p, 'dir') : fileLinkMarkdown(p))
+    composerAppendToken(ptype === 'dir' ? dirLink(p) : fileLinkMarkdown(p))
     composerFocus()
   }
   function openChipMenu(chip, x, y) {
@@ -3444,11 +3647,10 @@ function setLastNavHash(v) { lastNavHash = v }
     const pop = document.createElement('div')
     pop.className = 'row-menu-pop'
     pop.innerHTML = CHIP_MENU_ITEMS.map((it) => `<button type="button" class="rm-item" data-a="${it.a}">${esc(it.label)}</button>`).join('')
-    document.body.appendChild(pop)
+    popLayer().appendChild(pop)
     const w = pop.offsetWidth
     const h = pop.offsetHeight
-    const vv = window.visualViewport
-    const viewBottom = vv ? vv.offsetTop + vv.height : window.innerHeight
+    const viewBottom = viewportBottom()
     pop.style.left = Math.round(Math.max(8, Math.min(x, window.innerWidth - w - 8))) + 'px'
     pop.style.top = Math.round(Math.max(8, Math.min(y, viewBottom - h - 8))) + 'px'
     pop.addEventListener('mousedown', (e) => e.stopPropagation())
@@ -3603,10 +3805,8 @@ function setLastNavHash(v) { lastNavHash = v }
     // 消息裸文本（用户实测 [Image #5] [Image #6] [Image #7]）。对应图片本体由 userImgsHtml 依图片块
     // imageId（无图片块时回落文本占位）另行渲染，与剥除无关、不重影。
     txt = txt.replace(/\s*\[Image #\d+\]/g, '')
-    // 文件占位（2026-09-12 文件上传）：[文件:<绝对路径>] 剥出渲染成文件卡片（userFilesHtml）
-    txt = txt.replace(/\s*\[文件:[^\]]*\]/g, '')
-    // 引用原文块 → 锚点胶囊 + 原文引用块（2026-10-21：原文照样显示，不再剥掉）
-    txt = quoteBodiesAsMarkdown(txt)
+    // 上传文件已是正文里的 md 链接（文件 chip 由 mdHtml 渲染），无独立占位可剥。
+    // 引用块（锚点链接 + `> 原文`）同样由 mdHtml 直接渲染，无需折叠。
     const hasImg = m.blocks.some((b) => b.kind === 'image')
     return mdHtml(hasImg && !ids.length && !txt.trim() ? '[图片]' : txt)
   }
@@ -3645,29 +3845,7 @@ function setLastNavHash(v) { lastNavHash = v }
     return `<div class="msg-imgs">${imgs}</div>`
   }
 
-  // 文件卡片（2026-09-12 文件上传，用户定案「像图片一样有对应的 UI」）：与图片同构——消息文本里
-  // 的 [文件:<落盘绝对路径>] 占位剥出渲染成气泡外下方文件卡片（图标+文件名，title=完整路径，
-  // 点击复制路径供粘贴他用）。文件落 file-cache/<会话id>/（与粘贴图片同目录，随会话清理），
-  // 卡片形态与图片的 404/裸文本回落不共用。
-  function fileCardsHtml(paths) {
-    const cards = paths.map((p) => {
-      const name = String(p).replace(/[\\/]+$/, '').split(/[\\/]/).pop() || p
-      return `<span class="msg-file" role="button" data-path="${esc(p)}" title="${esc(p)}">${fileIcon(name)}<span class="mf-name">${esc(name)}</span></span>`
-    }).join('')
-    return `<div class="msg-files">${cards}</div>`
-  }
-  function userFilesHtml(m) {
-    const txt = m.blocks.filter((b) => b.kind === 'text').map((b) => b.text).join('')
-    const paths = []
-    txt.replace(/\[文件:([^\]]+)\]/g, (_, p) => { paths.push(p.trim()); return '' })
-    return paths.length ? fileCardsHtml(paths) : ''
-  }
-  // 文件卡片点击 = 复制落盘路径（事件委托，innerHTML 重建不受影响）
-  document.addEventListener('click', (e) => {
-    const c = e.target && e.target.closest ? e.target.closest('.msg-file') : null
-    if (!c || !messagesEl.contains(c)) return
-    writeClipboard(c.dataset.path || '').then((ok) => toast(ok ? '已复制路径' : '复制失败'))
-  })
+  // 文件卡片已退役：上传文件以上传时插入的 md 链接随消息上行，渲染为文件 chip。
 
   // 大图预览 lightbox（2026-08-30 用户定案：单击缩略图看大图）：单例覆盖层，
   // src 复用缩略图同 URL（网关 Cache-Control private 1d，字节已缓存零请求）；
@@ -3837,6 +4015,75 @@ function setLastNavHash(v) { lastNavHash = v }
     try { return exec('copy') } catch { return false } finally { el.remove() }
   }
 
+  // ---------- 会话 token 用量胶囊（2026-11-28 dsh UsagePill/StatsPills 形态；2026-12-09 自 inputbar/ctx-meter.js 迁入）----------
+  // 数据 = CLI usage-state 快照的 usage 字段：会话累计 billedInput（未缓存输入+缓存读取+缓存写入）
+  // + 输出；缓存命中率 = 缓存读取 / billedInput（dsh StatsPills 契约，单源在 CLI）。
+  // 无 token 活动（total<=0）→ hidden（与 dsh 隐藏口径一致）。
+  const um = { data: null, open: false }
+
+  function usageHitText(hit) {
+    if (hit == null || !Number.isFinite(Number(hit))) return ''
+    const n = Math.round(Number(hit) * 10) / 10
+    return ' · 缓存命中 ' + (Number.isInteger(n) ? String(n) : n.toFixed(1)) + '%'
+  }
+
+  // 成本展示：CLI 已按 /cost 同口径算好 label（¥/$ + 位数规则），web 只排版不重算价格。
+  // 无成本字段（旧快照）= 不显示，兼容旧网关/旧 CLI。
+  function usageCostLabel(u) {
+    const c = u && u.cost
+    if (!c || typeof c.label !== 'string' || !c.label) return ''
+    if (c.unpriced && !(Number(c.usd) > 0)) return '未定价'
+    return c.label
+  }
+
+  function usagePanelHtml(u) {
+    const costLabel = usageCostLabel(u)
+    const costNote = u.cost && u.cost.unpriced && Number(u.cost.usd) > 0 ? ' · 含未定价模型' : ''
+    const rows = [
+      ['Token 用量', fmtTok(u.total) + ' tok'],
+      ['缓存命中', u.cacheHit == null ? '—' : (Math.round(Number(u.cacheHit) * 10) / 10) + '%'],
+      ['未缓存输入', fmtTok(u.input) + ' tok'],
+      ['缓存读取', fmtTok(u.cacheRead) + ' tok'],
+      ['缓存写入', fmtTok(u.cacheWrite) + ' tok'],
+      ['输出', fmtTok(u.output) + ' tok'],
+    ]
+      .concat(costLabel ? [['总消费', costLabel + costNote]] : [])
+      .map(([k, v]) => '<div class="um-row"><span class="um-k">' + k + '</span><span class="um-v">' + esc(v) + '</span></div>')
+      .join('')
+    return '<div class="um-head"><span class="um-title">' + ICON_USAGE + '会话用量</span>' +
+      '<span class="um-total">' + fmtTok(u.total) + ' tok</span></div>' +
+      '<div class="um-rows">' + rows + '</div>'
+  }
+
+  function renderUsageMeter(u) {
+    um.data = u && typeof u === 'object' ? u : null
+    const total = um.data ? Number(um.data.total) || 0 : 0
+    if (!um.data || total <= 0) {
+      usageMeterEl.hidden = true
+      um.open = false
+      usagePanelEl.hidden = true
+      usageBtnEl.setAttribute('aria-expanded', 'false')
+      return
+    }
+    const text = fmtUsage(total) + ' tok' + usageHitText(um.data.cacheHit)
+    const costLabel = usageCostLabel(um.data)
+    usageBtnEl.innerHTML = '<span class="um-ico">' + ICON_USAGE + '</span>' +
+      '<span class="um-txt">' + text + '</span>' +
+      (costLabel ? '<span class="um-cost">' + esc(costLabel) + '</span>' : '')
+    usageBtnEl.title = '会话 token 用量：' + text + (costLabel ? ' · 总消费 ' + costLabel : '')
+    usageBtnEl.setAttribute('aria-label', usageBtnEl.title)
+    usagePanelEl.innerHTML = usagePanelHtml(um.data)
+    usageMeterEl.hidden = false
+    if (um.open) usagePanelEl.hidden = false
+  }
+
+  function setUsageOpen(open) {
+    um.open = open
+    usagePanelEl.hidden = !open
+    usageBtnEl.setAttribute('aria-expanded', open ? 'true' : 'false')
+  }
+  function closeUsageMeter() { if (um.open) setUsageOpen(false) }
+
   function thinkRowHtml(text, running) {
     const t = String(text || '')
     if (!t.trim()) return ''
@@ -3901,7 +4148,7 @@ function setLastNavHash(v) { lastNavHash = v }
         const gbody = userBodyHtml(g.m)
         out.splice(Math.min(g.pos, out.length), 0, {
           kind: 'guide', gi,
-          html: `<div class="msg user" data-m="${s.key}" data-t="g${gi}"${g.i != null ? ` data-g="${g.i}"` : ''}>${whoHtml(g.m)}${gbody ? `<div class="body md-scope">${gbody}</div>` : ''}${userImgsHtml(g.m)}${userFilesHtml(g.m)}</div>`, // 引导气泡不带复制按钮（用户 2026-08-30 定案）；纯图无文本不出空气泡（2026-09-07 空气炮根修）
+          html: `<div class="msg user" data-m="${s.key}" data-t="g${gi}"${g.i != null ? ` data-g="${g.i}"` : ''}>${whoHtml(g.m)}${gbody ? `<div class="body md-scope">${gbody}</div>` : ''}${userImgsHtml(g.m)}</div>`, // 引导气泡不带复制按钮（用户 2026-08-30 定案）；纯图无文本不出空气泡（2026-09-07 空气炮根修）
         })
       }
       return out
@@ -3974,7 +4221,7 @@ function setLastNavHash(v) { lastNavHash = v }
         // 纯图消息（文本剥 [Image #N] 占位后为空）不出 .body 空气泡，复制按钮同去（无文本可复制；
         // 乐观气泡同构同去防接管帧形态跳变）——2026-09-07 空气炮根修
         const ubody = userBodyHtml(m)
-        segHtml += `<div class="msg user" data-m="${s.key}" data-t="u">${whoHtml(m)}${ubody ? `<div class="body md-scope">${ubody}</div>` : ''}${userImgsHtml(m)}${userFilesHtml(m)}${ubody ? `<div class="msg-actions"><button class="msg-copy" title="复制" aria-label="复制">${ICON_COPY}</button></div>` : ''}</div>`
+        segHtml += `<div class="msg user" data-m="${s.key}" data-t="u">${whoHtml(m)}${ubody ? `<div class="body md-scope">${ubody}</div>` : ''}${userImgsHtml(m)}${ubody ? `<div class="msg-actions"><button class="msg-copy" title="复制" aria-label="复制">${ICON_COPY}</button></div>` : ''}</div>`
         lastNode = { key: s.key, type: 'u' }
       }
 
@@ -4414,11 +4661,11 @@ function setLastNavHash(v) { lastNavHash = v }
   // 新建文件 = work 同款四项菜单（创建文件/文件夹、上传文件/文件夹，落项目根）；插件 = 当前会话所属
   // 项目（全局会话取工作区根）的已安装插件/技能清单，点击任一项加入摘要插件清单（停用项同样可点，
   // 按 @ 点名同路径在后续回合热启用）。
-  // 浮窗挂 body + fixed 定位：摘要面板自身 overflow 会裁切，锚点取「+」按钮矩形。
+  // 浮窗挂弹窗层 + fixed 定位：摘要面板自身 overflow 会裁切，锚点取「+」按钮矩形。
   const addPop = document.createElement('div')
   addPop.className = 'summary-add-pop'
   addPop.hidden = true
-  document.body.appendChild(addPop)
+  popLayer().appendChild(addPop)
   let addPopFor = ''
 
   function closeAddPop() {
@@ -4833,7 +5080,6 @@ function setLastNavHash(v) { lastNavHash = v }
     applyPanelOpen(open, !!(opt && opt.pin)) // 状态落地唯一核（engine/panel.js）：钉住态 + 可见态 + #sidebar.open + 调宽复位
     // 展开/折叠侧栏时关闭相关弹层
     bubblePop.classList.remove('show')
-    $('organize-pop').classList.remove('show')
     if (!open) { closeRowMenu(); peekClear() } // 不变量：侧栏收起 ⇒ 挂在它里面的行浮窗/延展层一并收
     // （2026-10-14 待办 5：视图浮层退役，原 syncPaneRows 行状态链删除）
   }
@@ -4890,7 +5136,7 @@ function setLastNavHash(v) { lastNavHash = v }
       ? state.wkPins.filter((h) => h !== hash)
       : state.wkPins.concat(hash)
     savePins()
-    renderWorkBody() // 列表唯一渲染出口（work-files.js）：重排 + 图钉标记一次落地
+    renderRecent() // 最近列表唯一渲染出口：重排 + 图钉标记一次落地
     toast(isPinned(hash) ? '已置顶' : '已取消置顶')
   }
 
@@ -4902,6 +5148,8 @@ function setLastNavHash(v) { lastNavHash = v }
     // 平铺时项目会话混在根会话里，用短编号（Pj16）标识所属项目；项目文件夹视图已有文件夹名，不重复显示。
     // 临时项目（根级时间戳任务区）的会话按全局根对待，不出项目标签（sessionProjLabel 归一）。
     const pl = sessionProjLabel(s)
+    // 项目标签仅标识所属项目（2026-12-08 用户定案）：筛选只由左上角项目选择器触发，
+    // 侧栏选会话（含标签所在行）不改筛选。
     const projTag = showProj && pl
       ? `<span class="w-tag" title="${esc(pl)}">${esc(projIdOf(pl))}</span>` : ''
     // 2026-09-26 行操作入口 = 右键（桌面）/ 长按（触屏）唤出浮窗，三点按钮已删除（见 openRowMenu）
@@ -4912,15 +5160,8 @@ function setLastNavHash(v) { lastNavHash = v }
       <span class="dot${dotCls}"></span><span class="title">${esc(s.title)}</span>${projTag}${pinIco}</button>`
   }
 
-  // ---------- 真触屏判定（2026-09-05）：iPadOS Safari 桌面模式报 hover:hover+pointer:fine（与 macOS
-  // 全同），CSS @media 骗不过 → 「hover 才显」规则（folder-add 等）在 iPad 上生效，
-  // 触发 iOS「hover 改变布局 → 首击只应用 hover 吞 click」双击（笔按钮实测首击选中二击才跳转）。
-  // 判定 = hover:none（手机）或 MacIntel+多点触控（iPad，与 deviceHint 同式）→ body.touch，
-  // CSS 对触屏恒显这些元素（见 styles.css body.touch 段），hover 展开同步禁用。
-  const IS_TOUCH_DEVICE =
-    matchMedia('(hover: none)').matches ||
-    (navigator.platform === 'MacIntel' && navigator.maxTouchPoints > 1)
-  if (IS_TOUCH_DEVICE) document.body.classList.add('touch')
+  // 真触屏判定（IS_TOUCH_DEVICE / body.touch）见 core/device.js：iPad 桌面模式谎报 hover:hover，
+  // CSS @media 骗不过，须由 body.touch 恒显「hover 才显」元素。
 
   // ---------- 行标题展开：桌面横向延展 / 触屏长按换行（2026-10-21）----------
   // 桌面 hover = body 下挂一份 fixed 克隆（.row-peek，pointer-events:none）：真实行始终留在列表流中，
@@ -4968,7 +5209,7 @@ function setLastNavHash(v) { lastNavHash = v }
     }
     c.style.minWidth = Math.round(r.width) + 'px'
     c.style.maxWidth = Math.max(120, window.innerWidth - r.left - 8) + 'px'
-    document.body.appendChild(c)
+    popLayer().appendChild(c)
     peekEl = c
     peekSrc = el
   }
@@ -5039,34 +5280,26 @@ function setLastNavHash(v) { lastNavHash = v }
     expandBindRoot(expandRoot || bodyEl)
   }
 
-  // ---------- 会话行协议（2026-10-15 统一 Chat/Work 会话行生命周期）----------
-  // `.sess-item` 在 chat 侧栏（#recent-body / 项目管理卡列表）与 work 下沉区（#wk-body 里的 .wk-chats）
-  // 各渲一份，**行 HTML 本来就是同一份实现（itemHtml）**——行为也必须同源。回归根因：work 侧只在
-  // #wk-body 容器上委托了一段「改 wkMainTab/wkAssist + navigate」，既没接本文件的点击语义（reLiftHash
-  // 恢复展开 / 移动端收侧栏），也没接 hover 展开 ⇒ 同一行两模式表现分叉（展开不一致 / 选中滞后 / 点了
-  // 像没反应）。协议两个出口，谁拥有行谁接线：
+  // ---------- 会话行协议 ----------
+  // `.sess-item` 在「最近」列表与项目列表各渲一份，**行 HTML 本来就是同一份实现（itemHtml）**——行为
+  // 也必须同源。协议两个出口，谁拥有行谁接线：
   //   activateSession(hash, { source })  —— 会话激活唯一口
   //   bindSessionRows(root, { source })  —— 行行为唯一接线口（点击 → activateSession + hover 展开）
   // 接线点 = 行节点**新建后**（innerHTML 重写分支里）：chat 侧 renderList/renderProject（mgr.js）/
-  // work 侧 renderWorkBody（work-files.js）。
+  // 文件分区的 renderFileSection（work-files.js）。
 
-  // 会话激活唯一口。source='work' 才落 work 页面态（顶栏胶囊 + 聊天栏顶上来）——那是「在下沉区点行」
-  // 的语义；chat 侧栏点行不该改 work 布局。导航 / 移动端收侧栏两模式一致。
-  function activateSession(hash, opts = {}) {
+  // 会话激活唯一口：点会话 = 顶栏占一枚胶囊 + 聊天态顶上来。导航 / 移动端收侧栏同链。
+  function activateSession(hash) {
     if (!hash) return
-    if (opts.source === 'work') {
-      wkEnsureTab(hash) // 显式打开一个会话 = 顶栏占一枚胶囊
-      // 点会话 = 明确要看这个会话：聊天 tab 顶上来（否则文件 tab 占着格，看着像「点了没反应」）
-      state.wkMainTab = 'chat'
-      state.wkAssist = true
-      state.wkAssistMode = 'side'
-    }
+    wkEnsureTab(hash)
+    state.wkMainTab = 'chat'
     // 已在该会话内：不 navigate（route→ 重建整列换节点，展开态随旧节点消亡，需按 hash 恢复）
     if (hash !== state.currentHash) {
       reLiftHash = hash // 重建后恢复被点行展开（新节点 :hover 不恢复）
       navigate('#/' + encodeURIComponent(hash))
     }
-    if (opts.source === 'work') { applyPanes(); saveWork() } // 新胶囊 + active 落地
+    applyPanes() // 新胶囊 + active 落地
+    saveWork()
     if (isMobile()) setPanel(false)
   }
 
@@ -5074,6 +5307,7 @@ function setLastNavHash(v) { lastNavHash = v }
   // 多份监听。opts.root = 行所在滚动容器（滚轮关闭行浮窗的监听挂它）；缺省 #recent-body。
   function bindSessionRows(root, opts = {}) {
     if (!root) return
+    // 行点击唯一去向 = 进入该会话；不改当前项目（筛选只由左上角项目选择器触发）。
     root.querySelectorAll('.sess-item').forEach((b) =>
       b.addEventListener('click', () => activateSession(b.dataset.hash, opts)))
     bindSessExpand(root, opts.root || bodyEl)
@@ -5120,11 +5354,10 @@ function setLastNavHash(v) { lastNavHash = v }
           `${it.icon || ''}<span>${esc(it.label)}</span></button>`,
       )
       .join('')
-    // 宿主恒为 document.body（2026-11-30）：#sidebar 自带 stacking context（position+z-index），
-    // 菜单挂其内时 z-index 只在侧栏内生效，永远压不过 body 上的行浮起克隆 .row-peek ⇒ 改为同层比较
-    // （.row-menu-pop z-index 90 > .row-peek 70）。指针离开侧栏时由上方 mouseleave 监听看 rowMenuPop
-    // 跳过收起，悬停/点击菜单不再连带关侧栏。
-    const host = document.body
+    // 宿主恒为弹窗层 #pop-layer（2026-12-10 用户定案：全部浮动弹层集中一层，次高层）。
+    // 不再挂 #sidebar：侧栏自带 stacking context（position+z-index），菜单挂其内会被封在侧栏层内。
+    // 指针离开侧栏时由上方 mouseleave 监听看 rowMenuPop 跳过收起，悬停/点击菜单不再连带关侧栏。
+    const host = popLayer()
     host.appendChild(pop)
     // 期望落点 = 行左下（长按）/ 指针右下（右键），越界翻折回视口内
     const r = rowEl ? rowEl.getBoundingClientRect() : null
@@ -5133,8 +5366,7 @@ function setLastNavHash(v) { lastNavHash = v }
     const w = pop.offsetWidth
     const h = pop.offsetHeight
     // 越界下限取**可视**视口底（键盘上沿）：innerHeight 是布局视口，键盘在场不缩，按它 clamp 会落进键盘后。
-    const vv = window.visualViewport
-    const viewBottom = vv ? vv.offsetTop + vv.height : window.innerHeight
+    const viewBottom = viewportBottom()
     lx = Math.max(8, Math.min(lx, window.innerWidth - w - 8))
     ly = Math.max(8, Math.min(ly, viewBottom - h - 8))
     pop.style.left = Math.round(lx) + 'px'
@@ -5168,7 +5400,7 @@ function setLastNavHash(v) { lastNavHash = v }
     if (rowMenuTouch) peekClear() // 长按的延展与浮窗同生同灭（桌面 hover 克隆仍由 mouseleave 管理）
   }
   // 列表重建后恢复：浮窗锚定的旧节点已被换掉（innerHTML 重渲），按 (行源, 行标识) 找新节点补展开。
-  // 由各列表的渲染出口在重渲后调用（recent.js renderRecent / work.js renderWorkBody）。
+  // 由各列表的渲染出口在重渲后调用（recent.js renderRecent / work-files.js renderFileSection）。
   function reliftRowMenu() {
     if (!rowMenuPop || !rowMenuTouch || !rowMenuSrc || rowMenuKey == null) return
     const el = [...document.querySelectorAll(rowMenuSrc.sel)].find((x) => rowMenuSrc.key(x) === rowMenuKey)
@@ -5273,7 +5505,8 @@ function setLastNavHash(v) { lastNavHash = v }
   registerRowMenu({
     sel: '.sess-item',
     key: (el) => el.dataset.hash || null,
-    ...sessionRowMenuSpec((el) => el.dataset.hash, (el) => !!el.closest('#wk-body')),
+    // 置顶只属于侧栏会话行（含项目列表）；顶栏会话 tab 的弹窗不提供置顶。
+    ...sessionRowMenuSpec((el) => el.dataset.hash, (el) => !el.closest('#chat-tb-tabs')),
   })
 
   // ---------- 关闭会话（2026-09-04 三点浮窗新增：语义 = CLI 两次 Ctrl+C）----------
@@ -5482,7 +5715,6 @@ function setLastNavHash(v) { lastNavHash = v }
     const prevTop = bodyEl.scrollTop
     bodyEl.innerHTML = ''
     modeTabsEl.classList.toggle('hidden', state.mode !== 'project')
-    recentLabel.textContent = state.mode === 'list' ? '最近' : '最近对话'
     if (state.mode === 'list') renderList()
     else renderProject()
     bodyEl.querySelectorAll('.sess-item, .folder').forEach((el) => {
@@ -5498,11 +5730,11 @@ function setLastNavHash(v) { lastNavHash = v }
     reliftAfterRebuild(bodyEl, prevExpand)
     renderBubble()
     renderSearch()
-    renderChatTopbar() // 列表每拍刷新：chat 顶栏标题跟会话列表同源对账（重命名/自动标题即时跟上）
+    renderTopbar() // 列表每拍刷新：顶栏胶囊标题跟会话列表同源对账（重命名/自动标题即时跟上）
   }
 
-  // 列表重建后的统一恢复出口（chat 侧栏 renderRecent / work 下沉区 renderWorkBody 共用；root = 该列表
-  // 的滚动容器，prevExpand = 重建前的展开快照，仅 chat 侧提供）。四条线索：
+  // 列表重建后的统一恢复出口（recent.js renderRecent / work-files.js renderFileSection 共用；root = 该
+  // 列表的滚动容器，prevExpand = 重建前的展开快照，仅「最近」提供）。四条线索：
   // ① 触屏长按菜单开着 → 按菜单行标识重新展开（浮窗挂 body 下不受重建影响，行节点需重挂）；
   // ② 触屏点击钉住的延展（peekPin）→ 按 (sel, dataset 键, 值) 找回新节点重开克隆（点击先于 click 导航，
   //    旧节点在重建时已脱离文档，不能在 click 里补）；
@@ -5614,10 +5846,19 @@ function setFirstSendHash(v) { firstSendHash = v }
     openCard(state.mgr)
   }
 
+  // 置顶排序：命中 state.wkPins 的会话恒排在前面，组内仍按 sessCmp。
+  const pinRank = (s) => (state.wkPins.includes(hashOf(s)) ? 0 : 1)
+
+  // 项目筛选：选中项目只列该项目会话；全局（workProj = ''）不筛，列全部。
+  const inWorkScope = (s) => !state.workProj || sessionInWork(s, state.workProj)
+
   function renderList() {
     const box = document.createElement('div')
     // 2026-08-25「在一个列表中」堆叠视图：项目会话显示所属项目短编号气泡（Pj16），根会话无气泡
-    box.innerHTML = sorted().map((s) => itemHtml(s, true)).join('')
+    const rows = sorted().filter(inWorkScope).sort((a, b) => pinRank(a) - pinRank(b))
+    box.innerHTML = rows.length
+      ? rows.map((s) => itemHtml(s, true, true)).join('')
+      : `<div class="no-hit" style="padding:10px">${state.workProj ? '该项目暂无会话' : '暂无会话'}</div>`
     bindSessionRows(box)
     bodyEl.appendChild(box)
   }
@@ -5643,13 +5884,13 @@ function setFirstSendHash(v) { firstSendHash = v }
       const box = document.createElement('div')
       box.innerHTML = labels
         .map((label) => {
-          const chats = [...byProject[label]].sort(sessCmp)
+          const chats = [...byProject[label]].sort((a, b) => pinRank(a) - pinRank(b) || sessCmp(a, b))
           // 2026-08-24 项目新建会话：项目文件夹行 + 按钮 → 在指定项目下新建 web 会话
           // （与「笔」新建会话并存，两者指向不同 exe——见 newWebSession 注释）
           return `<div class="folder" data-f="${esc(label)}"><button class="folder-head">
             <span class="chev">▶</span><span class="ficon">${I.folder}</span><span class="fname">${esc(label)}</span>
             <span class="fcount">${chats.length}</span>
-            <span class="folder-add" role="button" tabindex="-1" title="在 ${esc(label)} 新建会话">${I.dshPlus}</span></button><div class="folder-body">${chats.map(itemHtml).join('')}</div></div>`
+            <span class="folder-add" role="button" tabindex="-1" title="在 ${esc(label)} 新建会话">${I.dshPlus}</span></button><div class="folder-body">${chats.map((s) => itemHtml(s, false, true)).join('')}</div></div>`
         })
         .join('')
       box.querySelectorAll('.folder-head').forEach((h) => h.addEventListener('click', () => h.parentElement.classList.toggle('open')))
@@ -5661,7 +5902,8 @@ function setFirstSendHash(v) { firstSendHash = v }
           e.stopPropagation()
           const f = a.closest('.folder')
           if (f && f.dataset.f) {
-            state.newProject = f.dataset.f
+            // 只定新会话目标项目（同底栏语义），不切 workProj——筛选只由左上角项目选择器触发。
+            setNewSessionProject(f.dataset.f)
             navigate('#/')
             if (isMobile()) setPanel(false)
           }
@@ -5680,7 +5922,8 @@ function setFirstSendHash(v) { firstSendHash = v }
 
   // ---------- 气泡弹层 ----------
   function renderBubble() {
-    bubblePop.innerHTML = '<div class="b-head">最近会话</div>' + sorted().slice(0, 5).map(itemHtml).join('')
+    const rows = sorted().filter((s) => !state.workProj || sessionInWork(s, state.workProj))
+    bubblePop.innerHTML = '<div class="b-head">最近会话</div>' + rows.slice(0, 5).map(itemHtml).join('')
     bubblePop.querySelectorAll('.sess-item').forEach((b) =>
       b.addEventListener('click', () => {
         navigate('#/' + encodeURIComponent(b.dataset.hash))
@@ -5691,17 +5934,15 @@ function setFirstSendHash(v) { firstSendHash = v }
   }
 
   // ---------- 搜索覆盖层 ----------
-  // 2026-10-08 双模式同构（用户定案）：顶栏 🔍 两模式同一个 #panel-search → 本覆盖层，只是**内容按模式限**——
-  // chat = 全部会话；work = 限到当前工作项目（state.workProj），既列该项目的会话、也列该项目的文件
-  // （点文件 = openWorkFile 进编辑区）。弹窗本体（#search-overlay / renderSearch）两模式共用一份，不另起。
-  const searchInWork = () => state.sbMode === 'work' && !!state.workProj
+  // 顶栏 🔍 → 本覆盖层：全部会话 + 当前项目文件（点文件 = openWorkFile 进编辑区）。
+  // 弹窗本体（#search-overlay / renderSearch）只有一份实现。
   function openSearch() {
     overlay.classList.add('show')
     sInput.value = ''
-    sInput.placeholder = searchInWork() ? '搜索项目内的会话与文件…' : '搜索全部对话…'
+    sInput.placeholder = state.workProj ? '搜索全部对话与当前项目文件…' : '搜索全部对话…'
     renderSearch()
-    // work：文件面的数据源是当前项目文件树（wkTree）；未加载则拉一次后重渲
-    if (searchInWork() && !wkTree) loadProjectTree(state.workProj).then(renderSearch)
+    // 文件面的数据源是当前项目文件树（wkTree）；未加载则拉一次后重渲
+    if (state.workProj && !wkTree) loadProjectTree(state.workProj).then(renderSearch)
     setTimeout(() => sInput.focus(), 30)
   }
   // 文件树拍平成「项目内相对路径」；目录只用于拼前缀，q 命中 = 整条路径含子串
@@ -5716,33 +5957,26 @@ function setFirstSendHash(v) { firstSendHash = v }
   }
   function renderSearch() {
     const q = sInput.value.trim().toLowerCase()
-    const inWork = searchInWork()
-    // work 下范围 = 当前工作项目的会话；临时项目（根级时间戳任务区）的范围 = 全局根散装会话
-    // （与侧栏聊天列表 / workScopeOk 同一判据，2026-10-30）。
-    const inScope = (s) => sessionInWork(s, state.workProj)
     const rows = sorted().filter(
-      (s) =>
-        (!inWork || inScope(s)) &&
-        (!q || s.title.toLowerCase().includes(q) || (s.projectLabel || '').toLowerCase().includes(q)),
+      (s) => !q || s.title.toLowerCase().includes(q) || (s.projectLabel || '').toLowerCase().includes(q),
     )
     const sessHtml = rows
       .map((s) => {
-        // work 下结果已限在同一项目，项目标签无信息量；chat 下保留以区分来源（临时项目归一为全局，无标签）
         const pl = sessionProjLabel(s)
-        const prj = !inWork && pl ? `<span class="s-prj">${esc(pl)}</span>` : ''
+        const prj = pl ? `<span class="s-prj">${esc(pl)}</span>` : ''
         return `<div class="s-row" data-hash="${esc(hashOf(s))}"><span class="s-ico">${I.msg}</span><span class="st">${esc(s.title)}</span>${prj}</div>`
       })
       .join('')
-    const files = inWork ? wkFilePaths(wkTree, '', q) : []
+    const files = state.workProj ? wkFilePaths(wkTree, '', q) : []
     const filesHtml = files
       .map((p) => `<div class="s-row" data-wkfile="${esc(p)}"><span class="s-ico">${I.dshFile}</span><span class="st">${esc(p)}</span></div>`)
       .join('')
-    // work 下两张内容面（会话 / 文件）各带小标题；chat 只有会话面、不加标题（与原观感一致）
-    const html = inWork
-      ? (sessHtml ? '<div class="s-sec">会话</div>' + sessHtml : '') + (filesHtml ? '<div class="s-sec">文件</div>' + filesHtml : '')
-      : sessHtml
+    const hasFiles = !!filesHtml
+    const html =
+      (sessHtml ? (hasFiles ? '<div class="s-sec">会话</div>' : '') + sessHtml : '') +
+      (hasFiles ? '<div class="s-sec">文件</div>' + filesHtml : '')
     $('search-results').innerHTML =
-      html || `<div class="no-hit">${inWork ? '项目内没有匹配的会话或文件' : '没有匹配的会话'}</div>`
+      html || `<div class="no-hit">没有匹配的会话${state.workProj ? '或文件' : ''}</div>`
     $('search-results').querySelectorAll('.s-row').forEach((b) =>
       b.addEventListener('click', () => {
         if (b.dataset.wkfile) openWorkFile(b.dataset.wkfile)
@@ -6053,8 +6287,8 @@ function setFirstSendHash(v) { firstSendHash = v }
     if (typeof id !== 'string' || !id) return false
     if (CARDS.some((c) => c.id === id)) return true
     const m = typeof st.mgr === 'string' ? st.mgr : ''
-    const raw = (st.sbMode === 'work' ? st.workProj : st.preview) || ''
-    if (id.startsWith('app:')) return st.sbMode !== 'work' || m.startsWith('app:') || isGlobalLabel(raw)
+    const raw = st.preview || ''
+    if (id.startsWith('app:')) return true
     if (id.startsWith('ext:')) {
       const label = id.slice(4, id.lastIndexOf(':'))
       if (!label || extLabel() !== label) return false
@@ -6073,7 +6307,7 @@ function setFirstSendHash(v) { firstSendHash = v }
   // app.js 的点击**委托**在 #mgr-tabs 容器上（本函数重渲不清事件）、route.js syncMgrTabs 按 state.mgr 切 .on。
   // 取集 = 三表合流后**过同一个域判据**（显示与可切入必须同一条：显示过而切入不过 = 串域）。
   // 表变更后的重渲由 ext-runtime 经 setTabRefresh 回调本函数（见文件末的模块体注入）；**语境变更**由
-  // 变更点显式调用本函数（applySbMode 的模式切换 / route 末尾 / 切项目），硬性不变量：不得由卡片注册
+  // 变更点显式调用本函数（route 末尾 / 切项目），硬性不变量：不得由卡片注册
   // 或应用目录同步直接触发全局重渲，一律经本函数按当前语境取集。
   // mgrTabsHtml 缓存：算出的 HTML 无变化则零写 DOM——冗余调用（路由/5s 对账）不清掉 .on 高亮与焦点。
   let mgrTabsHtml = ''
@@ -6482,148 +6716,146 @@ function setFirstSendHash(v) { firstSendHash = v }
   // 顶层注入：registry 的 EXT/APP 描述符 mount 走 extRender 闭包，外部实现不 import 进 engine。
   setExtCardRenderer(mountExtCard)
 
-  // ---------- 预览卡 ----------
-  // 槽位预览卡（openProjectPreview，独占主区）：与 work 右栏「预览态」（sidebar/work.js
-  // renderWorkPreview）复用同一份 mountPreview——后端容器 / 静态页两级链只有这一处实现，
-  // 在 feature/preview-frame.js。syncExtCards 亦在该件，供 sidebar/work.js 的补拉链调（外部卡申报）。
-  const previewCardDef = {
-    id: 'preview', title: '预览', tip: '项目预览', icon: 'folder', tab: false,
-    mount(body, ctx) { mountPreview(body, ctx.payload.label, ctx.payload.hasPreview) },
+  // 拼接器把各件拼进同一 IIFE 作用域 → 本件用 IIFE 隔离内部标识符（gridOpts/detail/item 等与兄弟类同名）。
+  const pluginsKind = (() => {
+
+  function rows(kind) {
+    return (MGR && MGR[kind] && MGR[kind].personal) || []
   }
-  registerCard(previewCardDef)
 
-  // ---------- 插件卡（插件 / 技能 / 应用）----------
-  // 每张卡自包含：mount(host, ctx) 只把内容写进交给它的卡体（host = .view-body）；卡内「整卡重渲」
-  // （切 kind/cat）走 ctx.rerender() 由单一通道出，不反向依赖 mgr.js。
-  // 「应用」cat 的数据源与启停口在 registry（APP_CATALOG / setAppEnabled）——本卡只呈现列表与按钮；
-  // 循环 import（registry → 本卡的 pluginsCardDef）是函数级调用，无求值期依赖。
-  // refresh 契约：卡外（mgr-data 拉完清单）经 refreshCard('plugins') 局部重渲本网格，不必懂本卡实现。
-  // 详情页状态是卡内瞬态（MGR_DETAIL，模块级、不落盘）：切 kind/cat/搜索/刷新均回列表。
-  let MGR_DETAIL = null // { kind, key }；key = 名称（插件/技能）或应用 id
-  let PLUGINS_CTX = null // 当前挂载 ctx（列表/详情互跳的唯一重渲口）
-  let PLUGINS_BODY = null // 当前卡体（网格局部重渲的落点，卡外 refreshCard 也走它）
-
-  const pluginsCardDef = {
-    id: 'plugins', title: '插件', tip: '插件 / 技能 / 应用', icon: 'plug', tab: true,
-    mount(body, ctx) { PLUGINS_CTX = ctx; PLUGINS_BODY = body; renderMgrPlugins(body, ctx) },
-    refresh() { renderMgrGrid() },
-  }
-  registerCard(pluginsCardDef)
-
-  // 卡公开 API（@ 插件/技能 chip 的跳转落点）：openDetail{name} = 打开该条目的详情页。
-  // 名字命中顺序固定（插件先于技能）——令牌不区分插件与技能，顺序即语义。
-  // 全局清单里没有 → 抛错（调用方据此回落到当前项目的 work 插件页）。
-  cardBus.registerInlineCard({
-    instanceId: 'floria-plugins',
-    ns: 'floria-plugins',
-    cmds: ['openDetail'],
-    handlers: { openDetail: (a) => openPluginDetailByName(a && a.name) },
-  })
-
-  function findMgrEntry(name) {
+  // 按名称找条目（插件优先于技能：令牌不区分两者，顺序即语义）
+  function findEntry(name) {
     for (const kind of ['plugins', 'skills']) {
-      const arr = (MGR && MGR[kind] && MGR[kind].personal) || []
-      const row = arr.find((x) => x && x.n === name)
-      if (row) return { kind }
+      if (rows(kind).some((x) => x && x.n === name)) return { kind }
     }
     return null
   }
 
-  // 完成信号 = loadMgrData 返回；先落视图态（kind/cat）再导航——route 的 loadMgrView 会按持久化态重建，
-  // 故 saveMgrView 必须先于 navigate。已在该页时只重渲（不重建壳）。
-  async function openPluginDetailByName(name) {
-    const n = String(name || '').trim()
-    if (!n) throw new Error('缺少插件名称')
-    await loadMgrData(false)
-    const hit = findMgrEntry(n)
-    if (!hit) throw new Error('未找到插件/技能：' + n)
-    state.mgrView.kind = hit.kind
-    state.mgrView.q = ''
-    saveMgrView()
-    MGR_DETAIL = { kind: hit.kind, key: n }
-    if (state.mgr !== 'plugins') navigate('#mgr/plugins')
-    if (PLUGINS_CTX) PLUGINS_CTX.rerender()
-    return { kind: hit.kind, name: n }
+  // 条目图标：icon 字段两种形态（内置表键 / 条目目录内相对图片），解析与校验统一走 icon-spec。
+  // 目录图片经 /gateway/file 按当前项目 label 读取；未声明 icon 返回空串 → 回落首字色块。
+  function iconFor(kind, x) {
+    if (!x.icon) return ''
+    const dir = `.claude/${kind === 'skills' ? 'skills' : 'plugins'}/${x.k || x.n}/`
+    const base = `/gateway/file?label=${encodeURIComponent(state.workProj || '')}&path=${encodeURIComponent(dir)}`
+    return iconHtml(x.icon, base)
   }
 
-  // 「插件/技能/应用」卡体（id='plugins' 的默认形态，即侧栏第一 tab）
-  function renderMgrPlugins(body, ctx) {
-    if (MGR_DETAIL) return renderMgrDetail(body, ctx)
-    const v = state.mgrView
-    const isApps = v.kind === 'apps'
-    const kindName = isApps ? '应用' : v.kind === 'skills' ? '技能' : '插件'
-    // 不传 sub / foot：插件 tab 不展示「申报说明」「数据源」这类提示文案（2026-11-02 用户定案）。
-    MgrUI.browse(body, {
-      // 顶层切换＝「插件 / 技能 / 应用」三态；插件/技能只列本地已安装项，无公开市场与「公开/个人」分段。
-      kinds: [
-        { id: 'plugins', label: '插件' },
-        { id: 'skills', label: '技能' },
-        { id: 'apps', label: '应用' },
-      ],
-      kind: v.kind,
-      title: kindName,
-      search: {
-        placeholder: isApps ? '搜索应用…' : v.kind === 'skills' ? '搜索技能…' : '搜索插件…',
-        value: v.q,
-      },
-      onKind(id) { v.kind = id; saveMgrView(); ctx.rerender() },
-      onSearch(q) { v.q = q; saveMgrView(); renderMgrGrid() },
-      onItem(key) { openDetail(key) },
-      onAction(key) { onRowAction(key) },
-      onRetry() { loadMgrData(true) },
-    })
-    renderMgrGrid()
-    if (!isApps) loadMgrData(false) // 真实数据：首次进入拉取，刷新按钮 force 重拉（应用目录由 registry 拉）
-  }
-
-  // ---------- 列表 ----------
-  // 插件/技能/应用卡片网格（按 kind + 搜索词过滤；应用数据源 = registry 的 APP_CATALOG）
-  function renderMgrGrid() {
-    if (PLUGINS_BODY) MgrUI.grid(PLUGINS_BODY, gridOpts())
-  }
-
-  // 网格数据：结构/绑定在包（MgrUI.grid），本函数只做业务过滤与条目映射。
-  function gridOpts() {
-    const v = state.mgrView
-    // 「应用」kind：列出工作区根申报的全部应用，右侧 + / ✓ 切换启用（启用即侧栏出现该应用 tab）
-    if (v.kind === 'apps') {
-      const q = (v.q || '').trim().toLowerCase()
-      const rows = appCatalog().filter((a) => !q || a.title.toLowerCase().includes(q) || a.id.toLowerCase().includes(q))
-      return {
-        items: rows.map(appItem),
-        empty: '没有匹配的应用（工作区根 .claude/preview/preview.json 未申报应用）',
-        onItem: openDetail,
-        onAction: toggleApp,
-      }
+  // 行：{n 名称, d 描述, v 版本, k 目录名, en 启用态, icon 可选}；行动作位 = 真开关。
+  function item(kind, x) {
+    const on = x.en !== 0
+    return {
+      key: x.n,
+      name: x.n,
+      desc: x.d || '暂无描述',
+      icon: iconFor(kind, x) || undefined,
+      action: { on, key: x.n, title: on ? '已启用（点击停用）' : '已停用（点击启用）' },
     }
-    const label = v.kind === 'skills' ? '技能' : '插件'
+  }
+
+  // 按名称找可启停行；找不到就明说，避免点击看起来毫无反应。
+  function findTogglableRow(kind, key) {
+    return rows(kind).find((r) => r.n === key && r.k) || null
+  }
+
+  // 启停：乐观改本地 en 即时反馈，失败回滚并 toast。
+  async function toggle(kind, key, H) {
+    const x = findTogglableRow(kind, key)
+    if (!x) { toast('未找到该条目（请刷新页面后重试）'); return }
+    const next = x.en === 0
+    const setEn = (val) => { x.en = val ? 1 : 0 }
+    setEn(next ? 1 : 0)
+    H.inDetail() ? H.rerender() : H.grid()
+    try {
+      const res = await fetch(apiUrl('/gateway/plugins/enable'), {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ kind, name: x.k, enabled: next, label: state.workProj || '' }),
+      })
+      if (!res.ok) {
+        const d = await res.json().catch(() => ({}))
+        throw new Error(d.error || 'HTTP ' + res.status)
+      }
+    } catch (err) {
+      setEn(next ? 0 : 1)
+      H.inDetail() ? H.rerender() : H.grid()
+      toast('切换失败：' + (err && err.message ? err.message : String(err)))
+    }
+  }
+
+  function gridOpts(v, H) {
     if (MGR_LOADING) return { loading: '加载真实清单中…' }
     if (MGR_ERR) return { error: { message: MGR_ERR }, onRetry: () => loadMgrData(true) }
-    const src = (MGR && MGR[v.kind] && MGR[v.kind].personal) || []
     const q = (v.q || '').trim().toLowerCase()
-    const rows = q ? src.filter((x) => x.n.toLowerCase().includes(q) || (x.d || '').toLowerCase().includes(q)) : src
+    const src = rows(v.kind)
+    const list = q ? src.filter((x) => x.n.toLowerCase().includes(q) || (x.d || '').toLowerCase().includes(q)) : src
     return {
-      items: rows.map(pluginItem),
-      empty: `没有匹配的${label}`,
-      onItem: openDetail,
-      // 行动作位是启停开关；网格重渲走本函数，onAction 必须在这里给，
-      // 否则点了只会 stopPropagation、什么也不发生。
-      onAction: onRowAction,
+      items: list.map((x) => item(v.kind, x)),
+      empty: `没有匹配的${v.kind === 'skills' ? '技能' : '插件'}`,
+      onItem: (key) => H.openDetail(key),
+      onAction: (key) => toggle(v.kind, key, H),
     }
   }
 
-  function openDetail(key) {
-    MGR_DETAIL = { kind: state.mgrView.kind, key }
-    if (PLUGINS_CTX) PLUGINS_CTX.rerender()
+  function detail(body, key, H) {
+    const kind = state.mgrView.kind
+    const x = rows(kind).find((r) => r.n === key)
+    if (!x) return false
+    const isSkill = kind === 'skills'
+    const enabled = x.en !== 0
+    const repo = x.repo || ''
+    const ver = cachedRepoVersion(repo) || x.v || ''
+    const sourceLabel = state.workProj ? '项目 ' + state.workProj : '本地已安装'
+    const path = `.claude/${isSkill ? 'skills' : 'plugins'}/${x.k || x.n}`
+    MgrUI.detail(body, {
+      typeLabel: isSkill ? '技能' : '插件',
+      name: x.n,
+      sub: (isSkill ? '技能' : '插件') + ' · ' + sourceLabel,
+      icon: iconFor(kind, x) || undefined,
+      color: MgrUI.color(x.n),
+      initial: (x.n[0] || '?').toUpperCase(),
+      action: { on: enabled, key: x.n, title: enabled ? '已启用（点击停用）' : '已停用（点击启用）' },
+      desc: x.d || '',
+      info: [
+        ['类型', isSkill ? '技能' : '插件'],
+        ['来源', sourceLabel],
+        ['版本', ver || '—'],
+        ['状态', enabled ? '已启用' : '已停用'],
+        ['位置', path],
+      ],
+      extraHtml: repoRowHtml(repo),
+      onBack() { H.back() },
+      onAction(k) { toggle(kind, k, H) },
+      onMounted(host) {
+        renderRepoIntro(host, repo, x.d || '', '')
+        if (!repo) return
+        fillVersionRow(host, repo)
+        ensureRepoVersion(repo, () => {
+          if (state.mgrView.kind === kind && body.isConnected) fillVersionRow(host, repo)
+        })
+      },
+    })
+    return true
   }
 
-  // 应用卡片：动作位是真开关。图标 = 应用自己申报的 `icon`（preview.json → normExtCards → APP_CATALOG，
-  // 见 ext-decl.js）：图标表键或应用目录内相对图片，解析收口 core/icon-spec.js；不按 id 上色块、
-  // 不取标题首字（2026-10-17 用户定案：模型/神经/本地媒体资源库各用自己的 icon）。
+  return {
+    title: (v) => (v.kind === 'skills' ? '技能' : '插件'),
+    searchPlaceholder: (v) => (v.kind === 'skills' ? '搜索技能…' : '搜索插件…'),
+    gridOpts,
+    detail,
+    findEntry,
+    ensure: () => loadMgrData(false),
+    retry: () => loadMgrData(true),
+  }
+  })()
+
+  // IIFE 隔离内部标识符（与兄弟类同名：gridOpts/detail/item/toggle）。
+  const appsKind = (() => {
+
+  // 应用卡片：动作位是真开关；图标 = 应用自己申报的 icon，不按 id 上色块、不取标题首字。
   function appIcon(a) {
     return iconHtml(a.icon, iconBaseFor(globalLabel(), a.path))
   }
-  function appItem(a) {
+  function item(a) {
     const on = isAppEnabled(a.id)
     return {
       key: a.id,
@@ -6634,143 +6866,1224 @@ function setFirstSendHash(v) { firstSendHash = v }
     }
   }
 
-  // 插件/技能行：{n 名称, d 描述, v 版本, k 目录名, en 启用态}（只列本地已安装项）。
-  // 行 = 真开关（key 存在 → MgrUI 走 onAction）。
-  function pluginItem(x) {
-    const on = x.en !== 0
-    return {
-      key: x.n,
-      name: x.n,
-      desc: x.d || '暂无描述',
-      action: { on, key: x.n, title: on ? '已启用（点击停用）' : '已停用（点击启用）' },
-    }
-  }
-
-  // 行内动作分发：应用 → 应用启停；插件/技能 → 目录标记启停。
-  function onRowAction(key) {
-    const v = state.mgrView
-    if (v.kind === 'apps') { toggleApp(key); return }
-    toggleCustomization(v.kind, key)
-  }
-
-  // 按名称找可启停行（只有 personal 一份清单）。找不到就明说——
-  // 静默 return 会让点击看起来毫无反应。
-  function findTogglableRow(kind, key) {
-    const arr = (MGR && MGR[kind] && MGR[kind].personal) || []
-    return arr.find((r) => r.n === key && r.k) || null
-  }
-
-  // 插件/技能启停：状态 = 目录内 .disabled 标记（后端 POST /gateway/plugins/enable 落/删）。
-  // 先乐观改本地 en 即时反馈，失败回滚并 toast。开关只影响「暴露给 agent」——
-  // 停用后不再进命令/技能/agents/hooks/MCP 集，下一条消息即生效（CLI 侧监听标记热刷）。
-  async function toggleCustomization(kind, key) {
-    const x = findTogglableRow(kind, key)
-    if (!x) { toast('未找到该条目（请刷新页面后重试）'); return }
-    const next = x.en === 0
-    const setEn = (val) => { x.en = val ? 1 : 0 }
-    setEn(next ? 1 : 0)
-    if (MGR_DETAIL) { if (PLUGINS_CTX) PLUGINS_CTX.rerender() } else renderMgrGrid()
-    try {
-      const res = await fetch(apiUrl('/gateway/plugins/enable'), {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ kind, name: x.k, enabled: next }),
-      })
-      if (!res.ok) {
-        const d = await res.json().catch(() => ({}))
-        throw new Error(d.error || 'HTTP ' + res.status)
-      }
-    } catch (err) {
-      setEn(next ? 0 : 1)
-      if (MGR_DETAIL) { if (PLUGINS_CTX) PLUGINS_CTX.rerender() } else renderMgrGrid()
-      toast('切换失败：' + (err && err.message ? err.message : String(err)))
-    }
-  }
-
-  // 应用启停：落盘归网关（卡目录 .disabled），回来后按服务端真值重渲；失败 toast、按钮保持原态。
-  // 侧栏 tab 由 setAppEnabled 内的目录刷新重建；详情页内切换则整页重渲。
-  function toggleApp(key) {
+  // 落盘归网关，回来后按服务端真值重渲；失败 toast、按钮保持原态。
+  function toggle(key, H) {
     if (!key) return
     setAppEnabled(key, !isAppEnabled(key))
-      .then(() => {
-        if (MGR_DETAIL) { if (PLUGINS_CTX) PLUGINS_CTX.rerender(); return }
-        renderMgrGrid()
-      })
+      .then(() => { H.inDetail() ? H.rerender() : H.grid() })
       .catch((e) => toast('切换失败：' + ((e && e.message) || String(e))))
   }
 
-  // ---------- 详情页（卡内子页；返回 = 清 MGR_DETAIL 重渲） ----------
-  function detailItem() {
-    if (!MGR_DETAIL) return null
-    const { kind, key } = MGR_DETAIL
-    if (kind === 'apps') {
-      const a = appCatalog().find((x) => x.id === key)
-      if (!a) return null
-      const on = isAppEnabled(a.id)
-      return {
-        kind, key, ico: appIcon(a), color: MgrUI.color(a.id), initial: (a.title[0] || '?').toUpperCase(),
-        name: a.title, desc: '', ver: cachedRepoVersion(a.repo), inst: on,
-        typeLabel: '应用', sourceLabel: '工作区根 .claude/preview 申报',
-        app: a, installedLabel: on ? '已启用' : '未启用',
-        repo: a.repo || '',
-      }
-    }
-    const src = (MGR && MGR[kind] && MGR[kind].personal) || []
-    const x = src.find((r) => r.n === key)
-    if (!x) return null
-    const isSkill = kind === 'skills'
-    const enabled = x.en !== 0
-    const repo = x.repo || ''
+  function gridOpts(v, H) {
+    const q = (v.q || '').trim().toLowerCase()
+    const list = appCatalog().filter((a) => !q || a.title.toLowerCase().includes(q) || a.id.toLowerCase().includes(q))
     return {
-      kind, key, ico: '', color: MgrUI.color(x.n), initial: (x.n[0] || '?').toUpperCase(),
-      name: x.n, desc: x.d || '', ver: cachedRepoVersion(repo) || x.v || '', inst: enabled,
-      repo,
-      typeLabel: isSkill ? '技能' : '插件',
-      sourceLabel: '本地已安装',
-      path: `.claude/${isSkill ? 'skills' : 'plugins'}/${x.k || x.n}`,
-      installedLabel: enabled ? '已启用' : '已停用',
+      items: list.map(item),
+      empty: '没有匹配的应用（工作区根 .claude/preview/preview.json 未申报应用）',
+      onItem: (key) => H.openDetail(key),
+      onAction: (key) => toggle(key, H),
     }
   }
 
-  function renderMgrDetail(body, ctx) {
-    const it = detailItem()
-    if (!it) { MGR_DETAIL = null; return renderMgrPlugins(body, ctx) }
-    // 应用卡片只留「类型 / 版本 + 上游仓库」；状态、来源与位置不展示（用户定案）。
-    const info = [['类型', it.typeLabel]]
-    if (!it.app) info.push(['来源', it.sourceLabel])
-    info.push(['版本', it.ver || '—'])
-    if (!it.app) {
-      info.push(['状态', it.installedLabel])
-      if (it.path) info.push(['位置', it.path])
-    }
-    // 详情头动作位：应用 = 真开关（key = 应用 id）；插件/技能 = 真开关（key = 名称）。
-    const action = it.app
-      ? { on: it.inst, key: it.key, title: it.inst ? '已启用（点击停用）' : '未启用（点击启用）' }
-      : { on: it.inst, key: it.name, title: it.inst ? '已启用（点击停用）' : '已停用（点击启用）' }
+  function detail(body, key, H) {
+    const a = appCatalog().find((x) => x.id === key)
+    if (!a) return false
+    const on = isAppEnabled(a.id)
+    const repo = a.repo || ''
     MgrUI.detail(body, {
-      typeLabel: it.typeLabel,
-      name: it.name,
-      sub: it.app ? it.typeLabel : `${it.typeLabel} · ${it.sourceLabel}`,
-      icon: it.ico,
-      color: it.color,
-      initial: it.initial,
-      action,
-      desc: it.desc,
-      info,
-      extraHtml: repoRowHtml(it.repo),
-      onBack() { MGR_DETAIL = null; ctx.rerender() },
-      onAction(key) { if (it.app) toggleApp(key); else toggleCustomization(it.kind, key) },
+      typeLabel: '应用',
+      name: a.title,
+      sub: '应用',
+      icon: appIcon(a),
+      color: MgrUI.color(a.id),
+      initial: (a.title[0] || '?').toUpperCase(),
+      action: { on, key: a.id, title: on ? '已启用（点击停用）' : '未启用（点击启用）' },
+      desc: '',
+      info: [['类型', '应用'], ['版本', cachedRepoVersion(repo) || '—']],
+      extraHtml: repoRowHtml(repo),
+      onBack() { H.back() },
+      onAction(k) { toggle(k, H) },
       onMounted(host) {
-        const live = it
-        // 介绍排在信息表下方：有上游仓库时渲染 README，否则回退卡片自带 desc。
-        renderRepoIntro(host, live.repo, live.desc, '')
-        if (!live.repo) return
-        fillVersionRow(host, live.repo)
-        ensureRepoVersion(live.repo, () => {
-          if (MGR_DETAIL && MGR_DETAIL.key === live.key) fillVersionRow(host, live.repo)
-        })
+        renderRepoIntro(host, repo, '', '')
+        if (!repo) return
+        fillVersionRow(host, repo)
+        ensureRepoVersion(repo, () => { if (body.isConnected) fillVersionRow(host, repo) })
       },
     })
+    return true
+  }
+
+  return {
+    title: () => '应用',
+    searchPlaceholder: () => '搜索应用…',
+    gridOpts,
+    detail,
+    retry: () => {},
+  }
+  })()
+
+  // IIFE 隔离内部标识符：拼接器把各件拼进同一作用域，本件与兄弟类存在大量同名工具函数。
+  const modelsKind = (() => {
+
+  const ROOT_LABEL = '全局根 · 散装对话'
+  const CRED_PATH = '.claude/credentials.json'
+  const PRICING_PATH = '.claude/cache/model-pricing.json'
+  const MODELS_DEV_URL = 'https://models.dev/api.json'
+
+  // ---------- 视图状态 ----------
+  let CRED = null
+  let CRED_MTIME = 0
+  let VIEW = { mode: 'grid' } // grid | detail（供应商）| model（模型）
+  let PVIEW = null             // 进入模型详情时暂存的供应商详情态
+  let LOADING = false
+  let LOAD_ERR = ''
+  let LOAD_PROMISE = null
+  let BODY = null              // 当前卡体（详情渲染落点）
+  let RERENDER = null          // 宿主整卡重渲（返回列表用）
+  let GRID_REFRESH = null      // 宿主网格局部重渲（列表数据变化用）
+
+  let catalogSeq = 0
+  let modelInfoSeq = 0
+
+  let MODELS_DEV = null
+  let MODELS_DEV_ERR = ''
+  let MODELS_DEV_FAILED_AT = 0
+  let modelsDevPromise = null
+  let PRICING = null
+  let PRICING_ERR = ''
+  let pricingPromise = null
+  const CATALOG_CACHE = new Map()    // provider → { models, url, ok, error, at }
+  const CATALOG_INFLIGHT = new Map() // provider → Promise
+  const META_CACHE = new Map()       // provider\0model → models.dev 模型对象
+
+  const SYM = { CNY: '¥', USD: '$' }
+  const MODAL_ZH = { text: '文本', image: '图像', video: '视频', audio: '音频', pdf: 'PDF' }
+  const REASON_ZH = { minimal: '极低', low: '低', medium: '中', high: '高', xhigh: '极高', max: '最高' }
+  const CATALOG_PROVIDER_OF = {
+    deepseek: 'deepseek', glm: 'zhipuai', kimi: 'moonshotai', gemini: 'google',
+    openai: 'openai', anthropic: 'anthropic', qwen: 'alibaba', doubao: 'volcengine',
+    mistral: 'mistral', openrouter: 'openrouter',
+  }
+  const OFFICIAL_PROVIDER_OF = { deepseek: 'deepseek', glm: 'zhipu' }
+  // 供应商展示名 = 公司/品牌名（与 domain/models.ts、侧栏模型选择器同口径）
+  const PROVIDER_LABELS = {
+    deepseek: 'DeepSeek', anthropic: 'Anthropic', claude: 'Anthropic',
+    openai: 'OpenAI', gpt: 'OpenAI', qwen: '阿里巴巴', dashscope: '阿里巴巴',
+    gemini: 'Google', glm: '智谱 AI', kimi: 'Moonshot AI', moonshot: 'Moonshot AI',
+    openrouter: 'OpenRouter', mistral: 'Mistral AI', doubao: '字节跳动',
+  }
+  function providerLabel(name) { return PROVIDER_LABELS[String(name || '').toLowerCase()] || name }
+
+  /* ---------- 供应商品牌图标（Simple Icons，内联自包含） ---------- */
+  const ICONS = {
+    anthropic: 'M17.3041 3.541h-3.6718l6.696 16.918H24Zm-10.6082 0L0 20.459h3.7442l1.3693-3.5527h7.0052l1.3693 3.5528h3.7442L10.5363 3.5409Zm-.3712 10.2232 2.2914-5.9456 2.2914 5.9456Z',
+    openai: 'M22.2819 9.8211a5.9847 5.9847 0 0 0-.5157-4.9108 6.0462 6.0462 0 0 0-6.5098-2.9A6.0651 6.0651 0 0 0 4.9807 4.1818a5.9847 5.9847 0 0 0-3.9977 2.9 6.0462 6.0462 0 0 0 .7427 7.0966 5.98 5.98 0 0 0 .511 4.9107 6.051 6.051 0 0 0 6.5146 2.9001A5.9847 5.9847 0 0 0 13.2599 24a6.0557 6.0557 0 0 0 5.7718-4.2058 5.9894 5.9894 0 0 0 3.9977-2.9001 6.0557 6.0557 0 0 0-.7475-7.0729zm-9.022 12.6081a4.4755 4.4755 0 0 1-2.8764-1.0408l.1419-.0804 4.7783-2.7582a.7948.7948 0 0 0 .3927-.6813v-6.7369l2.02 1.1686a.071.071 0 0 1 .038.052v5.5826a4.504 4.504 0 0 1-4.4945 4.4944zm-9.6607-4.1254a4.4708 4.4708 0 0 1-.5346-3.0137l.142.0852 4.783 2.7582a.7712.7712 0 0 0 .7806 0l5.8428-3.3685v2.3324a.0804.0804 0 0 1-.0332.0615L9.74 19.9502a4.4992 4.4992 0 0 1-6.1408-1.6464zM2.3408 7.8956a4.485 4.485 0 0 1 2.3655-1.9728V11.6a.7664.7664 0 0 0 .3879.6765l5.8144 3.3543-2.0201 1.1685a.0757.0757 0 0 1-.071 0l-4.8303-2.7865A4.504 4.504 0 0 1 2.3408 7.872zm16.5963 3.8558L13.1038 8.364 15.1192 7.2a.0757.0757 0 0 1 .071 0l4.8303 2.7913a4.4944 4.4944 0 0 1-.6765 8.1042v-5.6772a.79.79 0 0 0-.407-.667zm2.0107-3.0231l-.142-.0852-4.7735-2.7818a.7759.7759 0 0 0-.7854 0L9.409 9.2297V6.8974a.0662.0662 0 0 1 .0284-.0615l4.8303-2.7866a4.4992 4.4992 0 0 1 6.6802 4.66zM8.3065 12.863l-2.02-1.1638a.0804.0804 0 0 1-.038-.0567V6.0742a4.4992 4.4992 0 0 1 7.3757-3.4537l-.142.0805L8.704 5.459a.7948.7948 0 0 0-.3927.6813zm1.0976-2.3654l2.602-1.4998 2.6069 1.4998v2.9994l-2.5974 1.4997-2.6067-1.4997Z',
+    gemini: 'M11.04 19.32Q12 21.51 12 24q0-2.49.93-4.68.96-2.19 2.58-3.81t3.81-2.55Q21.51 12 24 12q-2.49 0-4.68-.93a12.3 12.3 0 0 1-3.81-2.58 12.3 12.3 0 0 1-2.58-3.81Q12 2.49 12 0q0 2.49-.96 4.68-.93 2.19-2.55 3.81a12.3 12.3 0 0 1-3.81 2.58Q2.49 12 0 12q2.49 0 4.68.96 2.19.93 3.81 2.55t2.55 3.81',
+    deepseek: 'M23.748 4.651c-.254-.124-.364.113-.512.233-.051.04-.094.09-.137.137-.372.397-.806.657-1.373.626-.829-.046-1.537.214-2.163.848-.133-.782-.575-1.248-1.247-1.548-.352-.155-.708-.311-.955-.65-.172-.24-.219-.509-.305-.774-.055-.16-.11-.323-.293-.35-.2-.031-.278.136-.356.276-.313.572-.434 1.202-.422 1.84.027 1.436.633 2.58 1.838 3.393.137.094.172.187.129.323-.082.28-.18.553-.266.833-.055.179-.137.218-.328.14a5.5 5.5 0 0 1-1.737-1.179c-.857-.828-1.631-1.743-2.597-2.46a12 12 0 0 0-.689-.47c-.985-.957.13-1.743.387-1.836.27-.098.094-.433-.778-.428-.872.003-1.67.295-2.687.685a3 3 0 0 1-.465.136 9.6 9.6 0 0 0-2.883-.101c-1.885.21-3.39 1.1-4.497 2.622C.082 8.776-.231 10.854.152 13.02c.403 2.284 1.568 4.175 3.36 5.653 1.857 1.533 3.997 2.284 6.438 2.14 1.482-.085 3.132-.284 4.994-1.86.47.234.962.328 1.78.398.629.058 1.235-.031 1.705-.129.735-.155.684-.836.418-.961-2.155-1.004-1.682-.595-2.112-.926 1.095-1.295 2.768-3.598 3.284-6.733.05-.346.115-.834.108-1.114-.004-.171.035-.238.23-.257a4.2 4.2 0 0 0 1.545-.475c1.397-.763 1.96-2.016 2.093-3.517.02-.23-.004-.467-.247-.588M11.58 18.168c-2.088-1.642-3.101-2.183-3.52-2.16-.39.024-.32.472-.234.763.09.288.207.487.371.74.114.167.192.416-.113.603-.673.416-1.842-.14-1.897-.168-1.361-.801-2.5-1.86-3.301-3.306-.775-1.393-1.225-2.888-1.299-4.482-.02-.385.094-.522.477-.592a4.7 4.7 0 0 1 1.53-.038c2.131.311 3.946 1.264 5.467 2.774.868.86 1.525 1.887 2.202 2.89.72 1.066 1.494 2.082 2.48 2.915.348.291.626.513.892.677-.802.09-2.14.109-3.055-.615zm1.001-6.44a.306.306 0 0 1 .415-.287.3.3 0 0 1 .113.074.3.3 0 0 1 .086.214c0 .17-.136.307-.308.307a.303.303 0 0 1-.306-.307m3.11 1.596c-.2.081-.4.151-.591.16a1.25 1.25 0 0 1-.798-.254c-.274-.23-.47-.358-.551-.758a1.7 1.7 0 0 1 .015-.588c.07-.327-.007-.537-.238-.727-.188-.156-.426-.199-.689-.199a.6.6 0 0 1-.254-.078.253.253 0 0 1-.114-.358 1 1 0 0 1 .192-.21c.356-.202.767-.136 1.146.016.352.144.618.408 1.001.782.392.451.462.576.685.915.176.264.336.536.446.848.066.194-.02.353-.25.45',
+    qwen: 'M23.919 14.545 20.817 9.17l1.47-2.544a.56.56 0 0 0 0-.566l-1.633-2.83a.57.57 0 0 0-.49-.283h-6.207L12.487.402a.57.57 0 0 0-.49-.284H8.732a.56.56 0 0 0-.49.284L5.139 5.775h-2.94a.56.56 0 0 0-.49.284L.077 8.887a.56.56 0 0 0 0 .567L3.18 14.83l-1.47 2.545a.56.56 0 0 0 0 .566l1.634 2.83a.57.57 0 0 0 .49.283h6.205l1.47 2.545a.57.57 0 0 0 .49.284h3.266a.57.57 0 0 0 .49-.284l3.104-5.375h2.94a.57.57 0 0 0 .49-.283l1.634-2.828a.55.55 0 0 0-.004-.568M8.733.686l1.634 2.828-1.634 2.828H21.8L20.164 9.17H7.425L5.63 6.06Zm1.306 19.801-6.205-.002 1.634-2.83h3.265L2.201 6.344h3.267q3.182 5.517 6.367 11.032zm10.124-5.66L18.53 12l-6.532 11.315-1.634-2.83c2.129-3.673 4.25-7.351 6.373-11.028h3.592l3.102 5.374z',
+    kimi: 'M21.765.351C22.998.351 24 1.353 24 2.586S22.998 4.82 21.765 4.82h-1.974c-.15 0-.26-.12-.26-.26V2.586A2.237 2.237 0 0 1 21.765.35M9.41 13.388l8.447-8.377c.16-.16.07-.471-.14-.471h-4.55s-.1.02-.14.06l-9.099 9.029c-.14.14-.35.02-.35-.21V4.81c0-.15-.1-.27-.221-.27H.22c-.12 0-.22.12-.22.27v18.57c0 .15.1.27.22.27h3.137c.12 0 .22-.12.22-.27v-3.79c0-.08.03-.16.08-.21l2.826-2.796c.07-.07.16-.08.241-.03l7.546 5.551a8.9 8.9 0 0 0 4.018 1.493c.12.01.23-.11.23-.27V19.76c0-.14-.08-.25-.19-.26a5.8 5.8 0 0 1-2.355-.942l-6.533-4.73c-.14-.09-.15-.32-.03-.441',
+    openrouter: 'M16.778 1.844v1.919q-.569-.026-1.138-.032-.708-.008-1.415.037c-1.93.126-4.023.728-6.149 2.237-2.911 2.066-2.731 1.95-4.14 2.75-.396.223-1.342.574-2.185.798-.841.225-1.753.333-1.751.333v4.229s.768.108 1.61.333c.842.224 1.789.575 2.185.799 1.41.798 1.228.683 4.14 2.75 2.126 1.509 4.22 2.11 6.148 2.236.88.058 1.716.041 2.555.005v1.918l7.222-4.168-7.222-4.17v2.176c-.86.038-1.611.065-2.278.021-1.364-.09-2.417-.357-3.979-1.465-2.244-1.593-2.866-2.027-3.68-2.508.889-.518 1.449-.906 3.822-2.59 1.56-1.109 2.614-1.377 3.978-1.466.667-.044 1.418-.017 2.278.02v2.176L24 6.014Z',
+    glm: 'M11.991 23.503a.24.24 0 00-.244.248.24.24 0 00.244.249.24.24 0 00.245-.249.24.24 0 00-.22-.247l-.025-.001zM9.671 5.365a1.697 1.697 0 011.099 2.132l-.071.172-.016.04-.018.054c-.07.16-.104.32-.104.498-.035.71.47 1.279 1.186 1.314h.366c1.309.053 2.338 1.173 2.286 2.523-.052 1.332-1.152 2.38-2.478 2.327h-.174c-.715.018-1.274.64-1.239 1.368 0 .124.018.23.053.337.209.373.54.658.96.8.75.23 1.517-.125 1.9-.782l.018-.035c.402-.64 1.17-.96 1.92-.711.854.284 1.378 1.226 1.099 2.167a1.661 1.661 0 01-2.077 1.102 1.711 1.711 0 01-.907-.711l-.017-.035c-.2-.323-.463-.58-.851-.711l-.056-.018a1.646 1.646 0 00-1.954.746 1.66 1.66 0 01-1.065.764 1.677 1.677 0 01-1.989-1.279c-.209-.906.332-1.83 1.257-2.043a1.51 1.51 0 01.296-.035h.018c.68-.071 1.151-.622 1.116-1.333a1.307 1.307 0 00-.227-.693 2.515 2.515 0 01-.366-1.403 2.39 2.39 0 01.366-1.208c.14-.195.21-.444.227-.693.018-.71-.506-1.261-1.186-1.332l-.07-.018a1.43 1.43 0 01-.299-.07l-.05-.019a1.7 1.7 0 01-1.047-2.114 1.68 1.68 0 012.094-1.101zm-5.575 10.11c.26-.264.639-.367.994-.27.355.096.633.379.728.74.095.362-.007.748-.267 1.013-.402.41-1.053.41-1.455 0a1.062 1.062 0 010-1.482zm14.845-.294c.359-.09.738.024.992.297.254.274.344.665.237 1.025-.107.36-.396.634-.756.718-.551.128-1.1-.22-1.23-.781a1.05 1.05 0 01.757-1.26zm-.064-4.39c.314.32.49.753.49 1.206 0 .452-.176.886-.49 1.206-.315.32-.74.5-1.185.5-.444 0-.87-.18-1.184-.5a1.727 1.727 0 010-2.412 1.654 1.654 0 012.369 0zm-11.243.163c.364.484.447 1.128.218 1.691a1.665 1.665 0 01-2.188.923c-.855-.36-1.26-1.358-.907-2.228a1.68 1.68 0 011.33-1.038c.593-.08 1.183.169 1.547.652zm11.545-4.221c.368 0 .708.2.892.524.184.324.184.724 0 1.048a1.026 1.026 0 01-.892.524c-.568 0-1.03-.47-1.03-1.048 0-.579.462-1.048 1.03-1.048zm-14.358 0c.368 0 .707.2.891.524.184.324.184.724 0 1.048a1.026 1.026 0 01-.891.524c-.569 0-1.03-.47-1.03-1.048 0-.579.461-1.048 1.03-1.048zm10.031-1.475c.925 0 1.675.764 1.675 1.706s-.75 1.705-1.675 1.705-1.674-.763-1.674-1.705c0-.942.75-1.706 1.674-1.706zm-2.626-.684c.362-.082.653-.356.761-.718a1.062 1.062 0 00-.238-1.028 1.017 1.017 0 00-.996-.294c-.547.14-.881.7-.752 1.257.13.558.675.907 1.225.783zm0 16.876c.359-.087.644-.36.75-.72a1.062 1.062 0 00-.237-1.019 1.018 1.018 0 00-.985-.301 1.037 1.037 0 00-.762.717c-.108.361-.017.754.239 1.028.245.263.606.377.953.305l.043-.01zM17.19 3.5a.631.631 0 00.628-.64c0-.355-.279-.64-.628-.64a.631.631 0 00-.628.64c0 .355.28.64.628.64zm-10.38 0a.631.631 0 00.628-.64c0-.355-.28-.64-.628-.64a.631.631 0 00-.628.64c0 .355.279.64.628.64zm-5.182 7.852a.631.631 0 00-.628.64c0 .354.28.639.628.639a.63.63 0 00.627-.606l.001-.034a.62.62 0 00-.628-.64zm5.182 9.13a.631.631 0 00-.628.64c0 .355.279.64.628.64a.631.631 0 00.628-.64c0-.355-.28-.64-.628-.64zm10.38.018a.631.631 0 00-.628.64c0 .355.28.64.628.64a.631.631 0 00.628-.64c0-.355-.279-.64-.628-.64zm5.182-9.148a.631.631 0 00-.628.64c0 .354.279.639.628.639a.631.631 0 00.628-.64c0-.355-.28-.64-.628-.64zm-.384-4.992a.24.24 0 00.244-.249.24.24 0 00-.244-.249.24.24 0 00-.244.249c0 .142.122.249.244.249zM11.991.497a.24.24 0 00.245-.248A.24.24 0 001.99 0a.24.24 0 00-.244.249c0 .133.108.236.223.247l.021.001zM2.011 6.36a.24.24 0 00.245-.249.24.24 0 00-.244-.249.24.24 0 00-.244.249.24.24 0 00.244.249zm0 11.263a.24.24 0 00-.243.248.24.24 0 00.244.249.24.24 0 00.244-.249.252.252 0 00-.244-.248zm19.995-.018a.24.24 0 00-.245.248.24.24 0 00.245.25.24.24 0 00.244-.25.252.252 0 00-.244-.248z',
+    doubao: [
+      'M5.31 15.756c.172-3.75 1.883-5.999 2.549-6.739-3.26 2.058-5.425 5.658-6.358 8.308v1.12C1.501 21.513 4.226 24 7.59 24a6.59 6.59 0 002.2-.375c.353-.12.7-.248 1.039-.378.913-.899 1.65-1.91 2.243-2.992-4.877 2.431-7.974.072-7.763-4.5l.002.001z',
+      'M22.57 10.283c-1.212-.901-4.109-2.404-7.397-2.8.295 3.792.093 8.766-2.1 12.773a12.782 12.782 0 01-2.244 2.992c3.764-1.448 6.746-3.457 8.596-5.219 2.82-2.683 3.353-5.178 3.361-6.66a2.737 2.737 0 00-.216-1.084v-.002z',
+      'M14.303 1.867C12.955.7 11.248 0 9.39 0 7.532 0 5.883.677 4.545 1.807 2.791 3.29 1.627 5.557 1.5 8.125v9.201c.932-2.65 3.097-6.25 6.357-8.307.5-.318 1.025-.595 1.569-.829 1.883-.801 3.878-.932 5.746-.706-.222-2.83-.718-5.002-.87-5.617h.001z',
+      'M17.305 4.961a199.47 199.47 0 01-1.08-1.094c-.202-.213-.398-.419-.586-.622l-1.333-1.378c.151.615.648 2.786.869 5.617 3.288.395 6.185 1.898 7.396 2.8-1.306-1.275-3.475-3.487-5.266-5.323z',
+    ],
+    mistral: 'M17.143 3.429v3.428h-3.429v3.429h-3.428V6.857H6.857V3.43H3.43v13.714H0v3.428h10.286v-3.428H6.857v-3.429h3.429v3.429h3.429v-3.429h3.428v3.429h-3.428v3.428H24v-3.428h-3.43V3.429z',
+  }
+  const BRAND_COLORS = {
+    anthropic: '#d97757', openai: '#10a37f', gemini: '#4285f4', deepseek: '#4d6bfe', qwen: '#615ced',
+    glm: '#3859ff', kimi: '#111111', openrouter: '#6467f2', doubao: '#325ab4', mistral: '#ff7000', other: '#6b7280',
+  }
+  // 官方彩色应用图标（Simple Icons / SVG Logos / 品牌官网 favicon，落 src/web/public/model-icons）
+  const BRAND_IMAGES = {
+    deepseek: '/model-icons/deepseek.svg', gemini: '/model-icons/gemini.svg',
+    qwen: '/model-icons/qwen.svg', glm: '/model-icons/glm.png', claude: '/model-icons/claude.svg',
+    doubao: '/model-icons/doubao.png', openrouter: '/model-icons/openrouter.svg', mistral: '/model-icons/mistral.svg',
+  }
+  const BRAND_TESTS = [
+    ['claude', /claude/i],
+    ['anthropic', /anthropic/i],
+    ['openai', /openai|chatgpt|(^|[^a-z])gpt/i],
+    ['gemini', /gemini|google|generativelanguage/i],
+    ['deepseek', /deepseek/i],
+    ['qwen', /qwen|dashscope|aliyun|tongyi|通义/i],
+    ['glm', /glm|bigmodel|zhipu|智谱/i],
+    ['kimi', /moonshot|kimi/i],
+    ['openrouter', /openrouter/i],
+    ['doubao', /doubao|bytedance|volc/i],
+    ['mistral', /mistral/i],
+  ]
+  const HOST_TESTS = [
+    ['anthropic', /anthropic/],
+    ['gemini', /googleapis|generativelanguage|google\./],
+    ['deepseek', /deepseek/],
+    ['qwen', /dashscope|aliyun|qwen/],
+    ['glm', /bigmodel|zhipu/],
+    ['kimi', /moonshot/],
+    ['openrouter', /openrouter/],
+    ['doubao', /volc|bytedance/],
+    ['mistral', /mistral/],
+    ['openai', /openai/],
+  ]
+  function brandOf(name, cfg) {
+    const n = String(name || '').toLowerCase()
+    for (const [b, re] of BRAND_TESTS) if (re.test(n)) return b
+    const models = (cfg && Array.isArray(cfg.models) ? cfg.models.join(' ') : '').toLowerCase()
+    for (const [b, re] of BRAND_TESTS) if (re.test(models)) return b
+    const host = String((cfg && cfg.baseUrl) || '').toLowerCase()
+    for (const [b, re] of HOST_TESTS) if (re.test(host)) return b
+    return 'other'
+  }
+  const isDark = () => document.documentElement.dataset.theme === 'dark'
+  function iconImg(src, size) {
+    return '<img class="brand-ic" src="' + src + '" alt="" style="width:100%;height:100%;object-fit:contain;border-radius:inherit;display:block">'
+  }
+  function brandSvg(brand, big) {
+    const size = '100%'
+    if (brand === 'openai') return iconImg(isDark() ? '/model-icons/openai-white.svg' : '/model-icons/openai.svg', size)
+    if (brand === 'kimi') return iconImg(isDark() ? '/model-icons/kimi-white.svg' : '/model-icons/kimi.svg', size)
+    const src = BRAND_IMAGES[brand]
+    if (src) return iconImg(src, size)
+    const d = ICONS[brand]
+    const paths = Array.isArray(d) ? d : d ? [d] : []
+    if (!paths.length) return ''
+    const color = brand === 'anthropic' ? (isDark() ? '#e8eaed' : '#181818') : (BRAND_COLORS[brand] || BRAND_COLORS.other)
+    const vb = brand === 'anthropic' ? '0 3.541 24 16.918' : '0 0 24 24'
+    return '<svg viewBox="' + vb + '" aria-hidden="true" fill="currentColor" style="width:100%;height:100%;color:' + color + '">' +
+      paths.map((p) => '<path d="' + p + '"/>').join('') + '</svg>'
+  }
+
+  /* ---------- 数据 ---------- */
+  function providers() { return CRED && CRED.providers ? CRED.providers : {} }
+  function api(p) { return apiUrl(p) }
+  function scrollCardTop() {
+    const sc = BODY && BODY.closest('.view-scroll')
+    if (sc) sc.scrollTo({ top: 0 })
+  }
+  function renderGridHost() { if (GRID_REFRESH) GRID_REFRESH() }
+
+  function loadModelsDev() {
+    if (MODELS_DEV) return Promise.resolve(MODELS_DEV)
+    if (Date.now() - MODELS_DEV_FAILED_AT < 60_000) return Promise.reject(new Error(MODELS_DEV_ERR || '元数据源暂不可用'))
+    if (!modelsDevPromise) {
+      const ctl = new AbortController()
+      const timer = setTimeout(() => ctl.abort(), 20_000)
+      modelsDevPromise = fetch(MODELS_DEV_URL, { signal: ctl.signal })
+        .then((r) => { if (!r.ok) throw new Error('HTTP ' + r.status); return r.json() })
+        .finally(() => clearTimeout(timer))
+        .then((d) => { MODELS_DEV = d; MODELS_DEV_ERR = ''; return d })
+        .catch((e) => {
+          MODELS_DEV_ERR = e.message || String(e)
+          MODELS_DEV_FAILED_AT = Date.now()
+          modelsDevPromise = null
+          throw e
+        })
+    }
+    return modelsDevPromise
+  }
+  function loadPricing() {
+    if (PRICING) return Promise.resolve(PRICING)
+    pricingPromise ||= fetch(api('/gateway/file?label=' + encodeURIComponent(ROOT_LABEL) + '&path=' + encodeURIComponent(PRICING_PATH)))
+      .then((r) => { if (!r.ok) throw new Error('HTTP ' + r.status); return r.text() })
+      .then((txt) => { PRICING = JSON.parse(txt); PRICING_ERR = ''; return PRICING })
+      .catch((e) => {
+        PRICING_ERR = e.message || String(e)
+        pricingPromise = null
+        throw e
+      })
+    return pricingPromise
+  }
+  function prefetchModelInfo() {
+    const jobs = []
+    if (!MODELS_DEV && Date.now() - MODELS_DEV_FAILED_AT >= 60_000) jobs.push(loadModelsDev().catch(() => {}))
+    if (!PRICING) jobs.push(loadPricing().catch(() => {}))
+    if (!jobs.length) return
+    Promise.all(jobs).then(() => {
+      if (VIEW.mode === 'model') renderModelDetail()
+      else if (VIEW.mode === 'detail') renderModelGrid(modelSection())
+    })
+  }
+
+  function fetchCatalogData(name) {
+    const running = CATALOG_INFLIGHT.get(name)
+    if (running) return running
+    const p = (async () => {
+      const r = await fetch(api('/gateway/models/catalog?provider=' + encodeURIComponent(name)))
+      const d = await r.json().catch(() => ({}))
+      if (!r.ok) throw new Error(d.error || ('HTTP ' + r.status))
+      return {
+        models: Array.isArray(d.models) ? d.models : [],
+        url: d.url || '',
+        ok: d.ok !== false,
+        error: d.ok === false ? (d.error || '供应商未返回模型清单') : '',
+      }
+    })().finally(() => CATALOG_INFLIGHT.delete(name))
+    CATALOG_INFLIGHT.set(name, p)
+    return p
+  }
+  function applyCatalogToView(name, data) {
+    const st = providerStateFor(name)
+    if (!st) return
+    st.catalog = { models: mergeCatalog(data.models || [], st.selected), url: data.url || '' }
+    st.error = data.ok ? '' : friendlyError(data.error || '供应商未返回模型清单')
+    st.loading = false
+    if (VIEW.mode === 'detail') { st.restoreScroll = currentScroll(); renderProviderDetail() }
+    else renderModelDetail()
+  }
+  function prefetchCatalogs(force) {
+    for (const name of Object.keys(providers())) {
+      const cached = CATALOG_CACHE.get(name)
+      if (!force && cached && cached.ok) continue
+      fetchCatalogData(name)
+        .then((d) => {
+          const rec = { ...d, at: Date.now() }
+          CATALOG_CACHE.set(name, rec)
+          applyCatalogToView(name, rec)
+        })
+        .catch((e) => {
+          const rec = { models: [], url: '', ok: false, error: friendlyError(e.message || e), at: Date.now() }
+          CATALOG_CACHE.set(name, rec)
+          applyCatalogToView(name, rec)
+        })
+    }
+  }
+
+  async function readCredentials() {
+    const r = await fetch(api('/gateway/file?label=' + encodeURIComponent(ROOT_LABEL) + '&path=' + encodeURIComponent(CRED_PATH)))
+    if (!r.ok) throw new Error('读取凭据池失败：HTTP ' + r.status)
+    const m = /"?([\d.]+)"?/.exec(r.headers.get('ETag') || '')
+    CRED_MTIME = m ? Number(m[1]) : 0
+    CRED = JSON.parse(await r.text())
+  }
+  // 首次进入拉取；force = 手动刷新。结果回到网格（宿主局部重渲）。
+  function ensureModels(force) {
+    if (LOADING) return LOAD_PROMISE || Promise.resolve()
+    if (CRED && !force) return Promise.resolve()
+    LOADING = true
+    LOAD_ERR = ''
+    renderGridHost()
+    LOAD_PROMISE = (async () => {
+      try {
+        await readCredentials()
+        prefetchModelInfo()
+        prefetchCatalogs(!!force)
+
+        VIEW = { mode: 'grid' }
+        PVIEW = null
+      } catch (e) {
+        LOAD_ERR = '加载失败：' + (e && e.message ? e.message : String(e))
+      } finally {
+        LOADING = false
+        LOAD_PROMISE = null
+        renderGridHost()
+      }
+    })()
+    return LOAD_PROMISE
+  }
+  function modelsState() { return { loading: LOADING, error: LOAD_ERR } }
+
+  /* ---------- 供应商列表（宿主网格） ---------- */
+  function providerItem(name, cfg) {
+    const active = CRED.activeProvider === name
+    const count = Array.isArray(cfg.models) ? cfg.models.length : 0
+    return {
+      key: name,
+      name: providerLabel(name),
+      desc: [count + ' 个已启用模型', cfg.baseUrl].filter(Boolean).join(' · '),
+      icon: brandSvg(brandOf(name, cfg)),
+      color: MgrUI.color(name),
+      initial: (name[0] || '?').toUpperCase(),
+      action: active ? { on: true, title: '默认供应商' } : undefined,
+    }
+  }
+  function modelsItems(q) {
+    const query = String(q || '').trim().toLowerCase()
+    const ps = providers()
+    return Object.keys(ps)
+      .filter((n) => !query || n.toLowerCase().includes(query) || providerLabel(n).toLowerCase().includes(query) || String(ps[n].baseUrl || '').toLowerCase().includes(query))
+      .map((n) => providerItem(n, ps[n]))
+  }
+
+  /* ---------- 供应商详情 ---------- */
+  function currentScroll() {
+    const sc = BODY && BODY.closest('.view-scroll')
+    return sc ? sc.scrollTop : 0
+  }
+  function restoreScroll(top) {
+    const sc = BODY && BODY.closest('.view-scroll')
+    if (sc && top) sc.scrollTop = top
+  }
+  function modelSection() {
+    return BODY ? BODY.querySelector('.model-sec') : null
+  }
+  function renderProviderDetail() {
+    const name = VIEW.provider
+    const cfg = providers()[name]
+    if (!cfg || !BODY) { backToGrid(); return }
+    const active = CRED.activeProvider === name
+    MgrUI.detail(BODY, {
+      typeLabel: '供应商',
+      name: providerLabel(name),
+      icon: brandSvg(brandOf(name, cfg), true),
+      color: MgrUI.color(name),
+      initial: (name[0] || '?').toUpperCase(),
+      action: active ? { on: true, title: '默认供应商' } : undefined,
+      onBack() { backToGrid() },
+      onMounted(host) {
+        const d = host.querySelector('.mgr-dl-desc')
+        if (d) d.remove()
+        const sec = host.querySelector('.mgr-dl-sec')
+        if (sec) sec.remove()
+        mountModelSection(host)
+      },
+    })
+    if (VIEW.restoreScroll) { restoreScroll(VIEW.restoreScroll); VIEW.restoreScroll = 0 }
+  }
+  function mountModelSection(host) {
+    const pane = host.querySelector('.mgr-detail')
+    if (!pane) return
+    pane.classList.add('models-view')
+    const sec = document.createElement('div')
+    sec.className = 'model-sec'
+    sec.innerHTML =
+      '<div class="model-bar">' +
+        '<div class="mgr-search">' + I.mag + '<input type="text" data-model-search placeholder="搜索模型…" autocomplete="off" spellcheck="false"></div>' +
+        '<span class="mgr-note" data-cat-note hidden></span>' +
+        '<button class="mgr-retry" type="button" data-act="save">保存启用项</button>' +
+      '</div>' +
+      '<div class="mgr-grid" data-mgr-grid></div>'
+    pane.appendChild(sec)
+    sec.querySelector('[data-model-search]').value = VIEW.q || ''
+    syncNote()
+    syncSelection()
+    renderModelGrid(sec)
+  }
+  function modelGridOpts() {
+    const q = String(VIEW.q || '').trim().toLowerCase()
+    const rows = (VIEW.catalog.models || []).filter((m) => !q || m.id.toLowerCase().includes(q) || String(m.name || '').toLowerCase().includes(q))
+    const dates = new Map(rows.map((m) => [m.id, (metaFor(VIEW.provider, m.id) || {}).release_date || '']))
+    rows.sort((a, b) => {
+      const da = dates.get(a.id)
+      const db = dates.get(b.id)
+      if (da && db) return db < da ? -1 : db > da ? 1 : 0
+      if (da) return -1
+      if (db) return 1
+      return 0
+    })
+    return {
+      items: rows.map(modelItem),
+      empty: q ? '没有匹配的模型' : '暂无模型',
+      onItem(key) { openModelDetail(key) },
+      onAction(key) { toggleModel(key) },
+    }
+  }
+  function renderModelGrid(host) { MgrUI.grid(host || modelSection() || BODY, modelGridOpts()) }
+  function modelItem(m) {
+    const on = VIEW.selected.has(m.id)
+    const tags = []
+    if (m.vision) tags.push('识图')
+    if (m.tool) tags.push('工具绑定')
+    if (on) tags.push('已启用')
+    return {
+      key: m.id,
+      name: m.id,
+      desc: [m.name, ...tags].filter(Boolean).join(' · '),
+      color: MgrUI.color(m.id),
+      initial: (m.id[0] || '?').toUpperCase(),
+      action: { on, key: m.id, title: on ? '已启用（点击停用）' : '未启用（点击启用）' },
+    }
+  }
+
+  /* ---------- 模型详情 ---------- */
+  function findMeta(models, lower) {
+    if (!models) return null
+    for (const [k, m] of Object.entries(models)) {
+      if (k.toLowerCase() === lower) return m
+      const canon = m && m.canonical_model_id
+      if (canon && String(canon).toLowerCase().split('/').pop() === lower) return m
+      if (m && String(m.id || '').toLowerCase().split('/').pop() === lower) return m
+    }
+    return null
+  }
+  function metaFor(provider, model) {
+    const lower = String(model).toLowerCase()
+    const key = provider + '\u0000' + lower
+    if (META_CACHE.has(key)) return META_CACHE.get(key)
+    if (!MODELS_DEV) return null
+    const pid = CATALOG_PROVIDER_OF[provider] || provider
+    let result = null
+    const local = findMeta(MODELS_DEV[pid] && MODELS_DEV[pid].models, lower)
+    if (local) result = { ...local, __from: pid }
+    else {
+      for (const [p, node] of Object.entries(MODELS_DEV)) {
+        if (p === pid) continue
+        const hit = findMeta(node && node.models, lower)
+        if (hit) { result = { ...hit, __from: p }; break }
+      }
+    }
+    META_CACHE.set(key, result)
+    return result
+  }
+  function visionFromMeta(provider, model) {
+    const meta = metaFor(provider, model)
+    if (!meta || !meta.modalities || !Array.isArray(meta.modalities.input)) return undefined
+    return meta.modalities.input.includes('image')
+  }
+  function applyVisionFromMeta(cfg, provider, models) {
+    if (!cfg || !Array.isArray(models) || !models.length) return 0
+    let changed = 0
+    cfg.modelVision = cfg.modelVision && typeof cfg.modelVision === 'object' ? cfg.modelVision : {}
+    for (const id of models) {
+      const v = visionFromMeta(provider, id)
+      if (v === true) { if (cfg.modelVision[id] !== true) { cfg.modelVision[id] = true; changed++ } }
+      else if (v === false && Object.prototype.hasOwnProperty.call(cfg.modelVision, id)) { delete cfg.modelVision[id]; changed++ }
+    }
+    return changed
+  }
+  async function ensureModelMeta() {
+    if (!MODELS_DEV) await loadModelsDev().catch(() => {})
+    return !!MODELS_DEV
+  }
+
+  function priceFor(provider, model, meta) {
+    const name = String(model).toLowerCase()
+    const offId = OFFICIAL_PROVIDER_OF[provider]
+    const off = offId && PRICING && PRICING.official && PRICING.official[offId]
+    const offEntry = off && off.models && off.models[name]
+    if (offEntry && Array.isArray(offEntry.tiers) && offEntry.tiers.length) {
+      return { source: offEntry.source || off.source, tiers: offEntry.tiers, currency: offEntry.tiers[0].currency || 'CNY' }
+    }
+    const catId = CATALOG_PROVIDER_OF[provider]
+    const cat = catId && PRICING && PRICING.catalog && PRICING.catalog[catId]
+    const catEntry = cat && cat.models && cat.models[name]
+    if (catEntry && Array.isArray(catEntry.tiers) && catEntry.tiers.length) {
+      return { source: catEntry.source || cat.source, tiers: catEntry.tiers, currency: catEntry.tiers[0].currency || 'USD' }
+    }
+    const cost = meta && meta.cost
+    if (cost && (typeof cost.input === 'number' || typeof cost.output === 'number')) {
+      return {
+        source: 'models.dev/' + (meta.__from || catId || provider),
+        currency: 'USD',
+        tiers: [{
+          money: {
+            input: cost.input || 0,
+            output: cost.output || 0,
+            cacheRead: cost.cache_read || 0,
+            cacheWrite: typeof cost.cache_write === 'number' ? cost.cache_write : (cost.input || 0),
+          },
+          currency: 'USD',
+        }],
+      }
+    }
+    return null
+  }
+  function currentPeriod() {
+    const bj = new Date(Date.now() + 8 * 3600_000)
+    const day = bj.getUTCDay()
+    if (day === 0 || day === 6) return 'offPeak'
+    const h = bj.getUTCHours()
+    return (h >= 9 && h < 12) || (h >= 14 && h < 18) ? 'peak' : 'offPeak'
+  }
+  function fmtNum(n) {
+    if (typeof n !== 'number' || !isFinite(n)) return '—'
+    return String(Math.round(n * 10000) / 10000)
+  }
+  function fmtTokens(n) {
+    const v = Number(n)
+    if (!isFinite(v) || v <= 0) return '—'
+    const s = v.toLocaleString('zh-CN')
+    return v >= 1_000_000 ? s + '（约 ' + (Math.round(v / 100_000) / 10) + 'M）' : s
+  }
+  function bandLabel(t) {
+    const b = []
+    if (t.inputMinK != null || t.inputMaxK != null) {
+      b.push('输入 ' + (t.inputMinK != null ? t.inputMinK : 0) + 'K–' + (t.inputMaxK != null ? t.inputMaxK + 'K' : '不限'))
+    }
+    if (t.outputMinK != null || t.outputMaxK != null) {
+      b.push('输出 ' + (t.outputMinK != null ? t.outputMinK : 0) + 'K–' + (t.outputMaxK != null ? t.outputMaxK + 'K' : '不限'))
+    }
+    return b.join(' · ')
+  }
+  function priceCardsHtml(tier) {
+    const sym = SYM[tier.currency] || ''
+    const rate = PRICING && typeof PRICING.rate === 'number' ? PRICING.rate : null
+    const cells = [['输入', tier.money.input], ['输出', tier.money.output], ['缓存读', tier.money.cacheRead], ['缓存写', tier.money.cacheWrite]]
+    return '<div class="price-grid">' + cells.map(([k, v]) =>
+      '<div class="price-card"><div class="price-k">' + esc(k) + '</div>' +
+      '<div class="price-v">' + esc(sym + fmtNum(v)) + '<span class="price-u">/ 百万 tokens</span></div>' +
+      (tier.currency === 'USD' && rate && typeof v === 'number'
+        ? '<span class="price-alt">≈ ¥' + esc(fmtNum(v * rate)) + '</span>' : '') +
+      '</div>').join('') + '</div>'
+  }
+  function priceSectionHtml(provider, model, meta, loading) {
+    const price = priceFor(provider, model, meta)
+    let body = ''
+    if (!price) {
+      let msg
+      if (loading) msg = '正在加载价目…'
+      else {
+        const out = (meta && meta.modalities && meta.modalities.output) || []
+        if (out.some((m) => m === 'image' || m === 'video' || m === 'audio')) {
+          msg = '该模型按生成内容计费（图片/视频/音频），不是 token 单价；models.dev 与厂商价目均未收录金额。'
+        } else if (PRICING_ERR) {
+          msg = '价目缓存不可读（' + esc(PRICING_ERR) + '），models.dev 也未收录该模型单价。'
+        } else {
+          msg = '厂商价目与 models.dev 目录均未收录该模型单价。'
+        }
+      }
+      body = '<div class="minfo-note' + (loading ? '' : ' warn') + '">' + msg + '</div>'
+    } else {
+      const multi = price.tiers.length > 1
+      const cur = currentPeriod()
+      body = price.tiers.map((t) => {
+        const label = t.period ? (t.period === 'peak' ? '高峰时段' : '空闲时段') : bandLabel(t)
+        const now = t.period && t.period === cur ? '<span class="price-now">当前时段</span>' : ''
+        return (multi && label ? '<div class="price-tier"><div class="price-tier-h">' + esc(label) + now + '</div>' : '') +
+          priceCardsHtml(t) + (multi && label ? '</div>' : '')
+      }).join('')
+      let note = price.currency === 'CNY' ? '人民币 / 百万 tokens' : ''
+      if (price.tiers.some((t) => t.period)) note += (note ? '；' : '') + '高峰 = 工作日 9:00–12:00、14:00–18:00（北京时间）'
+      if (note) body += '<div class="price-note">' + note + '</div>'
+    }
+    return '<section class="minfo-sec"><h3 class="mgr-dl-sech">API 价格<span class="minfo-src">每百万 tokens</span></h3>' + body + '</section>'
+  }
+  function capsOf(meta, catalogModel) {
+    const caps = []
+    if (meta) {
+      const inp = (meta.modalities && meta.modalities.input) || []
+      const out = (meta.modalities && meta.modalities.output) || []
+      const outZh = { text: '文本生成', image: '图片生成', video: '视频生成', audio: '音频生成' }
+      out.forEach((m) => { if (outZh[m]) caps.push(outZh[m]) })
+      if (inp.includes('image')) caps.push('识图')
+      if (inp.includes('video')) caps.push('视频理解')
+      if (inp.includes('audio')) caps.push('音频输入')
+      if (inp.includes('pdf')) caps.push('PDF 输入')
+      if (meta.tool_call) caps.push('工具调用')
+      if (meta.reasoning) caps.push('推理')
+      if (meta.structured_output) caps.push('结构化输出')
+      if (meta.attachment) caps.push('附件')
+      if (meta.open_weights) caps.push('开源权重')
+    } else {
+      if (catalogModel && catalogModel.vision) caps.push('识图')
+      if (catalogModel && catalogModel.tool) caps.push('工具调用')
+    }
+    return [...new Set(caps)]
+  }
+  function capsSectionHtml(meta, catalogModel, loading) {
+    const caps = capsOf(meta, catalogModel)
+    let src = ''
+    if (meta && meta.modalities) {
+      const inp = (meta.modalities.input || []).map((m) => MODAL_ZH[m] || m).join(' / ')
+      const out = (meta.modalities.output || []).map((m) => MODAL_ZH[m] || m).join(' / ')
+      src = '输入 ' + (inp || '—') + ' · 输出 ' + (out || '—')
+    }
+    let body
+    if (caps.length) {
+      body = '<div class="chips">' + caps.map((c, i) =>
+        '<span class="chip' + (i < 3 ? ' strong' : '') + '">' + esc(c) + '</span>').join('') + '</div>'
+    } else if (loading) {
+      body = '<div class="minfo-note">正在加载模型能力…</div>'
+    } else {
+      body = '<div class="minfo-note">能力明细不可用（元数据源未收录该模型）。</div>'
+    }
+    const warn = !meta && MODELS_DEV_FAILED_AT
+      ? '<div class="minfo-note warn">元数据源不可达（' + esc(MODELS_DEV_ERR) + '），仅显示本地清单已知能力。</div>'
+      : ''
+    return '<section class="minfo-sec"><h3 class="mgr-dl-sech">能力<span class="minfo-src">' + esc(src) + '</span></h3>' + body + warn + '</section>'
+  }
+  function reasoningLevels(meta) {
+    if (!meta) return ''
+    const opts = meta.reasoning_options
+    if (!Array.isArray(opts) || !opts.length) return meta.reasoning ? '支持思考（档位未公开）' : ''
+    const parts = []
+    for (const o of opts) {
+      if (!o || typeof o !== 'object') continue
+      if (o.type === 'toggle') parts.push('可开关')
+      else if (o.type === 'effort' && Array.isArray(o.values) && o.values.length) {
+        parts.push(o.values.map((v) => REASON_ZH[v] || v).join(' / '))
+      } else if (o.type === 'budget' || o.type === 'tokens') parts.push('按 token 预算')
+    }
+    return parts.join(' · ')
+  }
+  function infoSectionHtml(meta, provider, model) {
+    const rows = [
+      ['发布时间', meta && meta.release_date ? meta.release_date : '—'],
+      ['更新时间', meta && meta.last_updated ? meta.last_updated : '—'],
+    ]
+    if (meta && meta.knowledge) rows.push(['知识截止', meta.knowledge])
+    if (meta && meta.limit && meta.limit.context) rows.push(['上下文窗口', fmtTokens(meta.limit.context)])
+    if (meta && meta.limit && meta.limit.output) rows.push(['最大输出', fmtTokens(meta.limit.output)])
+    const levels = reasoningLevels(meta)
+    if (levels) rows.push(['思考等级', levels])
+    if (meta && meta.family) rows.push(['模型家族', meta.family])
+    rows.push(['供应商', provider])
+    rows.push(['模型 ID', model])
+    return '<section class="minfo-sec"><h3 class="mgr-dl-sech">基本信息</h3><dl class="mgr-dl-kv">' +
+      rows.map(([k, v]) => '<div class="mgr-dl-kvrow"><dt>' + esc(k) + '</dt><dd>' + esc(String(v)) + '</dd></div>').join('') +
+      '</dl></section>'
+  }
+
+  function renderModelDetail() {
+    const v = VIEW
+    const cfg = providers()[v.provider]
+    if (!cfg || !PVIEW || !BODY) { VIEW = { mode: 'grid' }; renderGridHost(); return }
+    const meta = metaFor(v.provider, v.model)
+    const catalogModel = ((PVIEW.catalog && PVIEW.catalog.models) || []).find((m) => m.id === v.model)
+    const on = PVIEW.selected.has(v.model)
+    const loading = !MODELS_DEV && !MODELS_DEV_FAILED_AT
+    const desc = (meta && meta.description) || ''
+    const sub = [meta && meta.name, meta && meta.family].filter(Boolean).join(' · ') ||
+      (catalogModel && catalogModel.name) || v.provider
+    MgrUI.detail(BODY, {
+      typeLabel: providerLabel(v.provider),
+      name: v.model,
+      sub,
+      icon: brandSvg(brandOf(v.provider, cfg), true),
+      color: MgrUI.color(v.provider),
+      initial: (v.provider[0] || '?').toUpperCase(),
+      action: { on, key: v.model, title: on ? '已启用（点击停用）' : '未启用（点击启用）' },
+      desc,
+      onBack() { backToProvider() },
+      onAction(key) { toggleModel(key) },
+      onMounted(host) {
+        const def = host.querySelector('.mgr-dl-sec')
+        if (def) def.remove()
+        if (!desc) { const d = host.querySelector('.mgr-dl-desc'); if (d) d.remove() }
+        const pane = host.querySelector('.mgr-detail')
+        if (!pane) return
+        pane.classList.add('models-view')
+        const wrap = document.createElement('div')
+        wrap.innerHTML =
+          priceSectionHtml(v.provider, v.model, meta, loading) +
+          capsSectionHtml(meta, catalogModel, loading) +
+          infoSectionHtml(meta, v.provider, v.model)
+        pane.appendChild(wrap)
+      },
+    })
+    scrollCardTop()
+  }
+  function openModelDetail(id) {
+    if (VIEW.mode !== 'model') PVIEW = VIEW
+    VIEW = { mode: 'model', provider: PVIEW.provider, model: id }
+    renderModelDetail()
+    loadModelInfo()
+  }
+  async function loadModelInfo() {
+    const seq = ++modelInfoSeq
+    const v = VIEW
+    const needMeta = !MODELS_DEV && Date.now() - MODELS_DEV_FAILED_AT >= 60_000
+    const needPrice = !PRICING
+    if (!needMeta && !needPrice) return
+    const jobs = []
+    if (needMeta) jobs.push(loadModelsDev().catch(() => {}))
+    if (needPrice) jobs.push(loadPricing().catch(() => {}))
+    await Promise.all(jobs)
+    if (seq !== modelInfoSeq || VIEW.mode !== 'model') return
+    if (VIEW.provider !== v.provider || VIEW.model !== v.model) return
+    renderModelDetail()
+  }
+  function backToProvider() {
+    modelInfoSeq++
+    if (!PVIEW) { backToGrid(); return }
+    VIEW = PVIEW
+    PVIEW = null
+    renderProviderDetail()
+    scrollCardTop()
+  }
+
+  function syncSelection() {
+    const save = BODY && BODY.querySelector('[data-act="save"]')
+    if (save) save.textContent = '保存启用项（' + VIEW.selected.size + '）'
+  }
+  function syncNote() {
+    const input = BODY && BODY.querySelector('[data-model-search]')
+    if (input) input.placeholder = VIEW.loading ? '正在拉取清单…' : '搜索模型…'
+    const el = BODY && BODY.querySelector('[data-cat-note]')
+    if (!el) return
+    if (VIEW.error) {
+      el.hidden = false
+      el.className = 'mgr-note warn'
+      el.textContent = VIEW.error + '，已列出密钥池现有模型。'
+      el.title = el.textContent
+    } else {
+      el.hidden = true
+      el.textContent = ''
+      el.className = 'mgr-note'
+    }
+  }
+  function toggleModel(id) {
+    const sel = VIEW.mode === 'model' ? (PVIEW && PVIEW.selected) : VIEW.selected
+    if (!sel) return
+    if (sel.has(id)) sel.delete(id); else sel.add(id)
+    if (VIEW.mode === 'model') { renderModelDetail(); return }
+    renderModelGrid(modelSection())
+    syncSelection()
+  }
+
+  function friendlyError(msg) {
+    const s = String(msg || '')
+    if (/certificate|cert\b|tls|ssl|handshake|schannel/i.test(s)) return 'TLS 握手失败，当前代理节点无法连接该端点'
+    if (/abort|timeout|fetch failed|connect/i.test(s)) return '供应商端点不可达或超时'
+    return s || '未知错误'
+  }
+  function providerStateFor(name) {
+    if (VIEW.mode === 'detail' && VIEW.provider === name) return VIEW
+    if (VIEW.mode === 'model' && PVIEW && PVIEW.provider === name) return PVIEW
+    return null
+  }
+  async function loadCatalog(name) {
+    const seq = ++catalogSeq
+    const start = providerStateFor(name)
+    if (start) { start.loading = true; start.error = ''; syncNote() }
+    try {
+      const d = await fetchCatalogData(name)
+      CATALOG_CACHE.set(name, { ...d, at: Date.now() })
+      const st = providerStateFor(name)
+      if (seq !== catalogSeq || !st) return
+      st.catalog = { models: d.models, url: d.url }
+      st.error = d.ok ? '' : friendlyError(d.error || '供应商未返回模型清单')
+    } catch (e) {
+      const st = providerStateFor(name)
+      if (seq !== catalogSeq || !st) return
+      st.error = friendlyError(e.message || e)
+      st.catalog = { models: Array.from(st.selected).map((id) => ({ id, enabled: true })), url: '' }
+    } finally {
+      const st = providerStateFor(name)
+      if (seq === catalogSeq && st) {
+        st.loading = false
+        st.catalog.models = mergeCatalog(st.catalog.models, st.selected)
+        st.restoreScroll = currentScroll()
+        if (VIEW.mode === 'detail') renderProviderDetail()
+        else renderModelDetail()
+      }
+    }
+  }
+  function mergeCatalog(list, selected) {
+    const out = []
+    const seen = new Set()
+    for (const m of list) { if (!m || !m.id || seen.has(m.id)) continue; seen.add(m.id); out.push(m) }
+    for (const id of selected) if (!seen.has(id)) { seen.add(id); out.push({ id, enabled: true }) }
+    return out
+  }
+
+  /* ---------- 进入 / 返回 ---------- */
+  function openProvider(name) {
+    const cfg = providers()[name]
+    if (!cfg) return
+    const enabled = Array.isArray(cfg.models) ? cfg.models.map(String) : []
+    const selected = new Set(enabled)
+    PVIEW = null
+    const cached = CATALOG_CACHE.get(name)
+    const base = cached && cached.models.length
+      ? cached.models
+      : enabled.map((id) => ({ id, enabled: true, vision: !!(cfg.modelVision && cfg.modelVision[id] === true) }))
+    VIEW = {
+      mode: 'detail', provider: name, loading: !cached, error: cached ? cached.error : '', q: '',
+      selected,
+      catalog: { models: mergeCatalog(base, selected), url: cached ? cached.url : '' },
+    }
+    if (!cached) loadCatalog(name)
+  }
+  function backToGrid() {
+    catalogSeq++
+    modelInfoSeq++
+    PVIEW = null
+    VIEW = { mode: 'grid' }
+    if (RERENDER) RERENDER()
+  }
+
+  async function saveProvider() {
+    const name = VIEW.provider
+    const enabled = (VIEW.catalog.models || []).map((m) => m.id).filter((id) => VIEW.selected.has(id))
+    for (const id of VIEW.selected) if (!enabled.includes(id)) enabled.push(id)
+    if (!enabled.length) { toast('至少启用一个模型'); return }
+    const next = JSON.parse(JSON.stringify(CRED))
+    const cfg = next.providers[name]
+    cfg.models = enabled
+    if (!cfg.activeModel || !enabled.includes(cfg.activeModel)) cfg.activeModel = enabled[0]
+    await ensureModelMeta()
+    applyVisionFromMeta(cfg, name, enabled)
+    const btn = BODY && BODY.querySelector('[data-act="save"]')
+    if (btn) { btn.disabled = true; btn.textContent = '保存中…' }
+    try {
+      const wr = await fetch(api('/gateway/file/write'), {
+        method: 'POST', headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ label: ROOT_LABEL, path: CRED_PATH, content: JSON.stringify(next, null, 2), ...(CRED_MTIME ? { baseMtime: CRED_MTIME } : {}) }),
+      })
+      const d = await wr.json().catch(() => ({}))
+      if (!wr.ok) throw new Error(d.error === 'conflict' ? '密钥池已被其它操作修改，请刷新后重试' : (d.error || ('HTTP ' + wr.status)))
+      await readCredentials()
+      await loadCatalog(name)
+      toast('已保存 · ' + name + ' 启用 ' + enabled.length + ' 个模型')
+    } catch (e) {
+      toast('保存失败：' + (e.message || e))
+      if (btn) { btn.disabled = false; btn.textContent = '保存启用项（' + VIEW.selected.size + '）' }
+    }
+  }
+
+  // 事件委托：卡体内常驻
+  function bindDelegates() {
+    // 由宿主 mount 时调用一次；BODY 重挂后事件仍绑定在卡体（innerHTML 重写不换元素）
+    if (!BODY || BODY.__modelsBound) return
+    BODY.__modelsBound = true
+    BODY.addEventListener('click', (e) => {
+      const act = e.target.closest('[data-act]')
+      if (!act) return
+      const a = act.dataset.act
+      if (a === 'refresh') { ensureModels(true); return }
+      if (a === 'addprov') { openAdd(); return }
+      if (VIEW.mode !== 'detail') return
+      if (a === 'save') { saveProvider(); return }
+    })
+    BODY.addEventListener('input', (e) => {
+      if (!e.target.matches('[data-model-search]')) return
+      VIEW.q = e.target.value
+      renderModelGrid(modelSection())
+    })
+  }
+
+  /* ---------- 新增供应商弹窗 ---------- */
+  let MODAL = null
+  function ensureModal() {
+    if (MODAL) return MODAL
+    MODAL = document.createElement('div')
+    MODAL.className = 'mv-mask'
+    MODAL.innerHTML =
+      '<div class="mv-modal" role="dialog" aria-modal="true" aria-labelledby="mv-title">' +
+        '<h2 id="mv-title">新增供应商</h2>' +
+        '<div class="mv-field"><label for="mv-name">名称（providers 键名）</label><input id="mv-name" placeholder="例如 openrouter" autocomplete="off" spellcheck="false"></div>' +
+        '<div class="mv-field"><label for="mv-url">Base URL</label><input id="mv-url" placeholder="https://api.example.com/anthropic" autocomplete="off" spellcheck="false"></div>' +
+        '<div class="mv-two">' +
+          '<div class="mv-field"><label for="mv-proto">协议</label><select id="mv-proto">' +
+            '<option value="anthropic">anthropic（Anthropic Messages）</option>' +
+            '<option value="openai-chat">openai-chat（Chat Completions）</option>' +
+          '</select></div>' +
+          '<div class="mv-field"><label for="mv-key">API Key</label><input id="mv-key" placeholder="sk-..." autocomplete="off" spellcheck="false"></div>' +
+        '</div>' +
+        '<div class="mv-field"><label for="mv-models">启用模型（每行一个，或逗号分隔）</label><textarea id="mv-models" placeholder="model-a&#10;model-b"></textarea></div>' +
+        '<div class="mv-field"><label for="mv-active">默认模型（可留空 = 第一个）</label><input id="mv-active" placeholder="model-a" autocomplete="off" spellcheck="false"></div>' +
+        '<div class="mv-foot"><button class="mv-btn" data-mv-cancel>取消</button><button class="mv-btn primary" data-mv-submit>新增</button></div>' +
+      '</div>'
+    document.body.appendChild(MODAL)
+    MODAL.addEventListener('click', (e) => {
+      if (e.target === MODAL) { closeAdd(); return }
+      if (e.target.closest('[data-mv-cancel]')) closeAdd()
+      if (e.target.closest('[data-mv-submit]')) submitAdd()
+    })
+    addEventListener('keydown', (e) => { if (e.key === 'Escape' && MODAL.classList.contains('on')) closeAdd() })
+    return MODAL
+  }
+  function mv(id) { return ensureModal().querySelector('[id="' + id + '"]') }
+  function openAdd() {
+    ensureModal()
+    mv('mv-name').value = ''; mv('mv-url').value = ''; mv('mv-key').value = ''
+    mv('mv-models').value = ''; mv('mv-active').value = ''; mv('mv-proto').value = 'anthropic'
+    MODAL.classList.add('on')
+    setTimeout(() => mv('mv-name').focus(), 30)
+  }
+  function closeAdd() { if (MODAL) MODAL.classList.remove('on') }
+
+  async function submitAdd() {
+    const name = mv('mv-name').value.trim()
+    const baseUrl = mv('mv-url').value.trim()
+    const protocol = mv('mv-proto').value
+    const key = mv('mv-key').value.trim()
+    const rawModels = mv('mv-models').value.split(/[\n,]+/).map((s) => s.trim()).filter(Boolean)
+    const models = [...new Set(rawModels)]
+    const activeModel = mv('mv-active').value.trim() || models[0] || ''
+    if (!/^[A-Za-z0-9_-]+$/.test(name)) { toast('名称只能用字母、数字、下划线、短横线'); return }
+    if (!baseUrl || !/^https?:\/\//i.test(baseUrl)) { toast('Base URL 需以 http(s):// 开头'); return }
+    if (!key) { toast('API Key 不能为空'); return }
+    if (!models.length) { toast('至少启用一个模型（可稍后在详情页补充）'); return }
+    if (activeModel && !models.includes(activeModel)) { toast('默认模型不在启用列表里'); return }
+    if (providers()[name]) { toast('供应商「' + name + '」已存在'); return }
+    const btn = mv('mv-submit') || MODAL.querySelector('[data-mv-submit]')
+    btn.disabled = true; btn.textContent = '写入中…'
+    try {
+      await backupCredentials()
+      const next = JSON.parse(JSON.stringify(CRED))
+      const cfg = {
+        baseUrl,
+        keys: [{ value: key, exhausted: false }],
+        activeKeyIndex: 0,
+        models,
+        activeModel,
+        modelVision: {},
+      }
+      if (protocol !== 'anthropic') cfg.protocol = protocol
+      next.providers[name] = cfg
+      const wr = await fetch(api('/gateway/file/write'), {
+        method: 'POST', headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ label: ROOT_LABEL, path: CRED_PATH, content: JSON.stringify(next, null, 2), ...(CRED_MTIME ? { baseMtime: CRED_MTIME } : {}) }),
+      })
+      const d = await wr.json().catch(() => ({}))
+      if (!wr.ok) throw new Error(d.error === 'conflict' ? '密钥池已被其它操作修改，请刷新后重试' : (d.error || ('HTTP ' + wr.status)))
+      closeAdd()
+      toast('已新增供应商 ' + name)
+      await ensureModels(true)
+    } catch (e) {
+      toast('新增失败：' + (e.message || e))
+    } finally {
+      btn.disabled = false; btn.textContent = '新增'
+    }
+  }
+
+  /* ---------- 写盘辅助与卡片公开 API ---------- */
+  async function backupCredentials() {
+    const stamp = new Date().toISOString().replace(/[-:T]/g, '').slice(0, 14)
+    const dir = '.achrives/backups/.claude'
+    const bakName = 'credentials.json-' + stamp + '.bak'
+    const cr = await fetch(api('/gateway/file/create'), {
+      method: 'POST', headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ label: ROOT_LABEL, path: dir, name: bakName, kind: 'file' }),
+    })
+    if (!cr.ok) return false
+    await fetch(api('/gateway/file/write'), {
+      method: 'POST', headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ label: ROOT_LABEL, path: dir + '/' + bakName, content: JSON.stringify(CRED, null, 2) }),
+    })
+    return true
+  }
+  async function AddNewAPIKey(input) {
+    const p = input && typeof input === 'object' ? input : {}
+    const name = String(p.provider || p.name || '').trim()
+    const key = String(p.key || '').trim()
+    const baseUrl = String(p.baseUrl || '').trim()
+    const protocol = String(p.protocol || '').trim()
+    const raw = Array.isArray(p.models) ? p.models : String(p.models || '').split(/[\n,]+/)
+    const models = [...new Set(raw.map((s) => String(s).trim()).filter(Boolean))]
+    if (!/^[A-Za-z0-9_-]+$/.test(name)) throw new Error('provider 名只能用字母、数字、下划线、短横线')
+    if (!key) throw new Error('key 不能为空')
+    if (!CRED) await readCredentials()
+    const next = JSON.parse(JSON.stringify(CRED))
+    let cfg = next.providers[name]
+    let added
+    if (cfg) {
+      cfg.keys = Array.isArray(cfg.keys) ? cfg.keys : []
+      if (cfg.keys.some((k) => k && k.value === key)) throw new Error('该 Key 已存在于 ' + name)
+      cfg.keys.push({ value: key, exhausted: false })
+      if (baseUrl) cfg.baseUrl = baseUrl
+      if (protocol) cfg.protocol = protocol
+      if (models.length) {
+        cfg.models = [...new Set([...(cfg.models || []), ...models])]
+        if (!cfg.activeModel) cfg.activeModel = cfg.models[0]
+      }
+      added = 'key'
+    } else {
+      if (!/^https?:\/\//i.test(baseUrl)) throw new Error('新供应商需要合法的 baseUrl（http/https）')
+      if (!models.length) throw new Error('新供应商至少需要一个模型')
+      cfg = { baseUrl, keys: [{ value: key, exhausted: false }], activeKeyIndex: 0, models, activeModel: models[0], modelVision: {} }
+      if (protocol) cfg.protocol = protocol
+      next.providers[name] = cfg
+      added = 'provider'
+    }
+    await ensureModelMeta()
+    applyVisionFromMeta(cfg, name, added === 'provider' ? cfg.models : models)
+    await backupCredentials()
+    const wr = await fetch(api('/gateway/file/write'), {
+      method: 'POST', headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ label: ROOT_LABEL, path: CRED_PATH, content: JSON.stringify(next, null, 2), ...(CRED_MTIME ? { baseMtime: CRED_MTIME } : {}) }),
+    })
+    const d = await wr.json().catch(() => ({}))
+    if (!wr.ok) throw new Error(d.error === 'conflict' ? '密钥池已被其它操作修改，请重试' : (d.error || ('HTTP ' + wr.status)))
+    await readCredentials()
+    renderGridHost()
+    if (VIEW.provider === name) loadCatalog(name).catch(() => {})
+    return { provider: name, added, keyCount: cfg.keys.length, models: cfg.models, vision: cfg.models.filter((id) => cfg.modelVision && cfg.modelVision[id] === true) }
+  }
+  async function SyncVision(input) {
+    const only = String((input && (input.provider || input.name)) || '').trim()
+    if (only && !/^[A-Za-z0-9_-]+$/.test(only)) throw new Error('provider 名不合法')
+    if (!CRED) await readCredentials()
+    if (!(await ensureModelMeta())) throw new Error('models.dev 元数据不可用，无法判定识图能力')
+    const next = JSON.parse(JSON.stringify(CRED))
+    const result = {}
+    let total = 0
+    for (const [pn, cfg] of Object.entries(next.providers || {})) {
+      if (only && pn !== only) continue
+      if (!cfg || !Array.isArray(cfg.models)) continue
+      const changed = applyVisionFromMeta(cfg, pn, cfg.models.map(String))
+      total += changed
+      result[pn] = { models: cfg.models.length, changed, vision: cfg.models.filter((id) => cfg.modelVision && cfg.modelVision[id] === true) }
+    }
+    if (only && !result[only]) throw new Error('provider 不存在：' + only)
+    if (!total) return result
+    await backupCredentials()
+    const wr = await fetch(api('/gateway/file/write'), {
+      method: 'POST', headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ label: ROOT_LABEL, path: CRED_PATH, content: JSON.stringify(next, null, 2), ...(CRED_MTIME ? { baseMtime: CRED_MTIME } : {}) }),
+    })
+    const d = await wr.json().catch(() => ({}))
+    if (!wr.ok) throw new Error(d.error === 'conflict' ? '密钥池已被其它操作修改，请重试' : (d.error || ('HTTP ' + wr.status)))
+    await readCredentials()
+    renderGridHost()
+    if (VIEW.mode === 'detail') renderModelGrid(modelSection())
+    return result
+  }
+
+  /* ---------- 宿主接缝 ---------- */
+  // 宿主在渲染「模型」列表 / 详情时调用：绑定卡体、提供重渲口与当前视图。
+  function modelsAttach(body, ctx) {
+    BODY = body
+    RERENDER = ctx && ctx.rerender ? ctx.rerender : null
+    bindDelegates()
+  }
+  function modelsRenderDetail(body, ctx) {
+    if (VIEW.mode === 'grid') return false
+    modelsAttach(body, ctx)
+    if (VIEW.mode === 'model') renderModelDetail()
+    else renderProviderDetail()
+    return true
+  }
+  function modelsCommand(cmd) {
+    if (cmd === 'refresh') return ensureModels(true).then(() => ({}))
+    if (cmd === 'openAdd') { openAdd(); return Promise.resolve({}) }
+    return Promise.reject(new Error('未注册的命令 ' + cmd))
+  }
+
+  // 内联卡：保留原 iframe 卡的全部公开命令（agent 可继续程序化增 Key / 同步识图）
+  cardBus.registerInlineCard({
+    instanceId: 'floria-models',
+    ns: 'floria-models',
+    cmds: ['state', 'AddNewAPIKey', 'SyncVision', 'refresh', 'openAdd'],
+    handlers: {
+      state: () => ({ provider: VIEW.provider || null, providers: Object.keys(providers()) }),
+      AddNewAPIKey: (a) => AddNewAPIKey(a),
+      SyncVision: (a) => SyncVision(a),
+      refresh: () => ensureModels(true).then(() => ({})),
+      openAdd: () => { openAdd(); return {} },
+    },
+  })
+
+  // ---------- 插件卡类接口（与 kind-plugins / kind-apps 同构） ----------
+  return {
+    title: () => '模型',
+    searchPlaceholder: () => '搜索供应商…',
+    actionsHtml: () => '<button class="mgr-act" data-mgr-model-act="refresh" title="刷新">' + I.refresh + '</button>' +
+      '<button class="mgr-act" data-mgr-model-act="openAdd" title="新增供应商">' + I.dshPlus + '</button>',
+    bindActions(body) {
+      body.querySelectorAll('[data-mgr-model-act]').forEach((b) => {
+        b.addEventListener('click', () => {
+          Promise.resolve(modelsCommand(b.dataset.mgrModelAct))
+            .catch((e) => toast('操作失败：' + ((e && e.message) || e)))
+        })
+      })
+    },
+    // 列表：状态来自模块；网格数据 = 供应商
+    gridOpts(v, H) {
+      if (LOADING) return { loading: '加载凭据池中…' }
+      if (LOAD_ERR) return { error: { message: LOAD_ERR }, onRetry: () => ensureModels(true) }
+      return {
+        items: modelsItems(v.q),
+        empty: '没有匹配的供应商',
+        onItem: (key) => H.openDetail(key),
+      }
+    },
+    open(key) { openProvider(key) },
+    ensure({ body, ctx, grid }) { GRID_REFRESH = grid || null; modelsAttach(body, ctx); ensureModels(false) },
+    detail(body, key, H) { return modelsRenderDetail(body, { rerender: H.rerender }) },
+    retry: () => ensureModels(true),
+    deactivate() { closeAdd() },
+  }
+  })()
+
+
+  // 顶层四类；插件与技能共用一件（kind 由 state.mgrView.kind 决定）。
+  const KINDS = [
+    { id: 'plugins', label: '插件', mod: pluginsKind },
+    { id: 'skills', label: '技能', mod: pluginsKind },
+    { id: 'apps', label: '应用', mod: appsKind },
+    { id: 'models', label: '模型', mod: modelsKind },
+  ]
+  const modOf = (kind) => (KINDS.find((k) => k.id === kind) || KINDS[0]).mod
+
+  let MGR_DETAIL = null // { kind, key }；卡内详情瞬态，不落盘
+  let PLUGINS_CTX = null
+  let PLUGINS_BODY = null
+
+  // 类模块的宿主接缝：单个 H 贯穿列表、详情与启停回调。
+  const H = {
+    openDetail(key) {
+      const kind = state.mgrView.kind
+      const mod = modOf(kind)
+      if (mod.open) mod.open(key)
+      MGR_DETAIL = { kind, key }
+      H.rerender()
+    },
+    grid() { renderMgrGrid() },
+    rerender() { if (PLUGINS_CTX) PLUGINS_CTX.rerender() },
+    inDetail() { return !!MGR_DETAIL },
+    back() { MGR_DETAIL = null; H.rerender() },
+  }
+
+  const pluginsCardDef = {
+    id: 'plugins', title: '插件', tip: '插件 / 技能 / 应用 / 模型', icon: 'dshPlugin', tab: true,
+    mount(body, ctx) { PLUGINS_CTX = ctx; PLUGINS_BODY = body; renderMgrPlugins(body, ctx) },
+    refresh() { renderMgrGrid() },
+    deactivate() { if (modelsKind.deactivate) modelsKind.deactivate() },
+  }
+  registerCard(pluginsCardDef)
+
+  // 卡公开 API（@ 插件/技能 chip 的跳转落点）
+  cardBus.registerInlineCard({
+    instanceId: 'floria-plugins',
+    ns: 'floria-plugins',
+    cmds: ['openDetail'],
+    handlers: { openDetail: (a) => openPluginDetailByName(a && a.name) },
+  })
+
+  // 完成信号 = 清单落地；先落视图态再导航（route 会按持久化态重建）。
+  async function openPluginDetailByName(name) {
+    const n = String(name || '').trim()
+    if (!n) throw new Error('缺少插件名称')
+    await pluginsKind.ensure()
+    const hit = pluginsKind.findEntry(n)
+    if (!hit) throw new Error('未找到插件/技能：' + n)
+    state.mgrView.kind = hit.kind
+    state.mgrView.q = ''
+    saveMgrView()
+    MGR_DETAIL = { kind: hit.kind, key: n }
+    if (state.mgr !== 'plugins') navigate('#mgr/plugins')
+    H.rerender()
+    return { kind: hit.kind, name: n }
+  }
+
+  // 列表壳：分类条 + 标题 + 搜索（可带类自己的右上动作）+ 网格。
+  // 网格数据与回调由类模块的 gridOpts 展开进 browse，网格首渲即带条目。
+  function renderMgrPlugins(body, ctx) {
+    if (MGR_DETAIL) return renderMgrDetail(body, ctx)
+    const v = state.mgrView
+    const mod = modOf(v.kind)
+    MgrUI.browse(body, {
+      ...mod.gridOpts(v, H),
+      kinds: KINDS.map((k) => ({ id: k.id, label: k.label })),
+      kind: v.kind,
+      title: mod.title(v),
+      search: { placeholder: mod.searchPlaceholder(v), value: v.q },
+      actionsHtml: mod.actionsHtml ? mod.actionsHtml(v) : undefined,
+      onKind(id) { v.kind = id; saveMgrView(); ctx.rerender() },
+      onSearch(q) { v.q = q; saveMgrView(); renderMgrGrid() },
+      onRetry() { if (mod.retry) mod.retry() },
+    })
+    if (mod.bindActions) mod.bindActions(body)
+    if (mod.ensure) mod.ensure({ body, ctx, grid: renderMgrGrid })
+  }
+
+  // 网格局部重渲（类模块的数据/启停回调也走这里）
+  function renderMgrGrid() {
+    if (MGR_DETAIL || !PLUGINS_BODY) return
+    const v = state.mgrView
+    MgrUI.grid(PLUGINS_BODY, modOf(v.kind).gridOpts(v, H))
+  }
+
+  // 详情：类模块自己渲染；返回 false = 条目已不存在，退回列表
+  function renderMgrDetail(body, ctx) {
+    if (!MGR_DETAIL) return renderMgrPlugins(body, ctx)
+    const mod = modOf(MGR_DETAIL.kind)
+    const ok = mod.detail ? mod.detail(body, MGR_DETAIL.key, H) : false
+    if (!ok) { MGR_DETAIL = null; renderMgrPlugins(body, ctx) }
   }
 
   // ---------- 会话卡 ----------
@@ -6783,12 +8096,11 @@ function setFirstSendHash(v) { firstSendHash = v }
 
   // ---------- 整卡显隐中枢接线（2026-10-13 card:* 保留动词）----------
   // 执行口 = 既有路由链（navigate → route，与用户点侧栏完全同链）：open = '#preview/<label>'
-  // （route 内含 sbMode 强制回 chat、state.preview、openProjectPreview(true) 全套）；close = 回主页
-  // （renderHome 清槽）。work 模式的卡片显隐不经此口（work 面板归 sidebar 域），显式报错不静默。
+  // （route 分支 openProjectInBrowser 转交侧栏浏览器打开项目页）；close = 回主页
+  // （renderHome 清槽）。
   cardBus.setSlotHost({
     open: (label) => { navigate('#preview/' + encodeURIComponent(label)) },
     close: () => {
-      if (state.sbMode === 'work') throw new Error('work 模式的卡片显隐不经宿主槽位口')
       navigate('#/')
     },
   })
@@ -6997,21 +8309,8 @@ function setFirstSendHash(v) { firstSendHash = v }
       .catch(() => {})
   }
 
-  function openProjectPreview(label, hasPreview) {
-    // 硬进入（异 label / 帧不在场；软重入不清不重建 shell，见 mountPreview 两级重入说明）：先卸会话视图
-    // 再占预览槽——deactivateCard('session') 即 registry 契约出口，给到会话卡自身的 teardown 钩子
-    // （停实时计时 + 拆 stage 占位 + 清全局槽 + 复位 currentHash）。本卡不再懂 chat 清理清单。
-    const body0 = viewBody('preview')
-    if (state.preview !== label || !body0 || !body0.querySelector('.preview-frame')) {
-      deactivateCard('session')
-      state.preview = label
-    }
-    openCard('preview', { label, hasPreview })
-  }
-
-  // 预览渲染器（两级链的唯一一份实现：后端容器 → 静态 preview）。两个消费方——
-  // 槽位预览卡（openProjectPreview，独占主区）与 work 个性化工作区第三栏（sidebar/work.js），
-  // 到 iframe 这一层没有第二套代码。
+  // 预览渲染器（两级链的唯一一份实现：后端容器 → 静态 preview）。项目页现由侧栏浏览器承载，
+  // 主区不再挂载预览帧；到 iframe 这一层没有第二套代码。
   // 2026-09-04 重挂根修：WS 重连 onopen→hideGate 恢复链（state.preview → route）会重挂 iframe，
   // src 恒回站点根——iPad 后台杀 WS 后回到前台必触发，用户被弹回 Pj15 等站点开始页。
   // 2026-09-17 软重入根治（「打开项目界面有概率跳回 chat」二轮）：旧幂等守卫要求 previewMounted===label，
@@ -7313,85 +8612,6 @@ function setFirstSendHash(v) { firstSendHash = v }
     if (box) box.innerHTML = ''
   }
 
-  const WK_TOOL_DEFS = []
-
-  function registerWkTool(def) {
-    if (!def || typeof def.id !== 'string' || !def.id) return
-    const entry = {
-      id: def.id,
-      title: String(def.title || def.id),
-      pane: typeof def.pane === 'string' ? def.pane : '',
-      mount: typeof def.mount === 'function' ? def.mount : null,
-    }
-    const i = WK_TOOL_DEFS.findIndex((t) => t.id === entry.id)
-    if (i >= 0) WK_TOOL_DEFS[i] = entry
-    else WK_TOOL_DEFS.push(entry)
-    renderWkToolTabs()
-  }
-
-  // 预览页（iframe）申报的工具 tab（2026-10-07）。与宿主注册 WK_TOOL_DEFS 分离——申报集属于**当前加载
-  // 的那份预览文档**，随文档失效（帧换 src / 换项目 / 预览栏拆卸时 clearWkFrameTools，不变量同 rail-ext）。
-  // 帧工具**无 pane、无 mount**：它的内容由预览页自管（工具态时宿主保留预览帧在场，只把选中 id 回传帧内，
-  // 见 work.js applyPvTab / notifyFrame）。label = 申报时帧锚定的项目，用于换项目即失效。
-  const WK_FRAME_TOOLS = []
-  let wkFrameToolsLabel = ''
-
-  function registerWkFrameTools(label, tools) {
-    wkFrameToolsLabel = label || ''
-    WK_FRAME_TOOLS.length = 0
-    for (const t of tools) WK_FRAME_TOOLS.push(t)
-    renderWkToolTabs()
-  }
-  function clearWkFrameTools() {
-    if (!WK_FRAME_TOOLS.length && !wkFrameToolsLabel) return
-    WK_FRAME_TOOLS.length = 0
-    wkFrameToolsLabel = ''
-    renderWkToolTabs()
-  }
-
-  function wkToolDefs() {
-    return WK_TOOL_DEFS.concat(WK_FRAME_TOOLS)
-  }
-  function wkToolDef(id) {
-    return WK_TOOL_DEFS.find((t) => t.id === id) || WK_FRAME_TOOLS.find((t) => t.id === id) || null
-  }
-  // 归一化 tab id：已注册则原样，否则回落首枚（无工具时空串）
-  function wkToolNormId(id) {
-    if (wkToolDef(id)) return id
-    return WK_TOOL_DEFS.length ? WK_TOOL_DEFS[0].id : ''
-  }
-
-  // 当前项目有没有可视预览：**已启用**的预览卡（.claude/preview/<id>/card.json）或传统单页
-  // .claude/preview/index.html。停用卡不产生预览页签（右栏 tab 条里也不出现、服务器不拉起）。
-  // 数据未就绪时（项目列表 / 卡表未到）两项都为假；调用方须用 wkPreviewKnown 区分「已知没有」与「还不知道」。
-  function wkPreviewAvailable(label) {
-    return !!label && (enabledPreviewCardsFor(label).length > 0 || previewHasIndexPage(label))
-  }
-  function wkPreviewKnown(label) {
-    return !!label && wkProjGroups().length > 0 && previewCardsReadyFor(label)
-  }
-
-  // tab 条渲染（唯一口）：预览相关页签只在该项目**确有可视预览**时出现——
-  // 有卡 = 每卡一枚（名称取 card.json 的 title，data-wkcard 定址）；无卡但有传统单页 = 单枚「预览」
-  // （data-wkpv="" → 回 index.html）；两者皆无 = 不渲染预览页签，只留工具页签（2026-11-02 用户定案）。
-  // active 态由 work.js applyPvTab 落（卡 = state.wkPvCard，工具 = state.wkPvTab）。
-  // 注：data-wkpv="" 仍被 [data-wkpv] 属性存在选择器命中，故点击委托（work-mount.js）不用改。
-  function renderWkToolTabs() {
-    const box = $('wk-pv-tabs')
-    if (!box) return
-    const cards = enabledPreviewCardsFor(state.workProj)
-    const head = cards.length
-      ? cards.map((c) => `<button type="button" class="wk-pv-tab" data-wkcard="${esc(c.id)}">${esc(c.title)}</button>`).join('')
-      : previewHasIndexPage(state.workProj)
-        ? '<button type="button" class="wk-pv-tab" data-wkpv="">预览</button>'
-        : ''
-    const html = head + wkToolDefs().map(
-      (t) => `<button type="button" class="wk-pv-tab" data-wkpv="${esc(t.id)}">${esc(t.title)}</button>`,
-    ).join('')
-    // 本函数会被项目列表落地 / applyPanes / 帧激活反复调用：内容不变不重写 DOM（同 renderWorkBody 口径）。
-    if (box.innerHTML !== html) box.innerHTML = html
-  }
-
   // 类名一律 cmt* 前缀：全部模块顶层声明共享一个 IIFE 作用域（见 probe-web-module-scope）。
   let cmtList = []        // 当前项目评论（服务端权威副本）
   let cmtProj = ''        // cmtList 归属项目 label
@@ -7414,9 +8634,8 @@ function setFirstSendHash(v) { firstSendHash = v }
   function cmtHookOpenFile(path, id) { if (cmtOpenFile) cmtOpenFile(path, id) }
   function cmtHookEnsurePane() { if (cmtEnsurePane) cmtEnsurePane() }
 
-  // 渲染同步：面板 + 原文标记（work.js 阅读态按 cmtRangesFor 打标的唯一重绘入口）
+  // 原文标记同步（编辑器按 cmtRangesFor 打标的唯一重绘入口；评论面板已随单外壳移除）
   function cmtAfterChange() {
-    cmtRender()
     if (cmtRefreshMarks) cmtRefreshMarks()
   }
 
@@ -7466,7 +8685,6 @@ function setFirstSendHash(v) { firstSendHash = v }
     }
     cmtLoading = true
     cmtErr = ''
-    cmtRender()
     try {
       const res = await fetch(apiUrl('/gateway/comments?label=' + encodeURIComponent(proj)))
       const data = await res.json().catch(() => ({}))
@@ -7487,7 +8705,6 @@ function setFirstSendHash(v) { firstSendHash = v }
   async function cmtLoad(proj) {
     if (!proj) {
       cmtInvalidate()
-      cmtRender()
       return
     }
     if (cmtLoaded && proj === cmtProj) return
@@ -7573,13 +8790,12 @@ function setFirstSendHash(v) { firstSendHash = v }
       '<blockquote class="cmp-ex">' + esc(String(snap.text || '').slice(0, 300)) + '</blockquote>' +
       '<textarea class="cmp-in" placeholder="添加评论…" rows="3"></textarea>' +
       '<div class="cmp-bar"><button type="button" class="cmp-cancel">取消</button><button type="button" class="cmp-ok">评论</button></div>'
-    document.body.appendChild(pop)
+    popLayer().appendChild(pop)
     const r = snap.rect || { left: 0, bottom: 0 }
     const w = pop.offsetWidth
     const h = pop.offsetHeight
-    // 越界下限取**可视**视口底（键盘上沿）：innerHeight 是布局视口，键盘在场不缩，按它 clamp 会落进键盘后。
-    const vv = window.visualViewport
-    const viewBottom = vv ? vv.offsetTop + vv.height : window.innerHeight
+    // 越界下限取**可视**视口底（键盘上沿），见 core/device.js 的 viewportBottom。
+    const viewBottom = viewportBottom()
     pop.style.left = Math.round(Math.max(8, Math.min(r.left, window.innerWidth - w - 8))) + 'px'
     pop.style.top = Math.round(Math.max(8, Math.min(r.bottom + 6, viewBottom - h - 8))) + 'px'
     const ta = pop.querySelector('.cmp-in')
@@ -7619,160 +8835,9 @@ function setFirstSendHash(v) { firstSendHash = v }
   document.addEventListener('keydown', (e) => { if (e.key === 'Escape' && cmtPop) cmtClosePop() })
   window.addEventListener('scroll', (e) => { if (cmtPop && !cmtPop.contains(e.target)) cmtClosePop() }, { passive: true, capture: true })
 
-  let cmtFilter = 'all'   // 'all' | 'open'（只看未解决）
-  let cmtMounted = false
-
-  function cmtCmp(a, b) {
-    const pa = String(a.path || '')
-    const pb = String(b.path || '')
-    if (pa !== pb) return pa < pb ? -1 : 1
-    return (Number(a.l0) || 0) - (Number(b.l0) || 0)
-  }
-  function cmtItemHtml(c) {
-    const n0 = Number(c.l0) || 0
-    const n1 = Number(c.l1) || 0
-    const loc = esc(String(c.path || '')) + (n0 ? ':' + n0 + (n1 && n1 !== n0 ? '-' + n1 : '') : '')
-    return '<div class="cmt-item' + (c.resolved ? ' resolved' : '') + '" data-cid="' + esc(String(c.id || '')) + '">' +
-      '<div class="cmt-head">' +
-        '<button type="button" class="cmt-loc" data-cmtloc="' + esc(String(c.path || '')) + '">' + loc + '</button>' +
-        '<span class="cmt-time">' + esc(cmtFmtTime(c.createdAt)) + '</span>' +
-      '</div>' +
-      (c.excerpt ? '<blockquote class="cmt-ex">' + esc(String(c.excerpt)) + '</blockquote>' : '') +
-      '<div class="cmt-text">' + esc(String(c.body || '')) + '</div>' +
-      '<div class="cmt-acts">' +
-        '<button type="button" data-cmtact="resolve">' + (c.resolved ? '重开' : '解决') + '</button>' +
-        '<button type="button" class="danger" data-cmtact="del">删除</button>' +
-      '</div>' +
-    '</div>'
-  }
-  function cmtRender() {
-    const el = $('wk-cmt')
-    if (!el) return
-    if (!state.workProj) {
-      el.innerHTML = '<div class="cmt-empty">未选择项目</div>'
-      return
-    }
-    const { list: all, loading, err } = cmtState()
-    if (loading) {
-      el.innerHTML = '<div class="cmt-empty">加载中…</div>'
-      return
-    }
-    if (err) {
-      el.innerHTML = '<div class="cmt-empty">' + esc(err) + '</div>'
-      return
-    }
-    const open = all.filter((c) => !c.resolved).length
-    const head =
-      '<div class="cmt-filters">' +
-        '<button type="button" class="cmt-f' + (cmtFilter === 'all' ? ' on' : '') + '" data-cmtf="all">全部 ' + all.length + '</button>' +
-        '<button type="button" class="cmt-f' + (cmtFilter === 'open' ? ' on' : '') + '" data-cmtf="open">未解决 ' + open + '</button>' +
-      '</div>'
-    const list = (cmtFilter === 'open' ? all.filter((c) => !c.resolved) : all).slice().sort(cmtCmp)
-    const body = list.length
-      ? list.map(cmtItemHtml).join('')
-      : '<div class="cmt-empty">' + (all.length ? '没有未解决的评论' : '还没有评论。在文件里选中内容后添加。') + '</div>'
-    el.innerHTML = head + '<div class="cmt-list">' + body + '</div>'
-  }
-
-  // 面板事件委托（一次）：容器 innerHTML 整体重渲，逐条绑定会被抹掉
-  function cmtMount() {
-    const el = $('wk-cmt')
-    if (!el || cmtMounted) return
-    cmtMounted = true
-    el.addEventListener('click', (e) => {
-      const f = e.target.closest('[data-cmtf]')
-      if (f) {
-        cmtFilter = f.dataset.cmtf === 'open' ? 'open' : 'all'
-        cmtRender()
-        return
-      }
-      const loc = e.target.closest('[data-cmtloc]')
-      if (loc) {
-        const item = loc.closest('[data-cid]')
-        cmtHookOpenFile(loc.dataset.cmtloc, item ? item.dataset.cid : '')
-        return
-      }
-      const act = e.target.closest('[data-cmtact]')
-      const item = act && act.closest('[data-cid]')
-      if (!item) return
-      const c = cmtState().list.find((x) => String(x.id) === item.dataset.cid)
-      if (!c) return
-      if (act.dataset.cmtact === 'resolve') cmtToggleResolved(c)
-      else if (act.dataset.cmtact === 'del') cmtRemove(c)
-    })
-  }
-
-  // 卡描述符（与 views/cards/* 同构：id/title/命令表）。host pane 卡无槽位 mount，注册面走 ToolCapsule。
-  const commentCardDef = {
-    id: 'comment',
-    title: '评论',
-    tip: '项目评论批注',
-    icon: 'msg',
-    tab: false,
-    pane: 'wk-cmt',
-    ns: 'floria-comment',
-    cmds: ['state', 'locate'],
-  }
-
-  // ① ToolCapsule 工具页：打开该页时拉当前项目评论并渲染（cmtMount 幂等，事件委托只绑一次）
-  registerWkTool({
-    id: 'comments',
-    title: commentCardDef.title,
-    pane: commentCardDef.pane,
-    mount: () => {
-      cmtMount()
-      cmtLoad(state.workProj)
-      cmtRender()
-    },
-  })
-
-  // ② 公开 API：只读快照，无状态、幂等
-  function cmtSnapshot() {
-    const { list, proj, loading, err } = cmtState()
-    return { project: proj, total: list.length, open: list.filter((c) => !c.resolved).length, loading, error: err }
-  }
-  cardBus.registerInlineCard({
-    instanceId: 'floria-comment',
-    ns: commentCardDef.ns,
-    cmds: commentCardDef.cmds,
-    handlers: {
-      state: () => cmtSnapshot(),
-      locate: () => ({
-        ...cmtSnapshot(),
-        comments: cmtState().list.map((c) => ({
-          id: String(c.id || ''),
-          path: String(c.path || ''),
-          l0: Number(c.l0) || 0,
-          l1: Number(c.l1) || 0,
-          resolved: !!c.resolved,
-        })),
-      }),
-    },
-  })
-
-
-  // 项目排序（2026-11-12 用户定案）：按该项目「最新一次会话的时间」降序，无会话的项目排末尾
-  // （保持 findProjects 的目录枚举序）。时间取会话 updatedAt（最近活跃），缺省回退 createdAt。
-  function projectLatestAt() {
-    const at = new Map()
-    for (const s of ALL) {
-      const label = s.projectLabel
-      if (!label) continue
-      const t = s.updatedAt || s.createdAt || 0
-      if (!(at.get(label) >= t)) at.set(label, t)
-    }
-    return at
-  }
-
-  function projectPickerGroups() {
-    const at = projectLatestAt()
-    return (state.projects || [])
-      .filter((g) => g && g.label && g.scope === 'project')
-      .sort((a, b) => (at.get(b.label) || 0) - (at.get(a.label) || 0))
-  }
 
   function createProjectPicker(opts) {
-    const { pop, seat, getSelected, allowGlobal, onPick, emptyText, beforeOpen, beforeClose, canOpen } = opts
+    const { pop, seat, getSelected, allowGlobal, onPick, emptyText, beforeOpen, beforeClose, canOpen, extraHtml } = opts
     const isOpen = () => !!pop && !pop.hidden
 
     function rowHtml(label, text, isGlobal) {
@@ -7790,8 +8855,9 @@ function setFirstSendHash(v) { firstSendHash = v }
       if (!pop) return
       const rows = []
       if (allowGlobal) rows.push(rowHtml('', '全局（默认）', true))
-      for (const g of projectPickerGroups()) rows.push(rowHtml(g.label, g.label, false))
-      pop.innerHTML = rows.length ? rows.join('') : `<div class="wk-empty">${esc(emptyText || '未发现项目')}</div>`
+      for (const g of sortedProjects()) rows.push(rowHtml(g.label, g.label, false))
+      const list = rows.length ? rows.join('') : `<div class="wk-empty">${esc(emptyText || '未发现项目')}</div>`
+      pop.innerHTML = list + (extraHtml ? extraHtml() : '')
     }
 
     async function open() {
@@ -7827,27 +8893,15 @@ function setFirstSendHash(v) { firstSendHash = v }
     }
     return { render, open, close, toggle, isOpen }
   }
-  // 项目槽缺省（新项目 / 无槽时用）。**键名 = 槽内键名 = state 上同名 live 字段**
-  // （state.workSlots[<label>]，见 core/ui-state.js 与 core/storage.js 的 stashWorkSlot/loadWorkSlot）。
-  // 一个键一件事，槽与 live 字段一一对应，不再有两套命名（旧 wkPanes 的 workspace/sidebar 已并入
-  // wkPreview/panelPinned，由 loadWork 的迁移一次性折叠）。
+  // 项目槽缺省（新项目 / 无槽时用）。键名 = 槽内键名 = state 上同名 live 字段。
   const WORK_SLOT_DEF = {
-    wkTab: 'files',        // 侧栏体：'files' 文件树 / 'chat' 会话列表
-    wkMainTab: 'chat',     // 下沉区：'chat' 助手 / 'file' 编辑区 / 'plugins' 项目插件页
-    wkAssist: true,        // 聊天 tab 是否在场
-    wkAssistMode: 'side',  // 助手形态：'side' 靠栏 / 'float' 悬浮卡 / 'slim' 收敛输入栏
-    wkAssistH: 430,        // 悬浮卡高度 px
-    wkChats: [],           // 顶栏聊天胶囊开放集（会话 hash 或 'new'）
+    wkMainTab: 'chat',     // 主区：'chat' 会话 / 'file' 编辑区 / 'plugins' 项目插件页
+    wkChats: [],           // 顶栏聊天胶囊开放集（会话 hash）
     wkFiles: [],           // 顶栏文件 pill 开放集（项目内相对 POSIX 路径）
-    // 该项目**切换前停在哪个会话**（'' = 无活动会话）。**槽专属字段，无同名 live 字段**——
-    // 活动会话的真源是路由 state.currentHash，本键只在 stash 那一刻记下它，供切回时作恢复目标
-    // （switchWorkProject 返回它，调用方显式 navigate）。不是顶栏开放集，不进 wkChats。
+    // 该项目切换前停在哪个会话（'' = 无活动会话）。槽专属字段，无同名 live 字段——
+    // 活动会话真源 = 路由 state.currentHash，本键只在 stash 时记下，供切回时恢复（switchWorkProject 返回）。
     activeChat: '',
     workFile: '',          // 当前打开的文件（项目内相对路径）
-    wkPreview: true,       // 右栏预览列是否在场
-    wkPvTab: '',           // 右栏页态：'' = 预览态 / 已注册工具 id
-    wkPvCard: '',          // 预览态当前卡 id（'' = 无卡项目的传统单页）
-    panelPinned: false,    // 侧栏是否被主动打开（桌面）
   }
 
 
@@ -7861,8 +8915,6 @@ function setFirstSendHash(v) { firstSendHash = v }
       kind: projectKey ? 'project' : 'workspace',
       projectKey,
       projectLabel: projectKey, // 槽键 = 项目 label（/gateway/sessions 的 groups label）
-      mode: state.sbMode, // 'chat' | 'work'
-      selectedTab: state.wkTab, // 'files' | 'chat'
     }
   }
 
@@ -7884,7 +8936,6 @@ function setFirstSendHash(v) { firstSendHash = v }
     const isLive = c.kind === 'project' && c.projectKey === state.workSlotKey
     const slot = c.kind !== 'project' ? null : (isLive ? state : getWorkProjectSlot(c.projectKey))
     return {
-      tab: c.selectedTab,
       chats: slot && Array.isArray(slot.wkChats) ? slot.wkChats.slice() : [],
       files: slot && Array.isArray(slot.wkFiles) ? slot.wkFiles.slice() : [],
       activeFile: slot ? slot.workFile || '' : '',
@@ -7937,7 +8988,6 @@ function setFirstSendHash(v) { firstSendHash = v }
     apiUrl: (p) => apiUrl(p),
     getContext: () => ({
       currentHash: state.currentHash,
-      sbMode: state.sbMode,
       workProj: state.workProj,
       workFile: state.workFile,
       curUuid: live.curUuid,
@@ -7958,177 +9008,50 @@ function setFirstSendHash(v) { firstSendHash = v }
     insertAtCursorCM, surroundExt, toggleTaskLineCM, wrapKeymap, wrapSelectionCM,
     edTaskPlugin, edBlockMarkPlugin,
   } = window.FloriaCM6
-  // ---------- work 模式侧栏（Prism 式） ----------
-  // 状态源 = engine/state.js 的 sbMode / projects / workspace / workProj / workFile / wkMainTab / wkAssist /
-  // wkPreview / wkPvTab / wkPrevW（localStorage floria-ui-v1 持久化，见 saveWork/loadWork）。视图浮层开关
-  // （侧边栏）按项目分槽存 state.workSlots，切项目时由 work-context.js switchWorkProject 换槽。
+  // ---------- 工作区 ----------
+  // 状态源 = state.projects / workspace / workProj / workFile / wkMainTab / wkChats / wkFiles / workSlots
+  // （localStorage floria-ui-v1 持久化，见 saveWork/loadWork）。切项目时由 work-context.js
+  // switchWorkProject 换槽。
   // 数据源全部是现成端点，本模块零后端改动：
   //   项目列表 → /gateway/sessions 的 groups（sessions.js 顺带存进 state.projects）
   //   文件树   → GET /gateway/project?label=  的 files（walkProjectTree，无固定深度 / 每层 200 / 总预算 8000）
-  //   单文件   → GET /gateway/file?label=&path=（只读原始字节，带路径穿越防护 + 4MB 上限）
-  // 主区：sbMode=work → #chat-area 加 .work（CSS Grid 三列 = 下沉区 | 分界条 | 右栏卡）。下沉区顶部一条
-  // .wk-topbar tab 顶栏（[+] [聊天胶囊×N] [文件 pill×N]）：聊天胶囊 = 开放集 state.wkChats 一会话
-  // 一枚（命名 = 会话标题），文件 pill = 开放集 state.wkFiles 一路径一枚（命名 = 项目内相对路径，两族 ×
-  // 都关掉；开放集纯运行时、切项目重置）；同一时刻只显一个内容（#session-card = 聊天 / #work-editor =
-  // 文件）；右栏（#work-preview，与下沉区同属 #chat-area 三列之一）两态由 state.wkPvTab 定：'' = 预览态
-  // （挂项目预览帧）/ 工具 id = 工具态（顶 tab 条 + 该工具 pane，注册表 sidebar/work-tools.js）。
-  // 右栏开合 = 顶栏「工具栏」胶囊 #wk-tb-tool；也可把分界条拖窄到收敛阈值。不变量 = 聊天 / 文件 / 右栏 **至少一栏在场**，唯一
-  // 判定点 applyPanes。与「管理/预览卡」互斥：route.js 进 mgr/preview 时 setSbMode('chat')。
+  //   单文件   → GET /gateway/file?label=&path=（原始字节，带路径穿越防护 + 4MB 上限）
+  // 主区三态：#session-card（聊天）/ #work-editor（文件）/ #wk-plugins-pane（项目插件），
+  // 顶栏 #chat-tb-tabs 渲聊天胶囊 + 文件 pill + 插件胶囊。不变量 = 三态至少一个在场，判定点 applyPanes。
 
   const IMG_EXT = /\.(png|jpe?g|webp|gif|svg|bmp|ico|avif)$/i
   const MD_EXT = /\.(md|markdown)$/i
   const WK_SAVE_MS = 1000 // 编辑区自动保存去抖（停止输入后多久落盘）
-  const WK_AUTOSAVE = false // 自动保存开关：暂时停用，仅 Ctrl+S 手动落盘
-  // 空路由（currentHash ''）的**激活哨兵键**：只用于「当前激活哪一项」的判定，**绝不进入** state.wkChats
-  // ——空对话不占顶栏胶囊（2026-10-17 待办 2；状态源仍只有 state.wkChats 一处）。
+  const WK_AUTOSAVE = false // 自动保存开关：停用，仅 Ctrl+S 手动落盘
+  // 空路由（currentHash ''）的**激活哨兵键**：只用于「当前激活哪一项」的判定，绝不进入 state.wkChats。
   const WK_NEW_TAB = 'new'
-  // 侧栏体当前页 = **state.wkTab**（'files' | 'chat'）；2026-10-15 从本文件的模块局部变量提升到
-  // state 并随项目入槽（core/ui-state.js / sidebar/work-context.js）——重启不再恒回「文件」。
-  // 注（2026-10-15 注册域隔离）：state.wkTab 与 #mgr-tabs 的入表无关——那是 chat 侧栏的行，work 模式下
-  // 整块 #chat-panel 隐掉；工作区根应用 tab 的入表判据在 registry.js（按 state.preview / state.mgr 的语境）。
   let wkTree = null        // 当前项目文件树（/gateway/project 的 files）；null = 未加载
   let wkLoading = false
   let wkErr = ''
   const wkOpen = new Set() // 已展开目录（项目内相对路径）
   let edSeq = 0            // 编辑区读取序号：快速连点文件时丢弃迟到的旧响应
 
-  function setSbMode(mode) {
-    state.sbMode = mode === 'work' ? 'work' : 'chat'
-    applySbMode()
-    saveWork()
-  }
-
-  // work 模式不变量（唯一判定点）：助手栏只显示工作项目的会话——当前打开的是别的项目的会话时，
-  // 回该项目的「新对话」空态（新会话的目标项目由 engine/state.js newSessionProject 收口，seat 只读）。
-  // 判据 = **label 唯一命中**（不再硬判 scope==='project'）：工作区根「全局根 · 散装对话」也是一个
-  // 工作项目，其会话的 projectLabel 就是该 label，与项目 label 空间不重叠（待办 #7 收尾，2026-10-15）。
-  // 调用点 = 进入 work 模式 / 切换工作项目 / 路由渲染会话前（chat/route.js renderSession）。
-  // 会话尚未落地（findSession 查无 = 列表未拉或刷新中）时不判——「未知」不等于「别的项目」。
-  // 临时项目（根级时间戳任务区）的在辖会话 = 全局根散装会话（它没有自有会话，见 work-files.js 列表口径）。
+  // 当前项目的会话辖内判定：临时项目（根级时间戳任务区）的在辖会话 = 全局根散装会话；
+  // 普通项目 = projectLabel 命中。查无此会话（列表未拉/刷新中）不判——「未知」≠「别的项目」。
   function workScopeOk(hash) {
-    if (state.sbMode !== 'work' || !state.workProj || !hash) return true
+    if (!state.workProj || !hash) return true
     const s = findSession(hash)
     if (!s) return true
     return sessionInWork(s, state.workProj)
   }
-  function enforceWorkScope() {
-    if (!workScopeOk(state.currentHash)) navigate('#/')
-    renderProjSeat()
-  }
 
-  // 模式 tab「空位」定位（唯一处）：把当前 .ms-btn 的矩形以 left/right 内衬写进 .ms-thumb
-  // （.mode-switch 是 position:relative，即两钮的 offsetParent，量值可直接用）。
-  // 侧栏折叠态下 #panel 虽 width:0，但 .panel-inner 仍持 --panel-w 宽、按钮尺寸不变（只是被 overflow
-  // 裁掉），故任何时刻量都有效，无需等侧栏展开再定位。字体异步到位会改字宽 ⇒ 由 mountWork 在
-  // document.fonts.ready 后重量一次（那次不带变形动画）。
-  // 切换 = 空位「变形 + 位移」（2026-10-06 用户定案）：用 left/right 两个内衬而不是 left/width——
-  // 前缘（移动方向上的那条边）给短时长先到、后缘给长时长后到，中途两缘一快一慢 ⇒ 空位被拉长，
-  // 到位后收回成目标钮的形状；这就是「变形位移」的读数。方向性 transition 在此按方向写内联。
-  // 非切换的定位（初始化 / resize / 字体到位）一律 transition:none —— 否则首帧会播一次滑动。
-  // 空位归属（2026-10-06 二轮定案）：**落在非当前模式那侧**——处于的模式在卡片上（.ms-btn.on 回
-  // 卡面色），凹下去的那块给另一个模式。位置取 .ms-btn:not(.on)。
-  const MS_FAST = '0.16s cubic-bezier(0.2, 0.8, 0.3, 1)'
-  const MS_SLOW = '0.30s cubic-bezier(0.3, 1.04, 0.5, 1)'
-  let msAtFirst = null // 上一次空位停在哪一侧（null = 尚未定位）
-  function positionMsThumb() {
-    const sw = $('mode-switch')
-    const th = sw && sw.querySelector('.ms-thumb')
-    const btns = sw && sw.querySelectorAll('.ms-btn')
-    const btn = sw && sw.querySelector('.ms-btn:not(.on)')
-    if (!th || !btn || !btns || btns.length < 2) return
-    const first = btn === btns[0]
-    const moved = msAtFirst !== null && msAtFirst !== first
-    if (moved) {
-      // 去左侧：前缘 = 左缘 ⇒ left 快、right 慢；去右侧：前缘 = 右缘 ⇒ right 快、left 慢
-      th.style.transition = first
-        ? `left ${MS_FAST}, right ${MS_SLOW}`
-        : `right ${MS_FAST}, left ${MS_SLOW}`
-    } else {
-      th.style.transition = 'none'
-    }
-    th.style.left = btn.offsetLeft + 'px'
-    th.style.right = sw.clientWidth - btn.offsetLeft - btn.offsetWidth + 'px'
-    msAtFirst = first
-  }
 
-  // 面板与主区布局按 state 落地。启动恢复与运行期切换共用这一条路径（无第二份初始化旁路）。
-  function applySbMode() {
-    const on = state.sbMode === 'work'
-    // 进 work：槽里若停着非会话卡（管理/预览），先退卡回会话视图——work 助手栏就是 #session-card，
-    // 残留的 .view-card 会把助手栏顶成旧卡（「在预览页切到 work，助手栏还是预览页」的根因）。
-    // 退卡走 route('#/') 统一收口（顺带清管理/预览路由态、预览页注册件与后端保活心跳），不在此另起清点。
-    if (on && currentCardId() && currentCardId() !== 'session') navigate('#/')
-    document.querySelectorAll('.ms-btn').forEach((b) => b.classList.toggle('on', b.dataset.sbmode === state.sbMode))
-    positionMsThumb() // 选中钮换位 → 空位滑到另一侧（方向性 transition 由本函数写内联）
-    // #panel.work：work 模式下隐藏顶栏 #panel-search（会话搜索的 chat 模式入口）——work 的 🔍 已覆盖
-    // 当前 tab 的过滤，两者同为放大镜同屏并存即「两个搜索」的重复观感（样式见 styles.css 该段）
-    $('panel').classList.toggle('work', on)
-    // 模式色钩子（2026-10-06）：#app.work 一处驱动全部随模式切换的颜色（--sunken-bg 等，见 styles.css #app 注释）
-    $('app').classList.toggle('work', on)
-    $('chat-panel').hidden = on
-    $('work-panel').hidden = !on
-    chatArea.classList.toggle('work', on)
-    // 会话标题条只在 chat：进 work 清空内容（CSS 同步隐藏壳），回 chat 立即按当前会话补渲，
-    // 切模式不依赖后续路由/列表刷新。
-    renderChatTopbar()
-    syncSideBrowserMode(on) // 侧边浏览器只在 chat 模式在场（work 有下沉区/右栏自己的卡）
-    // 注册域随模式切换重算（2026-10-15）：外部卡（EXT）的语境口径含 work（看工作项目），模式一切换
-    // 就必须重取 #mgr-tabs（应用 tab 的语境判据只看 chat 侧 state.preview/state.mgr，不受模式影响）。
-    renderMgrTabs()
-    applyPanes()
-    enforceWorkScope() // 目标项目/只读标识随模式切换重算；开着别项目的会话时退回工作项目的新对话
-    if (on) {
-      applySidebarPin() // 进 work：侧栏开合按工作项目槽里的开关恢复（桌面）
-      ensureWork()
-      startWorkAuto()
-      startWorkLive() // 编辑卡外部改动实时同步（0.5s HEAD）；与侧栏自动对账同一对启停点
-    } else {
-      if (wkEdDirty) wkEdFlush() // 退 work 模式：pending 编辑先落盘（不阻塞模式切换）
-      hideWkPops()
-      stopWorkAuto()
-      stopWorkLive()
-    }
-  }
-
-  // 浮层两开关的真源：预览 = 第三列（个性化工作区），侧边栏 = 侧栏是否**被主动打开**
-  // （state.panelPinned，见 recent.js setPanel）。不用 state.panelOpen——后者含左缘悬停预览式唤出，
-  // 那种瞬时露出不是「界面常在」，开关不该跟亮。
-  function paneOn(k) {
-    if (k === 'workspace') return state.wkPreview
-    return !!state.panelPinned
-  }
-
-  // （2026-10-14 待办 5：视图浮层退役，原 syncPaneRows 行状态链随之删除——侧栏开关回归汉堡/收起钮直管）
-
-  // 侧边栏开关的落地入口：真源始终是 state.panelPinned，而「让侧栏开合」的唯一口是 recent.js 的 setPanel
-  // ——本函数只把它按项目槽里的值调一次（loadWorkSlot 已把槽写进 state）。移动端侧栏是全屏抽屉，恢复
-  // 打开态会盖住主区，故不恢复（槽里的值照常存，切回桌面端仍按它开合）。
-  function applySidebarPin() {
-    if (isMobile()) return
-    if (state.panelPinned) return setPanel(true, { pin: true })
-    // 待办#4（2026-10-14）：模式切换（chat⇄work）/ work 下切项目都走本函数落地侧栏开合；若此刻
-    // 鼠标正悬在侧栏区域内（用户刚在侧栏里点了模式钮/项目行），不因槽里的开关值收起——以
-    // :hover 几何判定为准保持展开（悬停预览态，不置 pin），移出仍由 recent.js 的 #sidebar
-    // mouseleave 收。判定用 matches(':hover') 而非事件标志：零状态、无漂移，切换瞬间即准。
-    if ($('sidebar').matches(':hover')) return setPanel(true)
-    setPanel(false)
-  }
-
-  // 下沉区当前显示的内容（唯一判定）：插件页是独立第三态，与助手形态无关（有项目即在）；
-  // 其余：助手靠栏时按 wkMainTab（要看文件且确有文件才给 file，否则回 chat）；助手脱流
-  // （float/slim）时它不在下沉格里 ⇒ 有文件顶上来、没有就空。'' = 下沉格空。
+  // 主区当前显示的内容（唯一判定）：插件页是独立第三态；其余按 wkMainTab（要看文件且确有文件才给 file）。
   function wkShownTab() {
     if (state.wkMainTab === 'plugins' && state.workProj) return 'plugins'
-    if (wkAssistInFlow()) return state.wkMainTab === 'file' && state.workFile ? 'file' : 'chat'
-    return state.workFile ? 'file' : ''
+    if (state.wkMainTab === 'file' && state.workFile) return 'file'
+    return 'chat'
   }
 
   // ---------- 编辑卡底部输入栏（右键「显示输入栏」） ----------
-  // 底栏是单例 #input-wrap（engine/state.js），不另造第二条输入链：条件满足时整枚移进
-  // #work-editor 流内贴底（几何见 styles.css「编辑卡输入栏」段），否则移回会话卡沉底 / 空态台面。
-  // 条件 = work 模式 + 下沉格正显示文件 tab + 编辑器偏好 input（work-cm.js 的 localStorage 唯一读写点）。
+  // 底栏是单例 #input-wrap，条件满足时整枚移进 #work-editor 流内贴底，否则移回会话卡/空态台面。
   function wkEdInputOn() {
-    return state.sbMode === 'work' && wkShownTab() === 'file' && !!wkEdGetPrefs().input
+    return wkShownTab() === 'file' && !!wkEdGetPrefs().input
   }
   function applyWkEdInput() {
     const ed = $('work-editor')
@@ -8138,21 +9061,18 @@ function setFirstSendHash(v) { firstSendHash = v }
     if (on) {
       if (inputWrap.parentNode !== ed) ed.appendChild(inputWrap)
       inputWrap.classList.add('docked')
-      chatArea.classList.add('in-session') // 会话态门控（底栏工具行 / 项目 chip 与正常会话一致）
+      chatArea.classList.add('in-session')
       return
     }
     if (inputWrap.parentNode !== ed) return // 不在编辑器里：落位归路由既有 stage/chat 链
-    // 移回：会话在场 → 会话卡沉底；空对话 → 空态台面（与 renderSession / renderHome 同口径）
     const inSession = !!state.currentHash
     mountInput(inSession ? 'chat' : 'stage')
     inputWrap.classList.toggle('docked', inSession)
     chatArea.classList.toggle('in-session', inSession)
   }
 
-  // 打开的聊天 tab 开放集（浏览器 tab 模型）：真源 = state.wkChats。**持久化、按项目重置**
-  // （2026-10-13 用户待办 11 推翻 2026-10-07 的不持久化定案；切项目清空的防线不变，见 selectProject）。
-  // 条目 = 会话 hash（**不含** WK_NEW_TAB：空态不占胶囊）。激活键 = 当前路由（currentHash；空 = 首页 ⇒ 'new'）。
-  // 增/删/渲染的唯一口都在本模块。
+  // 打开的聊天 tab 开放集：真源 = state.wkChats（持久化、按项目分槽）。
+  // 条目 = 会话 hash（不含 WK_NEW_TAB）；激活键 = 当前路由（currentHash；空 = 首页 ⇒ 'new'）。
   const wkActiveKey = () => state.currentHash || WK_NEW_TAB
   const wkKeyHash = (key) => (key === WK_NEW_TAB ? '' : key)
   const wkTabName = (key) => {
@@ -8160,809 +9080,156 @@ function setFirstSendHash(v) { firstSendHash = v }
     const s = findSession(key)
     return (s && s.title) || '未命名会话'
   }
-  // 并入守卫（2026-10-14 待办 14）：开放集不变量 = 只含当前工作项目的会话（或 new 哨兵）。
-  // route.js 在 renderSession 的 enforceWorkScope 弹回**之前**就调 syncWorkTabs 并入外项目 hash，
-  // 不守此口则外项目/全局会话胶囊先入集并被持久化（弹回也残留，顶栏串入他项目会话）。
-  // workScopeOk 查无此会话（列表未拉/刷新窗口）不判——「未知」≠「别的项目」，与 enforceWorkScope 同判据。
+  // 开放集只含当前项目的会话。查无此会话（列表未拉/刷新窗口）不判——「未知」≠「别的项目」。
   function wkEnsureTab(key) {
     if (key !== WK_NEW_TAB && !workScopeOk(key)) return
     if (!state.wkChats.includes(key)) state.wkChats.push(key)
   }
-  // 打开的**文件** tab 开放集（与聊天胶囊同构，2026-10-12）：真源 state.wkFiles（项目内相对路径），
-  // 激活项 = 单值 state.workFile。并入唯一口在此（applyPanes 按当前 workFile 兜底 ⇒ 刷新恢复的
-  // workFile 也有一枚 pill）；移除/切换在 work-editor.js closeWkFile（要 flush 编辑器，故不在此）。
-  // 开放集的落盘统一收口在 applyPanes 末尾的 saveWork（2026-10-13 待办 11）。
   function wkEnsureFileTab(p) { if (p && !state.wkFiles.includes(p)) state.wkFiles.push(p) }
-  // 关一枚 tab（× 只从顶栏移除，不删会话）。激活项被关 → 切右邻 / 左邻；一枚不剩且文件 tab 与预览
-  // 都不在场 → 保底重开空对话 tab（守「聊天 / 文件 / 预览至少一栏在场」不变量）。
+  // 关一枚聊天 tab（× 只从顶栏移除，不删会话）。激活项被关 → 切右邻/左邻；全无 → 回首页空态。
   function wkCloseTab(key) {
     const i = state.wkChats.indexOf(key)
     if (i < 0) return
     const active = wkActiveKey() === key
     state.wkChats.splice(i, 1)
-    if (!active) { applyPanes(); saveWork(); return }
+    if (!active) { applyPanes(); return }
     const next = state.wkChats[i] != null ? state.wkChats[i] : state.wkChats[i - 1]
     if (next != null) {
       navigate(next === WK_NEW_TAB ? '#/' : '#/' + encodeURIComponent(next))
-      applyPanes(); saveWork(); return
+      return
     }
-    state.wkAssist = false // 聊天 tab 全关：收起聊天栏（文件 / 预览还在即可）
-    if (state.sbMode === 'work' && !state.workFile && !state.wkPreview) {
-      state.wkAssist = true
-      navigate('#/') // 全无 → 回空态首页（助手栏在场即满足「至少一栏」）；**不**再造 new 胶囊——胶囊只由主动新建入集
-    }
-    applyPanes(); saveWork()
+    if (state.wkMainTab === 'chat') navigate('#/') // 聊天 tab 全关且正在聊天态：回空态首页
+    applyPanes()
   }
-  // 路由落地后并入开放集并重渲顶栏（唯一外部入口，chat/route.js 调）：仅 work + 聊天栏在场时插手。
-  // 开放集不变量（2026-10-17 待办 2）：**恒不含 new 哨兵**——空对话（含「+」新建）不占顶栏胶囊，
-  // new 只是激活键（currentHash===''）。历史上 new 曾被入集并持久化，故此处与「外项目污染」同点清剿。
-  function syncWorkTabs() {
+  // 路由落地后并入开放集并重渲顶栏（唯一外部入口，chat/route.js 调）：恒不含 new 哨兵；
+  // 已知归属的外项目条目一并清剿（自愈历史污染）。
+  function syncOpenTabs() {
     const key = wkActiveKey()
-    if (state.sbMode !== 'work' || !state.wkAssist) return
-    // 自愈清剿（2026-10-14 待办 14 / 2026-10-17 待办 2）：①历史污染的外项目条目（旧版无并入守卫时
-    // 入集并被持久化）在已知归属时一律移除；②new 哨兵条目（旧版 newWorkChat 主动入集并持久化）一并移除。
-    // 查无此会话（未知）不判。
     for (let i = state.wkChats.length - 1; i >= 0; i--) {
       const k = state.wkChats[i]
       if (k === WK_NEW_TAB || (findSession(k) && !workScopeOk(k))) state.wkChats.splice(i, 1)
     }
-    // 只并入**真实会话**：空路由（key === WK_NEW_TAB，即 currentHash===''）不并入；空态 = 无活动胶囊。
     if (key !== WK_NEW_TAB) wkEnsureTab(key)
     renderTopbar()
-    // 2026-10-06 根修「work 侧栏选中灰底更新慢」：可见的会话列表在 #wk-body（renderWorkBody 渲），
-    // 不在 route()/SSE 的重渲出口里（refreshList 只渲 #recent-body）。路由落地若不重渲它，行上的
-    // .on（按 currentHash 判，见 recent.js itemHtml）要等 workAutoTick 的 5s 对账才同步 → 切会话后
-    // 选中灰底滞后 1~2s 才跟手。此处随路由同步重渲一次：renderWorkBody 内有 innerHTML 比对，
-    // 未变零写 DOM，故代价可忽略，且保证 .on 与 currentHash 恒同拍。
-    renderWorkBody()
   }
 
-  // 布局落地（不变量判定唯一处 + 各布局类的唯一写口）：聊天 tab / 文件 tab / 预览至少一个在场，
-  // 全无 → 强制开助手（聊天 tab，唯一还能承载内容的常驻件）。判定仍是这一处。
+  // 布局落地（不变量判定唯一处 + 布局类的唯一写口）：聊天 / 文件 / 插件至少一个在场；
+  // 所选页缺内容时回落到聊天态。
   function applyPanes() {
-    // 编辑区滚动记忆（见 work-editor.js wkEdCaptureScroll）：必须在写 .wk-show-file 类**之前**取位置，
-    // 类一落地 #work-editor 就 display:none、scrollTop 立刻被夹回 0。
     const wasFile = chatArea.classList.contains('wk-show-file')
-    const willFile = state.sbMode === 'work' && wkShownTab() === 'file'
+    const willFile = wkShownTab() === 'file'
     if (wasFile && !willFile) wkEdCaptureScroll()
-    if (state.sbMode === 'work') {
-      // 临时项目（根级时间戳任务区）不提供右栏：顶栏工具栏胶囊 #wk-tb-tool 不渲染 ⇒ 用户无关闭入口，栏若因槽恢复或
-      // 切项目留在场就是悬空态。归一只在这一处（布局落地 = 唯一写口），状态直接写、不再嵌套 applyPanes。
-      if (isTempProjLabel(state.workProj) && state.wkPreview) {
-        state.wkPreview = false
-        state.wkPvTab = ''
-      }
-      if (!state.wkAssist && !state.workFile && !state.wkPreview && state.wkMainTab !== 'plugins') {
-        state.wkAssist = true
-        state.wkMainTab = 'chat'
-        toast('至少保留一栏')
-      }
-      // 并入当前**真实会话**（仅当聊天 tab 正被显示、且路由停在具体会话上）。空路由不并入 new：
-      // 空态 = 无活动胶囊（新建会话同样不占胶囊，2026-10-17 待办 2）。文件 tab 在场时不并入。
-      const k = wkActiveKey()
-      if (state.wkAssist && wkShownTab() === 'chat' && k !== WK_NEW_TAB) wkEnsureTab(k)
-      wkEnsureFileTab(state.workFile) // 打开着的文件 ⇒ 顶栏必有一枚对应 pill（刷新恢复的 workFile 也在此并入）
-      const shown = wkShownTab()
-      chatArea.classList.toggle('wk-show-chat', shown === 'chat')
-      chatArea.classList.toggle('wk-show-file', shown === 'file')
-      chatArea.classList.toggle('wk-show-plugins', shown === 'plugins')
-      chatArea.classList.toggle('wk-preview', !!state.wkPreview)
-      if (shown === 'plugins') mountWorkPlugins() // 内容由 work-plugins 自管（元素不变零写 DOM）
-    } else {
-      chatArea.classList.remove('wk-show-chat', 'wk-show-file', 'wk-show-plugins', 'wk-preview')
-    }
-    // 文件栏从无到有 → 编辑器重新参与布局，把切走前的滚动位置写回去（同文件才恢复）。
-    if (!wasFile && chatArea.classList.contains('wk-show-file')) wkEdRestoreScroll()
-    applyWorkCols()
+    if (state.wkMainTab === 'file' && !state.workFile) state.wkMainTab = 'chat'
+    const k = wkActiveKey()
+    if (wkShownTab() === 'chat' && k !== WK_NEW_TAB) wkEnsureTab(k)
+    wkEnsureFileTab(state.workFile)
+    const shown = wkShownTab()
+    chatArea.classList.toggle('wk-show-chat', shown === 'chat')
+    chatArea.classList.toggle('wk-show-file', shown === 'file')
+    chatArea.classList.toggle('wk-show-plugins', shown === 'plugins')
+    if (shown === 'plugins') mountWorkPlugins()
+    if (!wasFile && shown === 'file') wkEdRestoreScroll()
     renderTopbar()
-    applyPvTab()
-    applyWkEdInput() // 编辑卡输入栏：底栏单例的进出场随布局落地（条件判定唯一处见本函数上方）
-    saveWork() // 布局落地即持久化（2026-10-13 待办 11）：顶栏开放集（wkChats/wkFiles）的入列/移除
-    // 路径分散在 ensure 兜底、syncWorkTabs、closeWkFile（关非激活）等处，并非每处都 saveWork——
-    // 统一收口在布局落地这一条链上，凡可见状态变化必已过 applyPanes ⇒ 凡变化必落盘。saveWork
-    // 只 patch localStorage、不回头调 applyPanes，无环。
-  }
-
-  // 预览帧是否需要在场（判定唯一处）：栏在场 且 无宿主 pane 工具遮挡。预览态与帧工具态都要帧在场
-  // （帧工具的内容就活在帧里，见 applyPvTab 的 body 显隐规则）；宿主 pane 工具（评论）独占右栏、帧不必挂。
-  // renderWorkPreview 的渲入门与 syncWorkExtCards 的补拉门（帧不在场才补拉）都以它为准。
-  function wkFrameNeeded() {
-    if (!state.wkPreview) return false
-    const t = state.wkPvTab ? wkToolDef(state.wkPvTab) : null
-    return !t || !t.pane
-  }
-
-  // 激活卡（唯一判定）：卡表为空 = ''（传统单页预览 index.html）；否则 state.wkPvCard 命中即用，
-  // 未命中回落 default / 排序首张。卡表属当前项目（previewCardsFor 异 label 返回空表）。
-  function wkCardNormId(id) {
-    return previewCardNormId(state.workProj, id === undefined ? state.wkPvCard : id)
-  }
-
-  // 右栏 UI 落地（唯一处，纯渲染、不挂帧）：预览态 → 显 #wk-pv-body、隐全部工具 pane；工具态 → 隐预览帧、
-  // 显该注册工具 pane（其余 pane 恒隐）。tab 条随栏在场常驻（预览页签只在项目确有可视预览时渲染）。
-  // 右缘抽屉把手只在栏不在场时显示（插件图标 +「工具栏」，点它开栏）；栏在场时把手整体不渲染——
-  // 收起不走按钮，只靠把分界条拖窄到收敛阈值（见 work-assist.js bindGutter）。
-  // 未注册的 wkPvTab（旧持久化值 / 工具被摘）落成「无 pane 在场」，切一次 tab 即归一。
-  function applyPvTab() {
-    // tab 条随数据对账：项目列表 / 预览卡表异步落地后，页签集合可能变化（卡出现或消失）。
-    renderWkToolTabs()
-    // 没有可视预览（无卡、无传统 preview 页）⇒ 预览页态不存在：栏开着时页态归一到首个工具页，
-    // 否则 tab 条只剩工具页签、内容区却停在空预览（2026-11-02 用户定案）。仅「已知没有」才归一，
-    // 数据未就绪时保持原页态（否则切到有预览的项目会被先归一成评论页）。
-    if (state.wkPreview && !state.wkPvTab && wkPreviewKnown(state.workProj) && !wkPreviewAvailable(state.workProj)) {
-      const first = wkToolDefs()[0]
-      if (first) state.wkPvTab = first.id
-    }
-    const id = state.wkPvTab
-    const tool = id ? wkToolDef(id) : null
-    const bar = $('wk-pv-tabs')
-    if (bar) bar.hidden = !state.wkPreview
-    const cardId = wkCardNormId()
-    if (enabledPreviewCardsFor(state.workProj).length) state.wkPvCard = cardId
-    // 卡 tab 与工具 tab 互斥高亮：工具态（id 非空）时不亮任何卡；预览态亮当前卡。
-    document.querySelectorAll('#work-preview .wk-pv-tab[data-wkcard]').forEach((b) => b.classList.toggle('on', !id && b.dataset.wkcard === cardId))
-    document.querySelectorAll('#work-preview .wk-pv-tab[data-wkpv]').forEach((b) => b.classList.toggle('on', b.dataset.wkpv === id))
-    for (const t of wkToolDefs()) {
-      const el = t.pane ? $(t.pane) : null
-      if (el) el.hidden = !tool || t.id !== id
-    }
-    // 预览帧只在「无工具或宿主 pane 工具」工具态下让位：帧工具（无 pane）内容由预览页自管，
-    // 预览帧必须留在场（否则帧被卸载 → 预览页内的面板也一起没了）。
-    const body = $('wk-pv-body')
-    if (body) body.hidden = !!tool && !!tool.pane
-    const cap = $('wk-tb-tool')
-    if (!cap) return
-    // 临时项目（根级时间戳任务区）不渲染工具栏胶囊（2026-10-30 用户定案）：右栏在 applyPanes 已被收掉，
-    // 这里只管胶囊本身显隐。CSS 须显式 `#wk-tb-tool[hidden]{display:none}`——`.wk-tb-pill` 的
-    // `display:inline-flex` 会盖掉 UA 的 `[hidden]`。
-    cap.hidden = isTempProjLabel(state.workProj)
-    const on = state.wkPreview
-    cap.classList.toggle('on', on)
-    cap.title = on ? '关闭' : '工具栏'
-    const ico = cap.querySelector('.wk-tb-ico')
-    if (ico) ico.innerHTML = on ? I.dshClose : I.plug
-    const nm = cap.querySelector('.wk-tb-name')
-    if (nm) nm.textContent = on ? '关闭' : '工具栏'
-  }
-
-  // 右栏页态唯一写口（两维一次写）：on = 这一列在不在场；page = 省略则保持当前页，'' = 回预览页，
-  // id = 工具页。两个入口一律经此：setPvTab（右栏 tab 条，含首枚「预览」页签）与 setPane('workspace')（顶栏
-  // 「工具栏」胶囊 #wk-tb-tool，work-files.js）——不另立链路，故两条入口行为必然同源。
-  // 注：page !== '' 时才走 wkToolNormId（未注册 id 会回落到首枚工具，不能拿它表达「回预览态」）。
-  // 工具栏一打开就预热该项目后端：卡 tab 首次点击才 spawn 会空等，PDF 卡 / 日志卡切换尤其明显。
-  // 预热范围 = 项目级 backend（旧链）+ 每个**已启用且有 backend**的卡（卡级 chain）；
-  // 停用卡不预热（工具栏里也没有它的 tab）。走同一 /gateway/backend 口（ensureBackend 存活复用 + in-flight 去重）。
-  function warmWorkBackend() {
-    const label = state.workProj
-    if (!label) return
-    const g = wkProjGroups().find((p) => p.label === label)
-    if (g && g.hasBackend) warmProjectBackend(label)
-    for (const c of enabledPreviewCardsFor(label)) {
-      if (c.hasBackend) warmProjectBackend(label, c.id)
-    }
-  }
-
-  function setPvPane(on, page) {
-    const was = state.wkPreview
-    state.wkPreview = !!on
-    // 列宽状态不跨开合：关闭即清零回默认，打开（关→开）也写一次——两边都成立才算「打开必是默认大小」。
-    if (!on) {
-      state.wkPrevW = wkDefaultPrevW()
-      state.wkPvTab = ''
-    } else {
-      if (!was) state.wkPrevW = wkDefaultPrevW()
-      if (page !== undefined) state.wkPvTab = page === '' ? '' : wkToolNormId(page)
-    }
-    // 卡表已在时归一激活卡（表未就绪不能归一：会把持久化的卡 id 冲成 ''）；
-    // 未就绪由 renderWorkPreview 拉完申报后再归一。
-    if (on && enabledPreviewCardsFor(state.workProj).length) state.wkPvCard = wkCardNormId()
-    if (on) warmWorkBackend()
-    applyPanes()
-    if (state.wkPreview) syncPvContent()
+    syncSideBrowserScope()
+    applyWkEdInput()
     saveWork()
   }
 
-  // 切右栏页态（薄壳）：'' / 未注册 id → 预览态，已注册 id → 工具态。切到工具态顺带确保栏在场
-  // （点 tab 就是要看这栏）。落地后补内容：工具态调该工具的 mount（注册表契约），预览态挂预览帧。
-  function setPvTab(id) {
-    setPvPane(true, id)
-  }
-
-  // 切预览卡（唯一口）：卡 tab 点击与「卡→宿主 floria-wk-card-switch」都走此处。
-  // 切卡 = 预览页态 + 该卡目录页进 iframe（renderWorkPreview 按 state.wkPvCard 组 URL）。
-  // payload = 源卡交接给目标卡的上下文（如编译失败→日志卡要知道哪一篇/哪一次编译），
-  // 目标帧 load 后经 floria-wk-card-init 下发；同卡重入不发 load，此处直接投递。
-  function setPvCard(id, payload) {
-    if (!enabledPreviewCardsFor(state.workProj).length) return
-    const next = previewCardNormId(state.workProj, id)
-    if (!next) return
-    const same = next === state.wkPvCard && !state.wkPvTab && state.wkPreview
-    // 目标卡已经亮着且没有新交接数据：零操作。重复点同一枚卡 tab 不得再走一遍落地链
-    // （applyPanes / syncPvContent / 重挂校验），否则每点一次都可能触发一次帧重载与跳页。
-    if (same && payload === undefined) return
-    if (!same && payload !== undefined) setPendingCardPayload(state.workProj, next, payload)
-    state.wkPreview = true
-    state.wkPvTab = ''
-    state.wkPvCard = next
-    applyPanes()
-    syncPvContent()
-    saveWork()
-    if (same && payload !== undefined) {
-      const f = wkFrame()
-      if (f && f.contentWindow) {
-        try { f.contentWindow.postMessage({ type: 'floria-wk-card-init', card: next, payload }, '*') } catch { /* 帧已销毁：丢弃 */ }
-      }
-    }
-  }
-
-  // 页态落地后的内容补挂（唯一处）：预览态 → renderWorkPreview（挂/复挂预览帧）；工具态 → 该工具
-  // 的 mount（无 mount 的工具内容自管，由 pane 元素既有渲染链负责，如评论面板的 cmtLoad/cmtRender）。
-  // 每次落地都把「当前帧工具选中 id」回传预览帧（帧工具内容归预览页自管）。
-  function syncPvContent() {
-    const tool = state.wkPvTab ? wkToolDef(state.wkPvTab) : null
-    notifyFrame(tool && !tool.pane ? tool.id : '')
-    if (tool) {
-      if (tool.mount) tool.mount()
-      return
-    }
-    renderWorkPreview()
-  }
-
-  // 宿主 → 预览帧：回传当前选中的帧工具 id（'' = 回到预览页默认态）。发给 work 右栏当前那枚
-  // .preview-frame（Pj18 等预览页据此开/关自己的面板）。id 去重（同一选中不重复发）；帧不在场
-  // 或 id 未变则跳过，帧重挂/重新申报后由 syncPvContent 再对齐。
-  let wkFrameSentId = null
-  function notifyFrame(id) {
-    if (id === wkFrameSentId) return
-    const f = wkFrame()
-    if (!f || !f.contentWindow) return
-    try { f.contentWindow.postMessage({ type: 'floria-wk-tool-select', id }, '*') } catch { /* 帧已销毁：动作无声丢弃 */ }
-    wkFrameSentId = id
-  }
-  // work 右栏预览帧（唯一取处）：#wk-pv-body 内**当前显示**的那枚 .preview-frame。
-  // 卡池化后同容器可能并存多枚帧（隐藏帧留在池里不重载），一切「当前卡」判断必须按显隐取。
-  function wkFrame() {
-    const body = $('wk-pv-body')
-    return body ? activePreviewFrame(body) : null
-  }
-  // 按来源窗口反查池内预览帧（含隐藏帧）：帧申报只认自己那枚，不取「第一个」（池化后第一个常是隐藏的）。
-  function wkFrameBySource(src) {
-    const body = $('wk-pv-body')
-    if (!body || !src) return null
-    for (const el of body.querySelectorAll('.preview-frame')) if (el.contentWindow === src) return el
-    return null
-  }
-  // 池内激活帧变更（preview-frame.pvShow 的唯一回呼）：池内切回不重载 ⇒ load 不会再来一次，
-  // 该帧申报过的帧工具 / 侧栏按钮只能从帧上缓存恢复；卡→卡交接数据也只能在此补发。
-  // 首次建帧同样会走到这里（缓存为空、payload 留给 load 处理器），故不做新旧区分。
-  setPreviewActiveHook((container, el, key) => {
-    if (container !== $('wk-pv-body')) return // 槽位预览卡（chat 模式）：不参与 work 右栏的工具/按钮表
-    const label = el.dataset.label || ''
-    registerWkFrameTools(label, el.__wkTools || [])
-    setRailExtItems(el.__railItems || [])
-    renderRailExt()
-    if (state.wkPvTab && !wkToolDef(state.wkPvTab)) state.wkPvTab = ''
-    applyPanes()
-    // 换帧 = 选中态必须重发给新帧（wkFrameSentId 的去重只对同一帧成立）
-    wkFrameSentId = null
-    const tool = state.wkPvTab ? wkToolDef(state.wkPvTab) : null
-    notifyFrame(tool && !tool.pane ? tool.id : '')
-    // 新帧还没加载完就发 postMessage 会丢；交接数据等 load 处理器消费（它在加载后自会发）。
-    if (!el.__pvLoaded) return
-    const payload = takePendingCardPayload(label, key)
-    if (payload !== null && payload !== undefined) {
-      try { el.contentWindow.postMessage({ type: 'floria-wk-card-init', card: key, payload }, '*') } catch { /* 帧已销毁：丢弃 */ }
-    }
-  })
-
-  // 预览帧挂载（唯一处）：内容渲染一律走 preview-card 的 mountPreview（与槽位预览卡同一份后端容器 /
-  // 静态页两级链），本模块只决定「挂哪个项目的、什么时候挂」，不碰 iframe。
-  function hasPreviewOf(label) {
-    return wkProjGroups().some((g) => g.label === label && g.hasPreview)
-  }
-  function renderWorkPreview() {
-    if (!wkFrameNeeded()) return // 宿主 pane 工具态 / 栏不在场：预览帧不渲染（切回时 syncPvContent 再调）
-    const el = $('wk-pv-body')
-    if (!el || !state.workProj) return
-    // 项目清单未就绪（token/设备门未解锁时 loadSessions 早退 ⇒ state.projects 为空）：此刻 hasPreview
-    // 不可信，不挂任何源。等门后补拉的 ensureWork 再入。
-    if (!wkProjGroups().length) return
-    // 已知该项目没有可视预览（无卡、无传统 preview 页）：不挂任何源——预览页签也不渲染，
-    // 页态由 applyPvTab 归一到工具页，正常不会走到这里。
-    if (wkPreviewKnown(state.workProj) && !wkPreviewAvailable(state.workProj)) return
-    const label = state.workProj
-    // 卡表未就绪：先取申报（与外部卡同一请求），落地后重渲 tab 条再挂帧——
-    // 不能先挂传统 index.html，再被卡表纠正（那是一次多余的整页导航）。
-    if (!previewCardsReadyFor(label)) {
-      ensurePreviewDecls(label).then(() => {
-        if (state.workProj !== label) return
-        renderWkToolTabs()
-        applyPvTab()
-        renderWorkPreview()
-      })
-      return
-    }
-    const cardId = wkCardNormId()
-    state.wkPvCard = cardId
-    const f = wkFrame()
-    if (f && f.dataset.label === label && (f.dataset.card || '') === cardId) {
-      // 同项目同卡已亮着：零操作（不重载 = 零导航扰动）。只补一次预热——其余卡若还没进池就拉起来。
-      prefetchPreviewCards(el, label, cardId)
-      return
-    }
-    clearWkFrameTools() // 帧换文档：上一份预览页申报的工具 tab 失效（不变量同 rail-ext）
-    wkFrameSentId = null
-    // 建帧 / 池内切显隐都是异步回程，激活帧落地后由 setPreviewActiveHook 统一收尾
-    // （见下方 hook：恢复帧工具、侧栏按钮、补发交接数据）。prefetch = 同一时刻把其余卡也建进帧池。
-    mountPreview(el, label, hasPreviewOf(label), cardId, { prefetch: true })
-  }
-
-  // 预览卡文件变化（网关监听 .claude/preview → SSE → feature/preview-frame 重拉卡表后广播）：
-  // 卡表/卡目录变化后重渲 tab 条并归一激活卡。帧本身的重新挂载归 preview-frame 唯一实现，
-  // 本处只管宿主 UI（不让 preview-frame 反向 import sidebar）。
-  if (typeof window !== 'undefined') {
-    window.addEventListener('floria-preview-changed', (e) => {
-      const label = e && e.detail && e.detail.label
-      if (!label || state.workProj !== label || !state.wkPreview) return
-      applyPvTab()
-    })
-  }
-
-  // 顶栏 tab 条（唯一渲染口）：[聊天胶囊 × N] [文件 pill × N]（2026-10-12 文件 pill 起多枚并存）。
-  // 聊天胶囊 = 开放集 state.wkChats 一条一枚，命名用会话标题（空对话 = 「新对话」）；
-  // 文件 pill = 开放集 state.wkFiles 一条一枚，命名用**项目内相对路径**（MATH/main.tex）——不能用
-  // baseOf，两本书的 main.tex 会渲染成一模一样的两枚、认不出也切不动；超宽从**左侧**截断（尾部文件名
-  // 才是唯一区分段，右截断会把目录段切掉，见 styles.css 的 .wk-tb-name[dir='rtl'] 规则）。
-  // active 与下沉区显示同源（wkShownTab）：聊天 = 路由命中项、文件 = state.workFile（故点助手头部
-  // 「浮起」后聊天胶囊自然熄、文件 pill 亮）。点文件 pill = openWorkFile（唯一口，含广播）；× 关 tab
-  // 由点击委托处理。
+  // 顶栏 tab 条：[聊天胶囊 × N] [文件 pill × N]。插件页不经顶栏入口，仅由 @ 插件/技能跳转进入。
+  // 聊天胶囊 = 开放集 state.wkChats 一条一枚，命名用会话标题；文件 pill = 开放集 state.wkFiles 一条一枚，
+  // 命名用项目内相对路径（超宽从左侧截断）；插件胶囊 = 项目插件页。
+  // active 与主区显示同源（wkShownTab）：聊天 = 路由命中项、文件 = state.workFile、插件 = 插件态。
   function renderTopbar() {
-    const box = $('wk-tb-tabs')
+    const box = $('chat-tb-tabs')
     if (!box) return
-    if (state.sbMode !== 'work') { if (box.innerHTML) box.innerHTML = ''; return }
     const shown = wkShownTab()
     const active = wkActiveKey()
     const parts = []
-    if (state.wkAssist) {
-      for (const key of state.wkChats) {
-        const name = esc(wkTabName(key))
-        parts.push(`<button class="wk-tb-pill${shown === 'chat' && key === active ? ' on' : ''}" data-wkchat="${esc(key)}" title="${name}"><span class="wk-tb-name">${name}</span><span class="wk-tb-x" title="关闭">×</span></button>`)
-      }
+    for (const key of state.wkChats) {
+      const name = esc(wkTabName(key))
+      parts.push(`<button class="wk-tb-pill${shown === 'chat' && key === active ? ' on' : ''}" data-wkchat="${esc(key)}" title="${name}"><span class="wk-tb-name">${name}</span><span class="wk-tb-x" title="关闭">×</span></button>`)
     }
     for (const p of state.wkFiles) {
       const on = shown === 'file' && p === state.workFile ? ' on' : ''
       const full = esc(p)
-      parts.push(`<button class="wk-tb-pill${on}" data-wkftab="${full}" title="${full}"><span class="wk-tb-ico">${fileIcon(p)}</span><span class="wk-tb-name" dir="rtl"><span dir="ltr">${full}</span></span><span class="wk-tb-x" title="关闭">×</span></button>`)
+      parts.push(`<button class="wk-tb-pill${on}" data-wkftab="${full}" title="${full}"><span class="wk-tb-ico">${fileIcon(p)}</span><span class="wk-tb-name">${full}</span><span class="wk-tb-x" title="关闭">×</span></button>`)
     }
     const html = parts.join('')
     if (box.innerHTML !== html) box.innerHTML = html
   }
 
-  // ---------- 主区列宽（分界条拖拽，参考 Pj18 preview 的 #divider）----------
-  // 只剩一条分界条：下沉区 ↔ 预览列。列宽真源 = state.wkPrevW（预览列 px，写进 CSS 变量 --wk-pw 落 grid）。
-  // 分界条显隐 = 预览在场（.wk-preview 类由 applyPanes 落，CSS 同步收窄成单列模板）。
-  function applyWorkCols() {
-    const on = state.sbMode === 'work'
-    document.querySelectorAll('#chat-area > .work-gutter').forEach((g) => g.classList.toggle('on', on && !!state.wkPreview))
-    if (on) chatArea.style.setProperty('--wk-pw', state.wkPrevW + 'px')
-    else chatArea.style.removeProperty('--wk-pw')
-    applyAssistMode() // 列宽/显隐变了 → 悬浮卡跟着重锚（分界条拖拽、开关栏、切模式都经这里）
-  }
-
-  // 拖动分界条：只改预览列宽（条往左拉 = 预览变宽），左侧下沉区自适应吃掉余量。
-  // 常规下限 WK_PREV_MIN；上限 = 主区宽的 70%（拖不出一屏只剩预览）。
-  // 收敛：条往右拖到比 WK_PREV_COLLAPSE 更窄 ⇒ 右栏直接收掉（拖拽即关闭，不必再找关闭钮）。
-  const WK_PREV_MIN = 260
-  const WK_PREV_MAX_RATIO = 0.7
-  const WK_PREV_COLLAPSE = 220
-  // 默认列宽 = 主区宽的一半（窄窗回退 420）——固定 420 在宽屏上太窄。每次打开都回到它。
-  const WK_PREV_DEFAULT_RATIO = 0.5
-  const WK_PREV_DEFAULT_FALLBACK = 420
-  function wkDefaultPrevW() {
-    const w = chatArea.getBoundingClientRect().width
-    return w > 0 ? Math.round(w * WK_PREV_DEFAULT_RATIO) : WK_PREV_DEFAULT_FALLBACK
-  }
-  function bindGutter(g) {
-    g.addEventListener('pointerdown', (e) => {
-      if (e.button !== 0) return
-      const prev = $('work-preview')
-      const main = chatArea.getBoundingClientRect()
-      if (!prev || main.width <= 0) return
-      const right = prev.getBoundingClientRect().right
-      const maxW = Math.max(WK_PREV_MIN, Math.round(main.width * WK_PREV_MAX_RATIO))
-      g.setPointerCapture(e.pointerId)
-      g.classList.add('dragging')
-      document.body.classList.add('wk-resizing')
-      e.preventDefault()
-      const done = () => {
-        g.removeEventListener('pointermove', move)
-        g.classList.remove('dragging')
-        document.body.classList.remove('wk-resizing')
-        saveWork()
-      }
-      const move = (ev) => {
-        const w = Math.round(right - ev.clientX)
-        if (w <= WK_PREV_COLLAPSE) {
-          done()
-          setPane('workspace', false) // 收敛：拖到很窄即收掉右栏，不再压在硬地板上
-          return
-        }
-        state.wkPrevW = Math.min(maxW, Math.max(WK_PREV_COLLAPSE, w))
-        applyWorkCols()
-      }
-      g.addEventListener('pointermove', move)
-      g.addEventListener('pointerup', done, { once: true })
-      g.addEventListener('pointercancel', done, { once: true })
-    })
-  }
-
-
-  // ---------- 助手三态（2026-09-27，与 Pj18 preview 的三态助手对齐） ----------
-  // 同一张 #session-card 的三个形态：'side'（靠栏 = 聊天 tab 的内容，占下沉格）/ 'float'（悬浮卡，脱流不占格）/
-  // 'slim'（收敛成底部输入栏）。形态类落在卡上（.wk-assist-float / .wk-assist-slim），可见性与几何的
-  // 静态部分全由 CSS 给（web/styles.css「助手三态」段），本模块只写类 + 内联定位。
-  // **绝不 reparent**：卡里挂着 engine/state.js 模块级 const 引用的 messagesEl / inputWrap / charEl 单例，
-  // 搬 DOM 会丢消息流与输入草稿（Pj18 #chat-pane 的同款约束）。
-  // 锚点 = 当前可见的下沉内容栏（文件 tab 的 #work-editor）→ 整个 #chat-area；预览列固定最右不参与。
-  // 坐标一律在 #chat-area 局部系算：用 absolute + #chat-area（position:relative）作包含块，左右上下
-  // 全数相减——与壳体（body）在键盘态怎么定位无关，量到的恒是局部几何。
-  const WK_ASSIST_PAD = 8      // 浮卡/输入栏与锚栏左右各留的白
-  const WK_ASSIST_BOT = 24     // 距主区底部的距离（浮卡写 top、输入栏写 bottom，两态共用这一个值）
-  // 正常底栏（#input-wrap.docked）在会话卡内的底距：top: calc(100% - 22px) —— 收敛输入栏要与它
-  // 落在同一处，故停在「卡片底边 −22px」= 浮卡的 WK_ASSIST_BOT 再让出这 22px。两处数值同源，
-  // 改一边必须改另一边（probe-work-scope F3c 锁这条耦合）。
-  const WK_INPUT_BOT = 22
-  const WK_ASSIST_MIN_W = 240
-  const WK_ASSIST_MIN_H = 200
-  const WK_ASSIST_MAX_VH = 0.7 // 高度上限 = 视口 70%（窄屏/横屏时浮卡不顶满）
-  const WK_DRAG_SLOP = 3       // 位移 ≤3px 不算拖拽（区分点按与拖动）
-
-  function wkAssistMode() {
-    return state.wkAssistMode === 'float' || state.wkAssistMode === 'slim' ? state.wkAssistMode : 'side'
-  }
-  // in-flow = 助手是否占着下沉格（靠栏且开着）。wkShownTab 判定、三态几何两处共用这一条判据。
-  function wkAssistInFlow() {
-    return !!state.wkAssist && wkAssistMode() === 'side'
-  }
-  function wkAssistBase() {
-    const b = chatArea.getBoundingClientRect()
-    return b.width > 0 ? b : null
-  }
-  // 浮卡尺寸上限的基准高 = **可视**视口高：键盘在场时布局视口（innerHeight）不缩，按它算上限会让
-  // 浮卡比可见区还高、上下被键盘裁掉。visualViewport 是键盘几何唯一真源（同 engine/viewport.js）。
-  function wkViewportH() {
-    const vv = window.visualViewport
-    return Math.round(vv && vv.height > 0 ? vv.height : window.innerHeight)
-  }
-  // 锚点 = 当前可见的下沉内容栏（文件 tab 的 #work-editor）→ 整个 #chat-area。预览列固定最右、
-  // 不再作锚（浮卡不会压到它）；#work-editor 仅在文件 tab 正在显示时有宽（够宽才算「正在看的栏」）。
-  function wkAssistAnchor() {
-    const el = $('work-editor')
-    if (el) {
-      const r = el.getBoundingClientRect()
-      if (r.width > 120) return r
-    }
-    return wkAssistBase()
-  }
-  function wkAssistW(a) {
-    return Math.max(WK_ASSIST_MIN_W, Math.round(a.width - WK_ASSIST_PAD * 2))
-  }
-  function wkAssistH() {
-    const max = Math.round(wkViewportH() * WK_ASSIST_MAX_VH)
-    return Math.max(WK_ASSIST_MIN_H, Math.min(state.wkAssistH || 430, max))
-  }
-  function wkClearAssistBox() {
-    for (const p of ['position', 'left', 'top', 'bottom', 'width', 'height']) sessionCard.style.removeProperty(p)
-  }
-  // 两态共用的横向公式：宽 = 锚栏宽 − 2×留白，左缘 = 锚栏左缘 + 剩余留白的一半（水平居中于锚栏）。
-  // **一律写左缘、不写中线**：CSS 里没有 translateX(-50%) 之类的自居中，横向只有一个写口（本函数），
-  // 中线公式 + CSS 自居中会在改宽度时双重位移（2026-09-27 实报「折叠形态定位有问题」的根因）。
-  function wkPlaceAssistBox(a, w, base) {
-    sessionCard.style.position = 'absolute'
-    sessionCard.style.width = w + 'px'
-    sessionCard.style.left = Math.round(a.left - base.left + (a.width - w) / 2) + 'px'
-  }
-  // 空态「底栏不压卡边界」的缺口（返 0 = 已达标或非空态）。不变量：空态底栏（#empty-hint #input-wrap，
-  // 锚在立绘台上、中心锚——用户保护项，绝不可动）的底边距卡底边 ≥ WK_INPUT_BOT（与正常底栏 .docked
-  // 在卡内的内缩同源，都是「底栏离卡底边 22px」）。台面在卡内垂直居中 ⇒ 卡高 h 时该底距 = h/2 − 常量
-  // （常量 = 台面高×0.2675 + 底栏高/2，只由台面与底栏尺寸决定）：h = 430 时该值为负 ⇒ 底栏下沿被卡边界
-  // 裁掉（2026-09-27 实报「低栏和卡片边界都挨上了」）。补法只能是**加高卡**（底栏与立绘同步上移，二者
-  // 相对位置不变）：底距随卡高以 1/2 变化 ⇒ 加高量 = 2×缺口；卡底边锚在主区底部不动 ⇒ 卡向上长。
-  function wkFloatEmptyDeficit() {
-    const bar = document.querySelector('#empty-hint #input-wrap')
-    if (!bar) return 0
-    const br = bar.getBoundingClientRect()
-    if (!br.width) return 0 // 门后 / 非空态：无盒，不参与
-    return WK_INPUT_BOT - (sessionCard.getBoundingClientRect().bottom - br.bottom)
-  }
-  // 悬浮卡：定宽（锚栏宽 − 2×留白）、定高（state.wkAssistH，收在 70vh 内），水平居中于锚栏、贴主区底部。
-  // 落位两拍：先按用户高放，量出空态缺口再补高（非空态缺口恒 0，只放一拍）——量算放在落位之后，是因为
-  // 缺口只能从已落位的几何上量得。补高量不写回 state.wkAssistH（用户值不被改写；把手拖动的起点读的是
-  // 实际渲染高，故拖一下即把当前高收进用户值，缺口随之归零，不来回弹）。
-  function wkPlaceAssistFloat() {
-    const base = wkAssistBase()
-    const a = wkAssistAnchor()
-    if (!base || !a) return
-    wkPlaceAssistBox(a, wkAssistW(a), base)
-    const put = (h) => {
-      sessionCard.style.height = h + 'px'
-      sessionCard.style.top = Math.round(base.height - h - WK_ASSIST_BOT) + 'px'
-      sessionCard.style.removeProperty('bottom')
-    }
-    put(wkAssistH())
-    const d = wkFloatEmptyDeficit()
-    if (d > 0.5) {
-      const max = Math.round(wkViewportH() * WK_ASSIST_MAX_VH)
-      put(Math.min(wkAssistH() + 2 * d, Math.max(max, WK_ASSIST_MIN_H)))
-    }
-  }
-  // 收敛输入栏：宽与左缘同浮卡，高度由 pill 内容给（清掉内联 height）。底距 = 浮卡底距 + 正常底栏
-  // 在卡内的 22px 内缩 ⇒ pill 底边与 #input-wrap.docked 的底边齐平（都停在卡片底边上方 22px，
-  // 2026-09-27 用户实报「两个底栏到卡片下边界的距离不一样」）。
-  function wkPlaceAssistSlim() {
-    const base = wkAssistBase()
-    const a = wkAssistAnchor()
-    if (!base || !a) return
-    wkPlaceAssistBox(a, wkAssistW(a), base)
-    sessionCard.style.bottom = WK_ASSIST_BOT + WK_INPUT_BOT + 'px'
-    sessionCard.style.removeProperty('height')
-    sessionCard.style.removeProperty('top')
-  }
-  // 三态唯一写口：形态类 + 几何一把落。side（或非 work / 助手关着）清掉全部内联几何，回到 CSS 的普通栏。
-  function applyAssistMode() {
-    const on = state.sbMode === 'work' && !!state.wkAssist
-    const m = wkAssistMode()
-    sessionCard.classList.toggle('wk-assist-float', on && m === 'float')
-    sessionCard.classList.toggle('wk-assist-slim', on && m === 'slim')
-    if (!on || m === 'side') {
-      wkClearAssistBox()
-      return
-    }
-    if (m === 'float') wkPlaceAssistFloat()
-    else wkPlaceAssistSlim()
-  }
-  // 重锚：主区尺寸 / 栏宽 / 显隐变化时（分界条拖拽、侧栏开合、窗口缩放、开关栏）由 ResizeObserver 触发。
-  function wkReflowAssist() {
-    if (state.sbMode !== 'work' || !state.wkAssist || wkAssistMode() === 'side') return
-    applyAssistMode()
-  }
-  // 形态切换入口（头部工具条 / 收敛输入栏的 pill 都走这里）。切形态 = 明确要用助手：顺手把它打开
-  // （关着的卡切形态无意义，用户看不到任何反馈）。
-  function setAssistMode(m) {
-    state.wkAssistMode = m === 'float' || m === 'slim' ? m : 'side'
-    state.wkAssist = true
-    applyPanes()
-    saveWork()
-  }
-
-  // 悬浮卡加高把手：只调高（宽由锚栏给定），触屏必须能用 → pointer events + setPointerCapture。
-  // 收尾三规矩照抄 Pj18（都是真踩过的坑）：① 只认主键且位移 >3px 才算拖；② 收尾看 ev.buttons 而不只等
-  // pointerup（up 若落在内嵌内容/窗口外，状态会永久卡死，之后指针一动高度就跟着走）；③ 拖拽期给 body 挂
-  // wk-assist-dragging，关掉内嵌内容的 pointer-events（拖过 #work-preview 的 iframe 时事件仍全归把手）。
-  function bindAssistGrip() {
-    const g = $('wk-assist-grip')
-    if (!g) return
-    g.addEventListener('pointerdown', (e) => {
-      if (e.button !== 0) return
-      const base = wkAssistBase()
-      if (!base) return
-      const y0 = e.clientY
-      const startH = sessionCard.getBoundingClientRect().height || state.wkAssistH || 430
-      let dragging = false
-      g.setPointerCapture(e.pointerId)
-      e.preventDefault()
-      const end = () => {
-        g.removeEventListener('pointermove', move)
-        g.removeEventListener('pointerup', end)
-        g.removeEventListener('pointercancel', end)
-        if (!dragging) return
-        document.body.classList.remove('wk-assist-dragging')
-        saveWork()
-      }
-      const move = (ev) => {
-        if (!ev.buttons) { end(); return } // ② 主键已松（up 落在内嵌内容/窗口外也走这里收尾）
-        if (!dragging) {
-          if (Math.abs(ev.clientY - y0) <= WK_DRAG_SLOP) return // ① 位移太小不算拖
-          dragging = true
-          document.body.classList.add('wk-assist-dragging') // ③ 拖拽期关掉内嵌内容 pointer-events
-        }
-        const max = Math.round(wkViewportH() * WK_ASSIST_MAX_VH)
-        state.wkAssistH = Math.round(Math.max(WK_ASSIST_MIN_H, Math.min(max, startH + (ev.clientY - y0))))
-        wkPlaceAssistFloat()
-      }
-      g.addEventListener('pointermove', move)
-      g.addEventListener('pointerup', end)
-      g.addEventListener('pointercancel', end)
-    })
-  }
-
-  // ---------- 外部卡申报补拉 ----------
-  // 与 ensureWork 的树/编辑区补拉同源。预览帧在场时由 renderWorkPreview → mountPreview → syncExtCards
-  // 顺带拉；预览帧不在场（宿主 pane 工具态 / 右栏关着）时在此补齐——否则刷新后外部卡 tab 缺失、
-  // /manage/ext:… 直进无卡可解析（EXT 是内存表，只落缓存不落盘）。两门互补：帧在场判定 = wkFrameNeeded。
-  function syncWorkExtCards() {
-    if (state.workProj && !wkFrameNeeded()) syncExtCards(state.workProj)
-  }
-
   function hideWkPops() {
-    for (const id of ['wk-proj-pop', 'wk-new-pop']) {
-      const el = $(id)
-      if (el) el.hidden = true
-    }
+    const el = $('wk-new-pop')
+    if (el) el.hidden = true
   }
 
-  function setPane(k, on) {
-    if (k === 'sidebar') {
-      // 侧栏开合不走「至少保留一栏」判定——那是主区内容的约束，与侧栏无关。
-      // pin = 主动打开，鼠标移出侧栏不自动收（悬停预览式收起只属左缘唤出）。行状态真源见 paneOn。
-      setPanel(on, { pin: on })
-      applyPanes()
-      saveWork() // 两开关之一：归档进工作项目的槽
-      return
-    }
-    if (k === 'workspace') {
-      // 右栏开/关的**唯一 api**（顶栏「工具栏」胶囊 #wk-tb-tool 直调此处，见 work-mount.js）：只管在场维，页态归
-      // work-preview.js 的 setPvPane。省略 page ⇒ 保持当前页；关栏时 setPvPane 内部顺带回预览态
-      // （不留「栏不在场却停在工具态」的悬空页态）。
-      // 评论内容不随开关走：cmtLoad/cmtRender 在选项目（selectProject）与事后补拉（ensureWork）
-      // 两处恒跑（原文标记也需要它），开关只管这一列的显隐。
-      setPvPane(on)
-      return
-    }
-    // 助手开关（浮层已不含助手行；只剩助手头部的 × 走到这里）：关掉后若下沉格再没有别的可显，
-    // 由 applyPanes 的不变量兜底（强制留一栏 + toast）。
-    if (k === 'assist') {
-      state.wkAssist = on
-      applyPanes()
-      saveWork()
-    }
-  }
-
-  // ---------- 侧栏渲染 ----------
-  // 名字必须全局唯一：全部 web-src 模块体拼进同一个 IIFE 作用域，顶层同名声明会静默互相覆盖
-  // （由 `probes/probe-web-module-scope.ts` 看住）。
-  // 项目枚举已收口到 feature/project-picker 的 projectPickerGroups（底栏与 work 下拉同源）。
-  // 项目列表 = findProjects 中 scope==='project' 的组（Pj 长期项目 + 根级时间戳任务区，一视同仁平铺）。
-  // 工作区根「全局根 · 散装对话」不进这份列表（2026-10-30 用户定案：work 项目选择器只给项目，
-  // 散装区不占一格；后端仍照旧产出该组，散装会话/笔新建/全局预览不受影响）。
-  function wkProjGroups() {
-    // 项目枚举只认 state.projects（后端 findProjects）。实现与底栏项目选择器同源：
-    // feature/project-picker/project-picker.js 的 projectPickerGroups（唯一判据）。
-    return projectPickerGroups()
-  }
-
-  // 项目选择器组件实例（与底栏 #proj-pop 同一实现，2026-11-06 同构）：差异只在本处注入——
-  // 无「全局（默认）」行、选中 = state.workProj、选中后走 selectProject、打开前补拉项目列表。
-  const wkPicker = createProjectPicker({
-    pop: $('wk-proj-pop'),
-    seat: $('wk-proj-seat'),
-    allowGlobal: false,
-    emptyText: '未发现项目，点 ⟳ 重试',
-    getSelected: () => state.workProj || '',
-    beforeOpen: async () => {
-      hideWkPops()
-      await ensureProjectList()
-      renderWorkChrome()
-    },
-    beforeClose: () => hideWkPops(), // 关下拉同拍收起侧栏里其它浮层（原 seat 点击链语义）
-    onPick: (label) => selectProject(label),
-  })
-
-  // 项目名 + 底部卡 + 下拉内容 = 同一份 state.projects 的同一次渲染（2026-09-25 修）。
-  // 此前下拉内容由 renderWorkProjects 单独在「点开那一刻」渲染一次，而项目列表是 ensureWork 里
-  // await loadSessions() 异步落地的——切到 work 后立刻点开就会渲染出 0 项，此后列表到了也不再更新
-  // （底部卡显示「7 个项目」、下拉却是空的，就是这个错位）。合并为一条渲染路径后无处可漂移。
+  // ---------- 侧栏文件分区 ----------
+  // 项目切换入口已并到左上角顶栏项目选择器（inputbar/commands.js），侧栏只跟随刷新。
   function renderWorkChrome() {
-    const lab = document.querySelector('#wk-proj-seat .wk-proj-label')
-    if (lab) lab.textContent = state.workProj || '选择项目'
-    const ft = $('wk-foot-text')
-    if (ft) {
-      const n = wkProjGroups().length
-      ft.textContent = `${state.workProj || 'Floria'} · ${n} 个项目`
-    }
-    const seat = $('wk-proj-seat')
-    if (seat) seat.classList.toggle('empty', !state.workProj)
-    renderWorkProjects()
+    const ft = $('recent-tab-files')
+    if (ft) ft.title = state.workProj ? '文件 · ' + state.workProj : '文件'
+    renderProjSeat()
   }
 
-  // 下拉内容 = 共享项目选择器组件（一张平铺列表：Pj 项目与根级时间戳项目不加分组标题，2026-10-30 定案）。
-  function renderWorkProjects() {
-    wkPicker.render()
-  }
-
-  // tab 行工具区：加号只在聊天 tab 出现（新建聊天）；文件 tab 的加号（新建文件/文件夹）待新建写接口
-  // 定案后接入，届时同一按钮按 tab 分派。（原就地过滤 🔍 + #wk-find-row 已并入顶栏统一搜索，2026-10-08）
-  function updateWkTools() {
-    // tab 高亮唯一同步点（2026-10-21 待办）：state.wkTab 还会被切项目/启动恢复经 loadWorkSlot 改写，
-    // 只在点击处理器里同步 class，恢复出来的「文件亮、内容却是聊天」就会错位。renderWorkBody 每次必经此处。
-    // 插件页占下沉格时只亮「插件」，文件/聊天 tab 不亮（与 chat 侧栏 mgr-tabs 单态一致）
-    const pluginsView = state.wkMainTab === 'plugins' && !!state.workProj // 判据同 wkShownTab
-    document.querySelectorAll('.wk-tab').forEach((b) => {
-      if (b.hasAttribute('data-wkplugins')) { b.classList.toggle('on', pluginsView); return }
-      b.classList.toggle('on', !pluginsView && b.dataset.wktab === state.wkTab)
-    })
-    const nb = $('wk-new')
-    const isChat = state.wkTab === 'chat'
-    if (nb) nb.title = isChat ? '新建聊天' : '新建文件'
-    const pop = $('wk-new-pop')
-    if (pop && state.wkTab !== 'files') pop.hidden = true // 文件菜单只在文件 tab 有意义，切走即收
-  }
-
-  // 侧栏体的唯一渲染出口：HTML 全量算好再比对写入。比对是自动对账的必要条件——每 5s 一次无脑重写
-  // innerHTML 会让文件树的滚动位置与展开动画反复归零（内容没变就没有重写的理由）。
-  function renderWorkBody() {
+  // 文件分区的唯一渲染出口：HTML 全量算好再比对写入（无变化零写 DOM，保住滚动与展开）。
+  function renderFileSection() {
     const body = $('wk-body')
     if (!body) return
-    updateWkTools()
     const html = wkBodyHtml()
-    const rebuilt = body.innerHTML !== html
-    if (rebuilt) {
-      // 重建前先收起展开态：旧行节点随 innerHTML 消亡，引用必须清掉（与 renderRecent 同口径）
-      expandClear()
-      peekClear()
-      body.innerHTML = html
-      // 新建的会话行接入统一行协议（点击 → activateSession({source:'work'}) + hover 横向延展），
-      // 实现在 recent.js；**只在重建分支接线**——未重写时节点未变，重复接线会让同一节点累积多份监听。
-      // 滚动容器 #wk-body 一并传入（滚轮关闭行浮窗的监听挂它）。文件树行同绑延展（同一层，不另起一套）。
-      bindSessionRows(body, { source: 'work', root: body })
-      bindRowPeek(body, '.wk-row')
-      reliftAfterRebuild(body)
-    }
+    if (body.innerHTML === html) return
+    expandClear()
+    peekClear()
+    body.innerHTML = html
+    bindRowPeek(body, '.wk-row')
+    reliftAfterRebuild(body)
   }
 
   function wkBodyHtml() {
-    if (state.wkTab === 'chat') {
-      // 列表 = 当前项目下的会话，条目渲染复用 recent.js 的 itemHtml（与侧栏「项目展开」同一份实现，
-      // 不另写一套行）；行操作浮窗（右键 / 长按）走 recent.js 的 document 级委托，此处无需接线。
-      // 置顶排序（2026-10-18）：wkPins 命中的会话恒排在 sessCmp 之前（组内仍按 sessCmp：
-      // 状态在线优先 + 创建时间新→旧）。只作用于 work 侧栏列表，chat 侧栏 renderList/renderProject 不变。
-      const pinRank = (s) => (isPinned(hashOf(s)) ? 0 : 1)
-      // 临时项目（根级时间戳任务区）没有自有会话：列表改展示**全局根散装会话**（2026-10-30 用户定案）。
-      // 判据统一走 core/util.js sessionInWork（临时项目 → 全局会话）；新建会话也落全局根（newSessionProject），故入列的
-      // 新会话就在这份列表里，不会「发完就消失」。
-      const list = state.workProj
-        ? ALL.filter((s) => sessionInWork(s, state.workProj)).sort(
-            (a, b) => pinRank(a) - pinRank(b) || sessCmp(a, b),
-          )
-        : []
-      // 新建入口 = tab 行工具区的加号（updateWkTools 控制显隐），列表顶部不再占一行大按钮
-      if (!state.workProj) return '<div class="wk-empty">先在上方选择一个项目</div>'
-      return list.length
-        ? `<div class="wk-chats">${list.map((s) => itemHtml(s, false, true)).join('')}</div>`
-        : '<div class="wk-empty">该项目还没有聊天</div>'
-    }
-    if (!state.workProj) return '<div class="wk-empty">先在上方选择一个项目</div>'
     if (wkLoading) return '<div class="wk-empty">加载中…</div>'
     if (wkErr) return `<div class="wk-empty">${esc(wkErr)}</div>`
-    if (!wkTree || !wkTree.length) return '<div class="wk-empty">项目内没有可列出的文件</div>'
-    return wkTreeHtml(wkTree, 0, '') || '<div class="wk-empty">项目内没有可列出的文件</div>'
+    const empty = state.workProj ? '项目内没有可列出的文件' : '工作区根没有可列出的文件'
+    if (!wkTree || !wkTree.length) return `<div class="wk-empty">${empty}</div>`
+    return wkTreeHtml(wkTree, 0, '') || `<div class="wk-empty">${empty}</div>`
   }
 
   function wkTreeHtml(nodes, depth, prefix) {
+    // 每层缩进 13px，并在子行左侧画出父级目录的竖向引导线（对齐父级箭头中心）。
+    const ind = depth ? `<span class="wk-indent" aria-hidden="true">${'<i></i>'.repeat(depth)}</span>` : ''
     let h = ''
     for (const n of nodes || []) {
       const p = prefix ? `${prefix}/${n.name}` : n.name
-      const pad = `padding-left:${8 + depth * 13}px`
       if (n.type === 'dir') {
         const open = wkOpen.has(p)
-        h += `<button class="wk-row dir${open ? ' open' : ''}" data-wkdir="${esc(p)}" draggable="true" style="${pad}" title="${esc(p)}">`
-        // 图标 SVG 无自带尺寸，必须落在有 svg 尺寸规则的 slot 里——裸插会取替换元素默认 300×150（巨型图标撑爆行高）
-        h += `<span class="wk-chev">${open ? I.dshChevDown : I.dshChevRight}</span><span class="wk-fic">${I.folder}</span>`
+        h += `<button class="wk-row dir${open ? ' open' : ''}" data-wkdir="${esc(p)}" draggable="true" title="${esc(p)}">`
+        h += `${ind}<span class="wk-chev">${open ? I.dshChevDown : I.dshChevRight}</span><span class="wk-fic">${I.folder}</span>`
         h += `<span class="wk-name">${esc(n.name)}</span></button>`
         if (open) h += wkTreeHtml(n.children, depth + 1, p)
       } else {
         const on = p === state.workFile ? ' on' : ''
-        h += `<button class="wk-row file${on}" data-wkfile="${esc(p)}" draggable="true" style="${pad}" title="${esc(p)}">`
-        h += `<span class="wk-chec"></span><span class="wk-fic">${I.dshFile}</span>`
+        h += `<button class="wk-row file${on}" data-wkfile="${esc(p)}" draggable="true" title="${esc(p)}">`
+        h += `${ind}<span class="wk-chec"></span><span class="wk-fic">${I.dshFile}</span>`
         h += `<span class="wk-name">${esc(n.name)}</span></button>`
       }
     }
     return h
   }
 
+  // 会话 / 文件 内容区互斥切换（唯一落地口）。
+  function applySidebarTab() {
+    const files = state.sbTab === 'files'
+    $('chat-panel').classList.toggle('sb-files', files)
+    $('recent-tab-chats')?.classList.toggle('on', !files)
+    $('recent-tab-files')?.classList.toggle('on', files)
+    const plus = $('recent-plus')
+    if (plus) plus.title = files ? '新建文件/文件夹' : '新建对话'
+    if (!files) {
+      const pop = $('wk-new-pop')
+      if (pop) pop.hidden = true
+    }
+  }
+
   // ---------- 数据 ----------
-  // 就地从内存树摘掉一个条目（2026-10-14 待办 12 删除增量更新的渲染源）：按路径段逐层下钻，
-  // 末段命中即 splice。wkTree 为 null（树未加载）时静默不动——增量无源可改，交给随后的静默对账。
+  // 就地摘掉一个条目（删除增量更新的渲染源）。
   function wkTreeRemove(p) {
     if (!wkTree) return
     const parts = p.split('/')
@@ -8975,10 +9242,7 @@ function setFirstSendHash(v) { firstSendHash = v }
     }
     walk(wkTree, 0)
   }
-  // 拖拽移动（2026-10-14 待办 10）：POST /gateway/file/move 成功后，前端把内存里的路径引用一并改指
-  // 新址——打开中的文件（workFile）、文件 tab 开放集（wkFiles）、目录展开集（wkOpen）凡落在被移动
-  // 子树下的都重写。树本身不手工搬节点：wkTreeRemove 摘旧 + 静默对账 loadProjectTree 补新（与删除
-  // 同一条渲染链，不另起第二套搬移逻辑）。
+  // 拖拽移动：POST /gateway/file/move 成功后把内存里的路径引用改指新址。
   async function wkTreeMove(from, dir) {
     if (needToken()) return
     const res = await fetch(apiUrl('/gateway/file/move'), {
@@ -8998,21 +9262,23 @@ function setFirstSendHash(v) { firstSendHash = v }
     }
     wkTreeRemove(from)
     renderEditor()
-    applyPanes() // workFile/wkFiles 变更随一次布局落地（内含 saveWork 收口）
-    loadProjectTree(state.workProj, true) // 静默对账：新位置入树（失败保旧树）
+    applyPanes()
+    loadProjectTree(state.workProj, true)
     toast('已移动到 ' + (dir || '项目根'))
   }
-  // silent = 自动对账调用：不置加载态、失败保留旧树（瞬时网络错误不该把已展开的树清成错误页）
+  // silent = 自动对账调用：不置加载态、失败保留旧树。
   async function loadProjectTree(label, silent) {
-    if (!label || needToken()) return
+    if (needToken()) return
     if (!silent) {
       wkLoading = true
       wkErr = ''
       wkTree = null
-      renderWorkBody()
+      renderFileSection()
     }
     try {
-      const res = await fetch(apiUrl('/gateway/project?label=' + encodeURIComponent(label)))
+      // 空 label = 全局（工作区根），网关按全局项目列根文件树。
+      const q = label ? '?label=' + encodeURIComponent(label) : ''
+      const res = await fetch(apiUrl('/gateway/project' + q))
       const data = await res.json()
       if (!res.ok || data.error) throw new Error(data.error || '加载失败')
       wkTree = Array.isArray(data.files) ? data.files : []
@@ -9022,44 +9288,56 @@ function setFirstSendHash(v) { firstSendHash = v }
     } finally {
       if (!silent) wkLoading = false
     }
-    renderWorkBody()
+    renderFileSection()
   }
 
-  async function selectProject(label) {
+  // 切项目后联动：侧边浏览器起始页磁贴跟随；插件管理页在场时按新项目重拉清单。
+  function syncProjectSurfaces() {
+    refreshSideBrowserHome()
+    if (state.mgr === 'plugins') loadMgrData(true)
+  }
+
+  // 切项目（navigate = true：回该项目上次会话或首页；false：只换状态与侧栏，不导航）。
+  async function selectProject(label, opts) {
+    const nav = !opts || opts.navigate !== false
     hideWkPops()
-    if (!label || label === state.workProj) return
-    if (wkEdDirty) await wkEdFlush() // 切项目前 flush 旧项目文件的 pending 编辑
-    // 切项目 = stash 旧槽 → 换 workProj → load 新槽（唯一口 work-context.js switchWorkProject）。
-    // 旧项目的顶栏开放集/侧栏页/开关归入它自己的槽，新项目从自己的槽恢复——**不再清空**（清空等于把
-    // 「切回来恢复」永久做掉，是待办 #9 的根因）。
-    const target = switchWorkProject(label) // 返回该项目槽上次的活动会话（'' = 无活动会话）
-    wkOpen.clear() // 展开集是纯运行时视图态，不随槽持久化
+    label = label || '' // '' = 全局（默认）：不属任何项目，新会话落全局根
+    if (label === state.workProj) {
+      renderWorkChrome()
+      applySidebarTab()
+      if (nav) {
+        const slot = state.workSlots[label]
+        navigate(slot && slot.activeChat ? '#/' + encodeURIComponent(slot.activeChat) : '#/')
+      }
+      return
+    }
+    if (wkEdDirty) await wkEdFlush()
+    const target = switchWorkProject(label)
+    setNewSessionProject(label)
+    wkOpen.clear()
     renderWorkChrome()
-    // 目标路由由切项目这一侧**显式导航**（切项目意图 ≠ 路由弹回）：有上次会话则回它，无则回空态首页。
-    // **不写 wkChats**——空态不等于「新对话 tab」（那要用户主动新建）；此处若走 enforceWorkScope 的
-    // 无条件 navigate('#/')，空路由会被 open-set 兜底转成 new 并持久化（切项目凭空多新对话胶囊的根因）。
-    navigate(target ? '#/' + encodeURIComponent(target) : '#/')
-    renderProjSeat() // 新项目的席位（新会话目标项目）随项目换；路由已由上一行定值，不再强制弹回
-    saveWork()
-    applyPanes() // 再落地两开关（含「至少保留一栏」判定 + 视图浮层行同步 + 顶栏按归一后的路由重渲）
-    applySidebarPin() // 侧栏开合按新项目的槽（桌面）
+    renderFileSection()
+    applySidebarTab()
+    applyPanes()
+    syncProjectSurfaces()
+    renderRecent() // 只换项目不导航时（点行内项目标签 / 底栏选择）也要即时重筛会话列表
+    if (nav) navigate(target ? '#/' + encodeURIComponent(target) : '#/')
     renderEditor()
-    hydrateExtCards(label) // 换项目：外部卡先按缓存即时换槽（tab 不断档），再走下面一次网络清单
-    if (state.wkPreview) warmWorkBackend() // 右栏开着就预热新项目后端（工具态不会走下面的 mountPreview）
-    renderWorkPreview() // 预览帧跟着换项目（异 label = 换源，mountPreview 内部重建；工具态则早退）
-    cmtInvalidate() // 评论按项目分库：旧项目副本作废（下一行 cmtLoad 重拉，评论面板与原文标记共用）
-    cmtLoad(label) // 原文标记也需要当前项目的评论（不止评论面板）；拉到后 cmtApplyMarks 自动补标
-    cmtRender()
-    syncWorkExtCards()
+    hydrateExtCards(label)
+    cmtInvalidate()
+    cmtLoad(label)
     await loadProjectTree(label)
   }
 
-  // 目录定位（@ 目录 chip 的跳转落点，经 work 卡 reveal 命令调用）：逐段展开祖先、切到文件 tab 渲染，
-  // 再按 data-wkdir 精确比较定位行（不拼 CSS 选择器，路径里的引号/方括号不参与解析）。
-  // 目录不在树中 → 抛错（卡回 ok:false，派发器 toast），不静默停在别处。
+  // 底栏项目选择器入口：只换当前项目与侧栏，不导航。
+  function setCurrentProject(label) {
+    return selectProject(label || '', { navigate: false })
+  }
+
+  // 目录定位（@ 目录 chip 的跳转落点，经 work 卡 reveal 命令调用）：逐段展开祖先、渲染文件分区并定位行。
   async function revealWorkDir(rel) {
     const label = state.workProj
-    if (!label) throw new Error('没有工作项目')
+    if (!label) throw new Error('没有当前项目')
     const dir = String(rel || '').replace(/\\/g, '/').replace(/^\.\//, '').replace(/\/+$/, '')
     if (!wkTree) await loadProjectTree(label, true)
     if (!wkTree) throw new Error('文件树尚未加载')
@@ -9071,15 +9349,15 @@ function setFirstSendHash(v) { firstSendHash = v }
         const hit = (nodes || []).find((n) => n && n.type === 'dir' && n.name === seg)
         if (!hit) throw new Error('目录不在项目树中：' + dir)
         prefix = prefix ? prefix + '/' + seg : seg
-        wkOpen.add(prefix) // 祖先与目标自身一起展开
+        wkOpen.add(prefix)
         nodes = hit.children
       }
     } else {
-      wkOpen.clear() // 项目根：收起全部，回到树的根视图
+      wkOpen.clear()
     }
-    state.wkTab = 'files'
-    renderWorkBody()
-    applyPanes()
+    state.sbTab = 'files'
+    applySidebarTab()
+    renderFileSection()
     const body = $('wk-body')
     let row = null
     if (body) {
@@ -9095,30 +9373,19 @@ function setFirstSendHash(v) { firstSendHash = v }
     return { path: dir, found: !!row }
   }
 
-  // silent = 自动对账（见 workAutoTick）：不收起浮层、不动滚动位置、失败静默
+  // silent = 自动对账：不收起浮层、不动滚动位置、失败静默。
   async function refreshWork(silent) {
     if (!silent) hideWkPops()
     const body = $('wk-body')
     const sc = body ? body.scrollTop : 0
-    try {
-      await loadSessions()
-    } catch {
-      /* 列表刷新失败不阻断文件树刷新 */
-    }
+    try { await loadSessions() } catch { /* 列表刷新失败不阻断文件树刷新 */ }
     renderWorkChrome()
-    renderTopbar() // 顶栏与会话列表同拍对账（2026-10-13 待办 13）：wkTabName 按会话标题渲染，
-    // SSE 改题/集合变化只会先落到 renderWorkChrome 这条链——缺这口时顶栏胶囊标题要等下一次
-    // applyPanes（用户交互）才追上，「更新不及时」的根因即此。innerHTML 比对，未变零写 DOM。
-    renderWkToolTabs() // groups 的 hasPreview 可能随磁盘变化（.claude/preview 增删）→ 预览页签同拍对账
-    if (state.workProj) await loadProjectTree(state.workProj, silent)
-    else renderWorkBody() // 未选项目时列表/空态也要跟上（loadProjectTree 早退不渲染）
+    renderTopbar()
+    await loadProjectTree(state.workProj, silent)
     if (body && sc && body.scrollTop !== sc) body.scrollTop = sc
   }
 
-  // ---------- 自动刷新（2026-09-26 取代手动 ⟳） ----------
-  // 三条前置：work 模式 + 页面可见 + 已过 token 门。会话列表由 /gateway/events SSE 增量推，
-  // 但 work 侧栏的列表/树不在 SSE 的重渲出口里（live.js refreshList 只渲 #recent-body），
-  // 所以这里定时对账一次全量，静默无变化即不写 DOM（renderWorkBody 的 HTML 比对）。
+  // ---------- 自动刷新 ----------
   const WK_AUTO_MS = 5000
   let wkAutoT = 0
   function startWorkAuto() {
@@ -9131,41 +9398,27 @@ function setFirstSendHash(v) { firstSendHash = v }
     }
   }
   async function workAutoTick() {
-    if (state.sbMode !== 'work' || document.visibilityState !== 'visible' || needToken()) return
+    if (document.visibilityState !== 'visible' || needToken()) return
     await refreshWork(true)
   }
 
-  // 项目列表落地（ensureWork / 下拉打开时共用）。needToken 未解锁或网络失败时 state.projects 保持原值。
   async function ensureProjectList() {
     if (state.projects.length) return
-    try {
-      await loadSessions()
-    } catch {
-      /* 静默：renderWorkProjects 以空态呈现 */
-    }
+    try { await loadSessions() } catch { /* 静默：下拉以空态呈现 */ }
   }
 
-  // work 模式数据补齐（启动进入 / 门后补拉 / 恢复持久化状态三处共用一条路径）。needToken() 未解锁时
-  // loadProjectTree 早退 ⇒ 刷新后恢复的 workProj/workFile 无树、编辑区 401，须由 engine/auth.js hideGate
-  // 的「门后补拉」链再调一次（与 mgr/models/neurons 数据同点，见该文件同名注释）。
+  // 数据补齐（启动 / 门后补拉 / 恢复持久化状态三处共用一条路径）。
   async function ensureWork() {
     renderWorkChrome()
-    renderWorkBody()
-    // 重入（每次 WS 重连后 hideGate 都会走到这里）零操作：编辑器已承载当前文件则跳过，
-    // 不重挂 host（否则 .cm-scroller scrollTop 归零）、不重测量。
+    renderFileSection()
+    applySidebarTab()
     if (!wkEdMountMatches()) renderEditor()
     await ensureProjectList()
     renderWorkChrome()
-    if (state.workProj && !wkTree && !wkLoading && !wkErr) await loadProjectTree(state.workProj)
-    renderWorkPreview() // 挂在 ensureProjectList 之后：hasPreview 来自 groups，先拉列表才知道
-    cmtLoad(state.workProj) // 评论恢复态补拉（评论面板与原文标记共用；needToken 未解锁时早退，由门后补拉再调）
-    syncWorkExtCards() // 外部卡申报同上：与树/编辑区/评论同一条补拉链
-    // 布局落地（tab 显隐 + 列宽 + 顶栏）在本链尾再落一次：ensureWork 是 work 一切事后补拉的唯一口
-    // （启动 + token 门解锁后各一次），门/首帧里 DOM 还没量到时这里给第二次落地机会。
+    if (!wkTree && !wkLoading && !wkErr) await loadProjectTree(state.workProj)
+    cmtLoad(state.workProj)
     applyPanes()
-    cmtRender() // 评论面板空态/加载态跟着工作项目落地（needToken 未解锁时上面 cmtLoad 早退）
   }
-
 
   const WPL_KINDS = [
     { id: 'plugins', label: '插件' },
@@ -9196,8 +9449,6 @@ function setFirstSendHash(v) { firstSendHash = v }
     if (!label) throw new Error('没有工作项目')
     // 先让插件页挂进下沉区（applyPanes → mountWorkPlugins 设 WPL_LABEL 并起加载），再等清单落地查条目。
     state.wkMainTab = 'plugins'
-    state.wkAssist = true
-    state.wkAssistMode = 'side'
     applyPanes()
     await ensureWplData(label)
     for (const kind of ['plugins', 'skills']) {
@@ -9349,6 +9600,12 @@ function setFirstSendHash(v) { firstSendHash = v }
     }
   }
 
+  // 条目自声明图标（与 chip/工具栏同判据）：项目根目录取图。
+  function wplIcon(kind, x) {
+    if (!x || !x.icon) return ''
+    const dir = `.claude/${kind === 'skills' ? 'skills' : 'plugins'}/${x.k || x.n}/`
+    return iconHtml(x.icon, `/gateway/file?label=${encodeURIComponent(WPL_LABEL)}&path=${encodeURIComponent(dir)}`)
+  }
   // 插件/技能行：{n 名称, d 描述, v 版本, k 目录名, en 启用态}（后端读取，恒可启停）
   function wplItem(x) {
     const on = x.en !== 0
@@ -9356,6 +9613,7 @@ function setFirstSendHash(v) { firstSendHash = v }
       key: x.n,
       name: x.n,
       desc: x.d || '暂无描述',
+      icon: wplIcon(WPL_VIEW.kind, x) || undefined,
       action: { on, key: x.n, title: on ? '已启用（点击停用）' : '已停用（点击启用）' },
     }
   }
@@ -9405,8 +9663,7 @@ function setFirstSendHash(v) { firstSendHash = v }
     }
   }
 
-  // 应用启停：状态 = 卡目录 .disabled（后端落盘）。启停立即对账右栏 tab 条与页态——
-  // 停用当前激活卡时 applyPvTab 会归一（没有可视预览则回落工具页）。
+  // 应用启停：状态 = 卡目录 .disabled（后端落盘）。启停后重拉卡表并重渲插件页。
   async function toggleWplApp(id) {
     const label = WPL_LABEL
     const c = wplApps(label).find((x) => x.id === id)
@@ -9417,8 +9674,6 @@ function setFirstSendHash(v) { firstSendHash = v }
     if (!derived) {
       c.enabled = next
       rerenderWpl()
-      renderWkToolTabs()
-      applyPvTab()
     }
     try {
       const res = await fetch(apiUrl('/gateway/preview-cards/enable'), {
@@ -9436,8 +9691,6 @@ function setFirstSendHash(v) { firstSendHash = v }
       if (!derived) {
         c.enabled = !next
         rerenderWpl()
-        renderWkToolTabs()
-        applyPvTab()
       }
       toast('切换失败：' + ((e && e.message) || String(e)))
       return
@@ -9446,8 +9699,6 @@ function setFirstSendHash(v) { firstSendHash = v }
     // 服务端真值重拉：卡表整份替换后，tab 条 / 激活卡按新表归一
     ensurePreviewDecls(label, true).then(() => {
       if (WPL_LABEL !== label) return
-      renderWkToolTabs()
-      applyPvTab()
       rerenderWpl()
     })
   }
@@ -9489,7 +9740,7 @@ function setFirstSendHash(v) { firstSendHash = v }
     const isSkill = kind === 'skills'
     return {
       kind, key,
-      ico: '',
+      ico: wplIcon(kind, x),
       color: MgrUI.color(x.n),
       initial: (x.n[0] || '?').toUpperCase(),
       name: x.n,
@@ -9584,8 +9835,8 @@ function setFirstSendHash(v) { firstSendHash = v }
     return wkEdPrefs
   }
 
-  // 编辑卡只读开关：暂时关闭编辑功能（可看不可改）；恢复编辑时置 false 并重建 view 所在页面。
-  const WK_EDIT_READONLY = true
+  // 编辑卡只读开关：false = 可编辑（Ctrl+S 保存）。
+  const WK_EDIT_READONLY = false
 
   // ---------- CM6 引擎实例（包内惰性建单 view，跨文件复用） ----------
   const wkEditor = FloriaCM6.createWorkEditor({
@@ -12824,11 +13075,10 @@ function wkMerge3(base, local, remote) {
     const pop = document.createElement('div')
     pop.className = 'wk-ed-prefs-pop'
     pop.innerHTML = wkEdPrefsPopHtml()
-    document.body.appendChild(pop)
+    popLayer().appendChild(pop)
     const w = pop.offsetWidth
     const h = pop.offsetHeight
-    const vv = window.visualViewport
-    const bottom = vv ? vv.offsetTop + vv.height : window.innerHeight
+    const bottom = viewportBottom()
     pop.style.left = Math.round(Math.max(8, Math.min(x, window.innerWidth - w - 8))) + 'px'
     pop.style.top = Math.round(Math.max(8, Math.min(y, bottom - h - 8))) + 'px'
     pop.addEventListener('contextmenu', (e) => e.preventDefault())
@@ -12876,11 +13126,6 @@ function wkMerge3(base, local, remote) {
     if (!state.workFile) {
       wkEdReset()
       body.innerHTML = '<div class="wk-ed-empty">从左侧文件树选择一个文件</div>'
-      return
-    }
-    if (!state.workProj) {
-      wkEdReset()
-      body.innerHTML = '<div class="wk-ed-empty">未选择项目</div>'
       return
     }
     // 返回载入 Promise（新文件/新项目才读盘）：调用方要等「文档真进编辑器」才能定位行（如卡片 src-open 跳行）。
@@ -13122,7 +13367,7 @@ function wkMerge3(base, local, remote) {
   async function wkEdSave(opts) {
     const force = !!(opts && opts.force)
     if (!force && !(opts && opts.manual)) return 'clean'
-    if (!state.workFile || !state.workProj) return 'clean'
+    if (!state.workFile) return 'clean'
     if (wkEdSaving) return 'busy'
     if (!wkEdDirty && !force) return 'clean'
     const content = wkEdDocText() // 落盘 payload = 当前真源；**不**写进 wkEdText（那是磁盘基线，三方合并的 base）
@@ -13185,7 +13430,7 @@ function wkMerge3(base, local, remote) {
       if (state.wkMainTab !== 'file') {
         state.wkMainTab = 'file'
         applyPanes()
-        renderWorkBody()
+        renderFileSection()
       }
       return
     }
@@ -13198,7 +13443,7 @@ function wkMerge3(base, local, remote) {
     state.wkMainTab = 'file' // 点文件 = 明确要看内容 → 文件 tab 顶上来（不静默什么都不发生）
     saveWork()
     applyPanes()
-    renderWorkBody()
+    renderFileSection()
     // 「用户打开了某文件」是一条**事实**，广播给当前工作项目的在场卡（Pj18 预览卡据此切到该篇 PDF）；
     // 内容判断（只认 .tex / 目录段推书稿名）由卡片自己定，宿主不替卡做过滤。带 label 限定 = 不跨项目串台。
     // 切激活项（点另一枚 pill）同样走这里 ⇒ 每次都重发一次；卡侧按路径去重，重复广播不会 reload。
@@ -13260,7 +13505,7 @@ function wkMerge3(base, local, remote) {
     state.wkMainTab = 'chat'
     saveWork()
     renderEditor()
-    renderWorkBody()
+    renderFileSection()
     applyPanes()
   }
 
@@ -13315,7 +13560,7 @@ function wkMerge3(base, local, remote) {
 
   async function wkLiveTick(force) {
     if (wkLiveBusy) return
-    if (state.sbMode !== 'work' || document.visibilityState !== 'visible' || needToken()) return
+    if (document.visibilityState !== 'visible' || needToken()) return
     if (!state.workFile || !state.workProj) return
     if (!wkEdMeta || !wkEdMeta.editable) return
     if (wkEdSaving) return
@@ -13503,7 +13748,7 @@ function wkMerge3(base, local, remote) {
         saveWork()
         await loadProjectTree(state.workProj)
         renderEditor()
-        renderWorkBody()
+        renderFileSection()
         applyPanes() // 顶栏文件名 pill 跟着新路径重渲
         toast('已重命名为「' + data.name + '」')
       },
@@ -13542,7 +13787,7 @@ function wkMerge3(base, local, remote) {
       // 不置加载态），再后台静默对账一次（HTML 比对，内容一致零写 DOM）。不走非静默 loadProjectTree
       // ——那会把 wkTree 清成「加载中…」整树重建，即用户报的「强制刷新」。
       wkTreeRemove(p)
-      renderWorkBody()
+      renderFileSection()
       renderEditor()
       applyPanes() // 删掉当前打开的文件 → 文件 tab 退场、下沉格切回聊天/空
       toast('已移入 ' + data.trash)
@@ -13568,7 +13813,7 @@ function wkMerge3(base, local, remote) {
       for (const k of [...wkOpen]) if (k === p || k.startsWith(p + '/')) wkOpen.delete(k)
       saveWork()
       wkTreeRemove(p)
-      renderWorkBody()
+      renderFileSection()
       renderEditor()
       applyPanes()
       toast('已归档到 ' + data.path + '，原目录移入 ' + data.trash)
@@ -13614,7 +13859,7 @@ function wkMerge3(base, local, remote) {
   // 当前工作项目被移走后必须整体退场（不能停在一个已不存在的项目上）：切空槽 + 清打开集 + 回空态首页。
   async function wkAfterProjectGone(label) {
     // 下拉只在「被移走的正是当前工作项目」时收：其余情况保持打开，让用户接着操作别的项目
-    // （下拉内容由下面的 renderWorkChrome → renderWorkProjects 就地刷新，被归档的行自然消失）。
+    // （下拉内容由下面的 renderWorkChrome → renderProjSeat 就地刷新，被归档的行自然消失）。
     if (state.workProj === label) {
       hideWkPops()
       switchWorkProject('')
@@ -13626,12 +13871,12 @@ function wkMerge3(base, local, remote) {
       navigate('#/')
       saveWork()
       renderEditor()
-      renderWorkPreview()
+
       applyPanes()
     }
     await loadSessions()
     renderWorkChrome()
-    renderWorkBody()
+    renderFileSection()
     renderTopbar()
   }
   async function archiveWorkProject(label) {
@@ -13699,7 +13944,7 @@ function wkMerge3(base, local, remote) {
         saveWork()
         await loadSessions() // 项目列表 / 会话归属都按新目录重扫
         renderWorkChrome()
-        renderWorkBody()
+        renderFileSection()
         renderTopbar()
         toast('项目已重命名为「' + next + '」')
       },
@@ -13734,23 +13979,17 @@ function wkMerge3(base, local, remote) {
       key: (el) => el.dataset.wkfile || el.dataset.wkdir || null,
       ...fileRowMenuSpec((el) => ({ path: el.dataset.wkfile || el.dataset.wkdir || '', dir: !!el.dataset.wkdir })),
     })
-    // 项目行由 feature/project-picker 渲染（.pk-row + data-pk）；同一组件也用于底栏 #proj-pop，
-    // 但归档只对 work 侧栏项目下拉开放，故选择器限定容器。
+    // 项目行由 feature/project-picker 渲染（.pk-row + data-pk）；项目下拉入口 = 左上角顶栏弹层。
     registerRowMenu({
-      sel: '#wk-proj-pop .pk-row',
+      sel: '.hdr-proj-pop .pk-row',
       key: (el) => el.dataset.pk || null,
       ...projectRowMenuSpec(),
     })
   }
 
   function newWorkChat() {
-    // 新会话落在当前 work 项目下（落项目由 engine/state.js newSessionProject 按工作项目解析，此处不写
-    // state.newProject——目标项目槽只有一个真源，work 模式读工作项目、chat 模式读该槽）。
-    // 不切回 chat 模式：#/ 空态由 renderHome() 渲染进会话卡（非视图卡），work 主区布局照样成立；
-    // 模式互斥只对 mgr/preview 两张视图卡生效（route.js 内那一处 setSbMode('chat')）。
-    state.wkMainTab = 'chat' // 新建聊天 = 要看聊天 → 聊天 tab 顶上来、助手靠回栏
-    state.wkAssist = true
-    state.wkAssistMode = 'side'
+    // 新会话落在当前项目下（落项目由 core/util.js newSessionProject 按当前项目解析）。
+    state.wkMainTab = 'chat' // 新建聊天 = 要看聊天
     navigate('#/') // 空对话只是激活哨兵，不入顶栏开放集（不渲染「新对话」胶囊）
     applyPanes()
     saveWork()
@@ -13761,7 +14000,7 @@ function wkMerge3(base, local, remote) {
   // 新建 / 上传的落点目录（唯一判定）：文件 tab 且有打开文件 → 其父目录（用户当前上下文）；
   // 否则项目根（''）。树浏览无独立「当前目录」态，不引入。
   function wkNewContextDir() {
-    if (state.wkTab !== 'files' || !state.workFile) return ''
+    if (!state.workFile) return ''
     const i = state.workFile.lastIndexOf('/')
     return i < 0 ? '' : state.workFile.slice(0, i)
   }
@@ -13789,7 +14028,7 @@ function wkMerge3(base, local, remote) {
         if (dir) wkOpen.add(dir)
         await loadProjectTree(state.workProj)
         if (isDir) {
-          renderWorkBody()
+          renderFileSection()
           toast('已创建「' + data.name + '」')
         } else {
           await openWorkFile(data.path) // 打开 = renderEditor + applyPanes（顶栏 pill）+ 广播，树已刷新
@@ -13908,7 +14147,7 @@ function wkMerge3(base, local, remote) {
   // attachment 头也让 PDF 等内联类型只下载不预览（旧 blob 方案的「点下载变预览」由此消失）。
   // 先 HEAD 取 Content-Length，超过 WK_DL_CONFIRM_BYTES 弹确认栏。目录不出此项。
   async function downloadWorkEntry(p) {
-    if (!p || !state.workProj) return
+    if (!p) return
     const u = fileUrl(p) + '&dl=1'
     try {
       const head = await fetch(u, { method: 'HEAD' })
@@ -13931,24 +14170,15 @@ function wkMerge3(base, local, remote) {
       toast('下载失败：' + (e.message || e))
     }
   }
-  // ---------- 侧栏开关（2026-10-14 待办 5，取代 2026-10-10 的视图浮层）----------
-  // 触发器两处、互斥在场：侧栏展开 = 头部 #wk-view（收起钮）；侧栏折叠 = 标签栏左端的汉堡 #menu-btn
-  // （#sidebar.open 的兄弟选择器把汉堡藏起，故任一时刻恰一个可见）。两钮都只直管侧栏常开/常收
-  // （与 chat 模式同一语义），不再经 #wk-view-pop 浮层——浮层仅剩「侧边栏」一行，无存在必要。
-
   // ---------- 事件 ----------
   function mountWork() {
-    // 卡片→宿主：预览卡（如 Pj18 的 PDF/LaTeX 卡）点「跳源码」→ `<ns>-event{ev:'src-open'}` → 总线门禁
-    // （label 必须是当前工作项目）过后，由本口打开文件并滚到行。载入是异步的（读文件→灌文档），故「开 + 定位」
-    // 合成**一个**口交给宿主自己排序——总线不猜「文档何时才算就位」。
+    // 卡片→宿主：预览卡点「跳源码」→ 打开文件并滚到行；报错标记同链。
     cardBus.setSourceOpener({
       open: async (p, line) => {
         await openWorkFile(p)
         if (line) wkEdScrollToLine(line)
       },
     })
-    // 编译日志卡 → 宿主：src-mark 上报报错行（Pj18 编译失败时）。空 marks = 清上一批标记（**不切文件**，
-    // 用户可能正看别处）；非空 = 打开源文件、标红、滚到首个报错行居中。门禁（work 模式 / 当前项目）在总线内。
     cardBus.setSourceMarker({
       mark: async (p, marks) => {
         if (!marks.length) { wkEdSetErrMarks('', []); return }
@@ -13957,24 +14187,21 @@ function wkMerge3(base, local, remote) {
         wkEdScrollToLine(marks[0].l0)
       },
     })
-    // work 编辑区对宿主/其它卡的公开动词（2026-10-21）：scroll{path,line} = 打开文件并滚到行。
-    // 门禁与 src-open 同口径（只在 work 模式、只认当前工作项目）——「文件内引用跳转仅在 work 模式下」。
-    // 路径口径 = 项目根相对 POSIX（与 src-open 一致）；令牌跨项目时带 `<项目 label>/` 前缀，剥掉再用。
+    // 编辑区对宿主/其它卡的公开动词：scroll{path,line} / reveal{path} / locate / state。
     cardBus.registerInlineCard({
       instanceId: 'floria-work',
       ns: 'floria-work',
       cmds: ['scroll', 'reveal', 'locate', 'state'],
       handlers: {
-        // reveal{path} = 文件树展开到该目录并定位（@ 目录 chip 的跳转落点）；门禁与 scroll 同口径。
         reveal: async (a) => {
-          if (state.sbMode !== 'work' || !state.workProj) throw new Error('仅在 work 模式下可定位目录')
+          if (!state.workProj) throw new Error('没有当前项目')
           const raw = String((a && a.path) || '').replace(/\\/g, '/')
           const pre = state.workProj + '/'
           const path = raw === state.workProj ? '' : raw.startsWith(pre) ? raw.slice(pre.length) : raw
           return revealWorkDir(path)
         },
         scroll: async (a) => {
-          if (state.sbMode !== 'work' || !state.workProj) throw new Error('仅在 work 模式下可跳转到文件')
+          if (!state.workProj) throw new Error('没有当前项目')
           const raw = String((a && a.path) || '').replace(/\\/g, '/')
           if (!raw) throw new Error('缺少文件路径')
           const pre = state.workProj + '/'
@@ -13985,153 +14212,64 @@ function wkMerge3(base, local, remote) {
           return { path, line }
         },
         locate: () => ({ file: state.workFile || '', project: state.workProj || '' }),
-        state: () => ({ mode: state.sbMode, project: state.workProj || '', file: state.workFile || '' }),
+        state: () => ({ project: state.workProj || '', file: state.workFile || '' }),
       },
     })
-    registerWorkRows() // 文件树行的右键 / 长按浮窗（与会话行共用 recent.js 的手势委托）
-    document.querySelectorAll('#chat-area > .work-gutter').forEach(bindGutter) // 主区一条分界条（下沉区 ↔ 预览）
-    // 助手三态：头部工具条的四个图标 + 收敛输入栏的 pill；形态切换统一走 setAssistMode / setPane。
-    const bindIco = (id, fn) => {
-      const b = $(id)
-      if (b) b.addEventListener('click', fn)
-    }
-    bindIco('wk-assist-pill', () => setAssistMode('float'))
-    bindAssistGrip()
-    // 主区尺寸变化 → 重锚悬浮卡：ResizeObserver 一把覆盖分界条拖拽、侧栏开合、窗口缩放、栏开关
-    // （比 window.resize + 视口算更准：锚栏宽变了就重算，没变就不动）。
-    const ro = new ResizeObserver(() => wkReflowAssist())
-    ro.observe(chatArea)
-    for (const id of ['work-editor', 'work-preview']) {
-      const el = $(id)
-      if (el) ro.observe(el)
-    }
-    // 模式 tab 白块：applySbMode 首次定位时字体可能还没到位（字宽变 ⇒ 白块错位），fonts.ready 后重量一次；
-    // 窗口宽变同理（面板拖宽不改钮宽，但换字号/系统缩放下会）。
-    if (document.fonts && document.fonts.ready) document.fonts.ready.then(positionMsThumb)
-    window.addEventListener('resize', positionMsThumb)
-    $('wk-new').innerHTML = I.dshPlus
-    // 视图开关图标与 chat 的 #panel-collapse 同款（I.collapse，2026-10-10 用户定案：两模式第三槽同图标）
-    $('wk-view').innerHTML = I.collapse
-    // 顶栏「工具栏」胶囊（#wk-tb-tool）直接调侧栏 setPane，不开浮层。
-    // 右栏工具 tab 的「评论」由评论卡自注册（views/cards/comment/comment-card.js）——宿主不再知道
-    // 该工具的存在，只注入它需要的能力回调（下一行起）。
-    // 评论卡 ↔ work 解耦：注册回调（点评论定位开文件 / 选区添加评论时切到评论工具页 /
-    // 评论增删改后重绘原文标记）
+    registerWorkRows()
+    $('recent-plus').innerHTML = I.dshPlus
     cmtSetHooks({
       openFile: (p, id) => {
         wkCmtScrollId = id || ''
-        openWorkFile(p) // 打开 + 渲染后由 cmtApplyMarks 消费 wkCmtScrollId 滚到被批注行
+        openWorkFile(p)
       },
-      ensurePane: () => setPvTab('comments'), // 切评论工具页（含开栏 + 拉内容）
       refreshMarks: cmtApplyMarks,
     })
-    // 顶栏 pill 的点击一律**直调侧栏那条同一个函数**，不在此自写 state（顶栏不另立链路）。
-    // 文件 pill（可多枚）= 见下面 data-wkftab 分支（调 openWorkFile / closeWkFile）。
-    // 顶栏「工具栏」胶囊（#wk-tb-tool）= 右栏整列开/关：直调侧栏既有 api setPane('workspace', on)，
-    // 不另立链路（图标/文字/active 由 applyPvTab 写）。
-    $('wk-tb-tool').addEventListener('click', () => setPane('workspace', !state.wkPreview))
-    // 右栏工具 tab 条：唯一切换口 = setPvTab（渲染 + 内容补挂 + 持久化都在其内）。tab 条由
-    // work-tools.js 的 renderWkToolTabs 重渲 → 事件必须委托在容器上（逐钮绑定会被下次重渲抹掉）。
-    // 首枚「预览」页签 data-wkpv="" → setPvTab('') → setPvPane(true, '')，经其中 `page === ''` 特判回预览态；
-    // 切勿自以为要过 wkToolNormId——它会回落首枚工具（评论），表达不了「回预览」。
-    $('wk-pv-tabs').addEventListener('click', (e) => {
-      const c = e.target.closest('[data-wkcard]')
-      if (c) { setPvCard(c.dataset.wkcard); return } // 卡片 tab：切 iframe 到该卡目录页
-      const b = e.target.closest('[data-wkpv]')
-      if (b) setPvTab(b.dataset.wkpv)
-    })
-    // 预览帧 → 宿主：申报本页的工具 tab（Pj18 等预览页把「编译日志」之类挂进工具栏面板）。沿用既有
-    // iframe↔宿主通道（同 rail-ext / ext-card），凭 e.source 必须就是 work 右栏当前那枚 .preview-frame
-    // 才采纳。字段：{ type:'floria-wk-tool-register', tools:[{ id, title }] }，整份替换（页面最了解自己有什么）。
-    // 帧工具的 pane 由预览页自管（宿主只渲 tab + 回传选中 id，见 syncPvContent/notifyFrame）。
-    addEventListener('message', (e) => {
-      const d = e.data
-      if (!d || typeof d !== 'object') return
-      // 预览卡 → 宿主顶栏：请求切到另一张卡（2026-10-18 多卡片架构）。门禁同帧工具：
-      // e.source 必须就是右栏当前那枚 .preview-frame；目标卡必须在**当前项目**的卡表里，
-      // 不在表内整条丢弃（不猜、不跨项目跳）。payload 原样交接给目标卡（load 后 floria-wk-card-init）。
-      if (d.type === 'floria-wk-card-switch') {
-        const f = wkFrame()
-        if (!f || f.contentWindow !== e.source) return
-        const want = String(d.card || '')
-        if (!enabledPreviewCardsFor(f.dataset.label || '').some((c) => c.id === want)) return
-        setPvCard(want, d.payload)
-        return
-      }
-      if (d.type !== 'floria-wk-tool-register') return
-      // 卡池化（2026-10-26）：来源按窗口反查池内任一预览帧（含隐藏帧），不取「第一个」。
-      const f = wkFrameBySource(e.source)
-      if (!f) return
-      const tools = (Array.isArray(d.tools) ? d.tools : [])
-        .filter((t) => t && typeof t.id === 'string' && t.id)
-        .map((t) => ({ id: t.id, title: typeof t.title === 'string' ? t.title : t.id, pane: '', mount: null }))
-      // 每帧缓存自己申报的工具表：池内切回（无 load）时由 work-preview 直接恢复，不必等页面再申报。
-      f.__wkTools = tools
-      if (f !== wkFrame()) return // 隐藏帧只记缓存，不上 tab 条（tab 条恒属当前显示的那张卡）
-      // 申报集变了：当前 active 若已不存在（被撤的帧工具）→ 回落预览态；否则照旧。
-      if (state.wkPvTab && !wkToolDef(state.wkPvTab)) state.wkPvTab = ''
-      wkFrameSentId = null // 帧重挂/重申报 → 强制再回传一次当前选中
-      applyPanes()
-      notifyFrame(state.wkPvTab && !(wkToolDef(state.wkPvTab) || {}).pane ? state.wkPvTab : '')
-    })
-    $('wk-tb-tabs').addEventListener('click', (e) => {
+    // 顶栏 tab 条：聊天胶囊（激活/关闭）、文件 pill（打开/关闭）。
+    $('chat-tb-tabs').addEventListener('click', (e) => {
       const cap = e.target.closest('[data-wkchat]')
       if (cap) {
-        if (e.target.closest('.wk-tb-x')) { wkCloseTab(cap.dataset.wkchat); return } // × = 关这枚 tab
-        // 点胶囊 = 明确要看这个会话：助手在场且靠回栏（浮起/收敛先靠回），再切到该会话路由
+        if (e.target.closest('.wk-tb-x')) { wkCloseTab(cap.dataset.wkchat); return }
         state.wkMainTab = 'chat'
-        state.wkAssist = true
-        state.wkAssistMode = 'side'
         const hash = wkKeyHash(cap.dataset.wkchat)
         if (state.currentHash !== hash) navigate(hash ? '#/' + encodeURIComponent(hash) : '#/')
-        applyPanes() // 形态 + 顶栏 active 一并落地（applyWorkCols 内 applyAssistMode 收口）
-        saveWork()
+        applyPanes()
         return
       }
       const b = e.target.closest('[data-wkftab]')
       if (!b) return
       const fp = b.dataset.wkftab
-      if (e.target.closest('.wk-tb-x')) { closeWkFile(fp); return } // × = 关掉这枚文件 tab
-      // 点文件 pill = 明确要看这个文件：调**侧栏文件行那条同一个函数** openWorkFile（载入 + 切下沉区到
-      // 编辑卡 renderEditor + cardBus 广播 file-open 让预览卡跟着切）。原先此处自写 wkMainTab+applyPanes，
-      // 是顶栏独有的一条残链——预览卡收不到广播，故「侧栏点文件」与「顶栏点 pill」表现不一致。
+      if (e.target.closest('.wk-tb-x')) { closeWkFile(fp); return }
       openWorkFile(fp)
     })
-    // 顶栏胶囊的右键 / 长按浮窗（2026-10-25）：与侧栏行**共用同一份菜单 spec**，不另写菜单项——
-    // 会话胶囊复用 recent.js 的 sessionRowMenuSpec（置顶 / 重命名 / 关闭会话，与侧栏会话行完全一致），
-    // 文件 pill 复用 work-rows.js 的 fileRowMenuSpec（在资源管理器中打开 / 重命名 / 下载 / 删除，
-    // 与文件树文件行完全一致）。顶栏胶囊属 work 语境，故 withPin 恒真；
-    // 重命名成功后 renderTopbar 让胶囊标题即时跟上（侧栏行由 renderRecent 自理）。
+    // 顶栏胶囊的右键 / 长按浮窗：会话胶囊 / 文件 pill 共用侧栏同一份菜单 spec。
     registerRowMenu({
       sel: '[data-wkchat]',
       key: (el) => el.dataset.wkchat || null,
-      ...sessionRowMenuSpec((el) => wkKeyHash(el.dataset.wkchat), () => true, renderTopbar),
+      ...sessionRowMenuSpec((el) => wkKeyHash(el.dataset.wkchat), () => false, renderTopbar),
     })
     registerRowMenu({
       sel: '[data-wkftab]',
       key: (el) => el.dataset.wkftab || null,
       ...fileRowMenuSpec((el) => ({ path: el.dataset.wkftab, dir: false })),
     })
-    // 收敛输入栏末端的箭头 = 正常底栏发送钮的同一枚图标（单源 core/icons.js，勿在 HTML 内联自绘）
-    const wap = document.querySelector('.wap-arrow')
-    if (wap) wap.innerHTML = I.dshSend
-    const ico = document.querySelector('#wk-proj-seat .wk-proj-ico')
-    if (ico) ico.innerHTML = I.folder
-    const fic = document.querySelector('.wk-foot-ico')
-    if (fic) fic.innerHTML = I.logo
-
-    // 项目选择器的开合与行选择由共享组件 feature/project-picker/project-picker.js 绑定
-    // （实例 = work-files.js 的 wkPicker；与底栏 #proj-pop 同一实现，2026-11-06 同构）。
-    // 侧栏收起钮：与 chat 的 #panel-collapse 同语义（只管把侧栏收起；再开走折叠态的汉堡）
-    $('wk-view').addEventListener('click', (e) => {
+    // 会话 / 文件 并列 tab：同一内容区互斥切换
+    $('recent-tab-chats').addEventListener('click', (e) => {
       e.stopPropagation()
-      setPane('sidebar', false)
+      state.sbTab = 'chats'
+      applySidebarTab()
     })
-    // 加号按 tab 分派：聊天 tab = 直接新建对话；文件 tab = 展开新建菜单（创建/上传，功能待接入）
-    $('wk-new').addEventListener('click', (e) => {
-      e.stopPropagation() // 同步：先掐断 document 的收起委托，否则菜单刚开就被关掉
-      if (state.wkTab !== 'files') {
-        newWorkChat()
+    $('recent-tab-files').addEventListener('click', (e) => {
+      e.stopPropagation()
+      state.sbTab = 'files'
+      applySidebarTab()
+      renderFileSection()
+    })
+    // 加号：会话 tab = 新建对话（回首页）；文件 tab = 新建文件/文件夹/上传菜单
+    $('recent-plus').addEventListener('click', (e) => {
+      e.stopPropagation()
+      if (state.sbTab !== 'files') {
+        navigate('#/')
+        if (isMobile()) setPanel(false)
         return
       }
       const pop = $('wk-new-pop')
@@ -14144,54 +14282,28 @@ function wkMerge3(base, local, remote) {
       const nb = e.target.closest('[data-wknew]')
       if (!nb) return
       $('wk-new-pop').hidden = true
-      wkNewPick(nb.dataset.wknew) // 四项接入（2026-10-13）：创建文件/文件夹 + 上传文件/文件夹，实现在 work-tabmenu.js
+      wkNewPick(nb.dataset.wknew)
     })
-    document.querySelectorAll('.wk-tab').forEach((b) =>
-      b.addEventListener('click', () => {
-        // 插件入口（与 chat 侧栏「插件」tab 同位置）：内容仍渲在下沉区第三态
-        if (b.hasAttribute('data-wkplugins')) {
-          state.wkMainTab = 'plugins'
-          state.wkAssist = true
-          state.wkAssistMode = 'side'
-          renderWorkBody() // 高亮同步（updateWkTools 唯一口）
-          applyPanes()
-          saveWork()
-          return
-        }
-        state.wkTab = b.dataset.wktab
-        // 点文件/聊天 = 离开插件页，下沉区回对应页态（侧栏体切换照旧）
-        if (state.wkMainTab === 'plugins') state.wkMainTab = state.wkTab === 'chat' ? 'chat' : 'file'
-        renderWorkBody() // 高亮同步在 updateWkTools（唯一口，覆盖点击外的恢复路径）
-        applyPanes()
-      }),
-    )
-    // 文件树整块由 innerHTML 重渲 → 事件必须委托在容器上（逐行绑定会被下次重渲抹掉）
+    // 文件树整块由 innerHTML 重渲 → 事件委托在容器上。
     $('wk-body').addEventListener('click', (e) => {
       const d = e.target.closest('[data-wkdir]')
       if (d) {
         const p = d.dataset.wkdir
         if (wkOpen.has(p)) wkOpen.delete(p)
         else wkOpen.add(p)
-        renderWorkBody()
+        renderFileSection()
         return
       }
       const f = e.target.closest('[data-wkfile]')
-      if (f) {
-        openWorkFile(f.dataset.wkfile)
-        return
-      }
-      // 会话行（.sess-item）不在本委托里：行行为统一协议见 recent.js（activateSession / bindSessionRows），
-      // 接线点在 work-files.js renderWorkBody 的重建分支。此处只留文件树目录/文件 + 拖拽。
+      if (f) openWorkFile(f.dataset.wkfile)
     })
-    // 文件树拖拽移动（2026-10-14 待办 10，仿 Obsidian）：行 draggable（wkTreeHtml），投放目标 =
-    // 目录行（含收起态）与树空白（= 项目根，仅文件 tab）。wkDragPath 记拖动起点，dragover 按
-    // 「非自身 / 非其子目录 / 父目录不同」判可落并亮行；落点落定走 wkTreeMove（work-files.js）。
+    // 文件树拖拽移动。
     let wkDragPath = ''
     let wkDndEl = null
     const body = $('wk-body')
     const dropDir = (e) => {
       const row = e.target.closest ? e.target.closest('[data-wkdir]') : null
-      return row ? row.dataset.wkdir : state.wkTab === 'files' ? '' : null
+      return row ? row.dataset.wkdir : ''
     }
     const canDrop = (from, dir) =>
       from !== dir && !dir.startsWith(from + '/') && from.split('/').slice(0, -1).join('/') !== dir
@@ -14209,7 +14321,7 @@ function wkMerge3(base, local, remote) {
       e.dataTransfer.effectAllowed = 'move'
     })
     body.addEventListener('dragover', (e) => {
-      if (!wkDragPath || state.wkTab !== 'files') return
+      if (!wkDragPath) return
       const dir = dropDir(e)
       if (dir == null || !canDrop(wkDragPath, dir)) { dndMark(null); return }
       e.preventDefault()
@@ -14223,17 +14335,14 @@ function wkMerge3(base, local, remote) {
       const from = wkDragPath
       wkDragPath = ''
       dndMark(null)
-      if (!from || state.wkTab !== 'files') return
+      if (!from) return
       const dir = dropDir(e)
       if (dir == null || !canDrop(from, dir)) return
       e.preventDefault()
       wkTreeMove(from, dir)
     })
     body.addEventListener('dragend', () => { wkDragPath = ''; dndMark(null) })
-    // 编辑卡左上角文件名只作展示：重命名入口统一在顶栏文件 pill / 侧栏文件行的右键菜单里
-    // （2026-10-25 定案，删掉此处点击直调 openFileRename 的旧入口）。
-    // 编辑卡内链接点击（见 work-editor.js 的 wkOpenEditorLink）：mousedown 捕获先掐断 CM 的定位/选区处理，
-    // 否则点链接只把光标放上去；click 时显式分派（文件链接 → 编辑卡打开 + 定位行，外链 → 新标签）。
+    // 编辑卡内链接点击
     const edHost = $('work-editor')
     edHost.addEventListener('mousedown', (e) => {
       if (!wkEditorLinkTarget(e.target)) return
@@ -14247,7 +14356,7 @@ function wkMerge3(base, local, remote) {
       e.stopPropagation()
       wkOpenEditorLink(a)
     })
-    // 编辑区：Ctrl+S 立即保存（绑在 #work-editor 上；编辑器自身处理其余按键，未消费的键冒泡到此处）
+    // Ctrl+S 立即保存
     $('work-editor').addEventListener('keydown', (e) => {
       if (!(e.ctrlKey || e.metaKey) || e.altKey) return
       if (e.key.toLowerCase() === 's') {
@@ -14255,43 +14364,35 @@ function wkMerge3(base, local, remote) {
         wkEdSave({ manual: true })
       }
     })
-    // 外部改动提示条：保留本地（强制覆盖） / 载入磁盘版本（404 时按文件消失语义收口）
+    // 外部改动提示条
     const remoteSave = $('wk-ed-remote-save')
     if (remoteSave) remoteSave.addEventListener('click', () => { wkLiveKeepLocal() })
     const remoteLoad = $('wk-ed-remote-load')
     if (remoteLoad) remoteLoad.addEventListener('click', () => { wkLiveTakeRemote() })
-    $('wk-foot').addEventListener('click', () => toast(state.workspace ? `工作区：${state.workspace}` : '工作区路径未知'))
-    // 点空白收起两个浮层（浮层与触发按钮之外的点击都算）
+    // 点空白收起侧栏浮层
     document.addEventListener('click', (e) => {
-      // 行浮窗（长按 / 右键菜单）与项目下拉算一组：点菜单项只是对项目做归档/删除，不应连带收起下拉；
-      // 收起只认「点项目行选中」与「点这两处浮层之外的空白」。项目真被归档/删除后由 wkAfterProjectGone 统一收。
       const inRowMenu = !!e.target.closest('.row-menu-pop')
-      if (!inRowMenu && !e.target.closest('#wk-proj-pop') && !e.target.closest('#wk-proj-seat')) $('wk-proj-pop').hidden = true
-      if (!e.target.closest('#wk-new-pop') && !e.target.closest('#wk-new')) $('wk-new-pop').hidden = true
+      if (!inRowMenu) hideWkPops()
     })
-    // 后台标签页不做对账（定时器仍在跑，tick 内自会跳过）；切回前台立刻补一次，不等下一个间隔
+    // 后台标签页不做对账；切回前台立刻补一次。
     document.addEventListener('visibilitychange', () => {
       if (document.visibilityState !== 'visible') return
       workAutoTick()
-      wkLiveTick(false) // 外部改动同步同一时刻补一次，不等下一个 500ms
+      wkLiveTick(false)
     })
   }
 
-  // 启动一次：恢复持久化状态 → 绑定事件 → 落地（顺序不可换：绑定要先于 applySbMode 的渲染，
-  // 否则 work 面板首个渲染出来的行（文件树/新聊天）没有容器级委托）
+  // 启动一次：恢复持久化状态 → 绑定事件 → 落地（绑定先于渲染）。
   function initWork() {
-    loadWork(WORK_SLOT_DEF) // 读盘：恢复模式/当前项目/预览列宽 + 全部项目槽 → 当前槽落到 live
-    // 工具栏开合只在本网关进程运行期内保持：网关换了（boot 不同）⇒ 全部项目槽的工具栏复位折叠。
-    // 须在 mountWork/applySbMode 之前（它要基于复位后的 live 态落地）。
-    resetWorkPreviewOnBoot(gatewayBootAt())
-    reconcileWorkSurface() // 语境归一：守护 workSlotKey === workProj（启动/路由恢复共用，幂等）
-    // 外部卡申报按缓存即时回填（同步、无网络）：刷新后在门解锁前 tab 就在位，/manage/ext:… 直进也有卡
-    // 可解析；权威清单由 ensureWork → syncWorkExtCards 拉新覆盖。必须在 loadWork 之后（要知道工作项目）。
+    loadWork(WORK_SLOT_DEF)
+    reconcileWorkSurface()
     hydrateExtCards(state.workProj)
     mountWork()
-    applySbMode()
+    applySidebarTab()
+    applyPanes()
+    startWorkAuto()
+    startWorkLive()
   }
-
 
   const MENTION_NAV_CARD_TIMEOUT = 15000
 
@@ -14303,8 +14404,7 @@ function wkMerge3(base, local, remote) {
     if (q === 'file') return { kind: 'ref', path: el.dataset.qpath || '', line: Number(el.dataset.ql0) || 0 }
     const m = el.dataset.mjump
     if (m === 'session') {
-      const t = splitSessionToken(el.dataset.mname || '')
-      return { kind: 'session', title: t.title, sid: t.sid }
+      return { kind: 'session', title: el.textContent || '', sid: el.dataset.msid || '' }
     }
     if (m === 'path') {
       return { kind: 'path', ptype: el.dataset.mptype === 'dir' ? 'dir' : 'file', path: el.dataset.mname || '', line: Number(el.dataset.mline) || 0 }
@@ -14313,21 +14413,16 @@ function wkMerge3(base, local, remote) {
     return null
   }
 
-  // CM6 token spec（SubPj4 composer 的 CM_TOKENS 产物）：session{name='标题|sid'}、path{ptype,name}、
-  // plugin{name}、ref{rkind,file,l0,idx}。att（上传附件）不是链接，调用方已排除。
+  // 链接解析产物（core/mention-syntax.js 的 parseRefUrl）→ 跳转目标。
+  // session{sid}、plugin/skill{name}、dir{path}、quote{qkind,idx|path,p0}、pj15（外部页自己消费）。
   function mentionTargetFromSpec(spec) {
     if (!spec || typeof spec !== 'object') return null
-    if (spec.kind === 'session') {
-      const t = splitSessionToken(spec.name || '')
-      return { kind: 'session', title: t.title, sid: t.sid }
-    }
-    if (spec.kind === 'path') {
-      return { kind: 'path', ptype: spec.ptype === 'dir' ? 'dir' : 'file', path: spec.name || '' }
-    }
-    if (spec.kind === 'plugin') return { kind: 'plugin', name: spec.name || '' }
-    if (spec.kind === 'ref') {
-      if (spec.rkind === 'reply') return { kind: 'reply', idx: Number(spec.idx) || 0 }
-      return { kind: 'ref', path: spec.file || '', line: Number(spec.l0) || 0 }
+    if (spec.kind === 'session') return { kind: 'session', sid: spec.sid || '' }
+    if (spec.kind === 'plugin' || spec.kind === 'skill') return { kind: 'plugin', name: spec.name || '' }
+    if (spec.kind === 'dir') return { kind: 'path', ptype: 'dir', path: spec.path || '' }
+    if (spec.kind === 'quote') {
+      if (spec.qkind === 'reply') return { kind: 'reply', idx: Number(spec.idx) || 0 }
+      return { kind: 'ref', path: spec.path || '', line: Number(spec.p0) || 0 }
     }
     return null
   }
@@ -14375,14 +14470,13 @@ function wkMerge3(base, local, remote) {
     return ws + sep + r.project + (rel ? sep + rel : '')
   }
 
-  // 切到 work 模式并选中目标项目（树/预览等补拉由 selectProject 自己完成；同项目时保持现状）。
+  // 选中目标项目（树/编辑器补拉由 selectProject 自己完成；同项目时保持现状；不导航）。
   async function ensureMentionWork(project) {
     if (!project) throw new Error('无法确定目标项目')
     if (!state.projects.length) {
-      try { await loadSessions() } catch { /* 拉取失败仍可试切（selectProject 会导航） */ }
+      try { await loadSessions() } catch { /* 拉取失败仍可试切 */ }
     }
-    if (state.sbMode !== 'work') setSbMode('work')
-    if (state.workProj !== project) await selectProject(project)
+    if (state.workProj !== project) await setCurrentProject(project)
     if (state.workProj !== project) throw new Error('切换到项目失败：' + project)
   }
 
@@ -14433,34 +14527,22 @@ function wkMerge3(base, local, remote) {
     }
     if (t.kind === 'path') {
       const r = resolveMentionPath(t.path)
-      // chat 模式的文件链接 = 侧边浏览器内部页「编辑标签页」：比对当前会话 .claude/file-history 的
-      // 最新一轮改动。work 模式与目录链接保持原 work 文件树链路（浏览器只在 chat 模式在场）。
-      if (state.sbMode !== 'work' && t.ptype !== 'dir') {
-        return callMentionCard({ instanceId: 'floria-side-browser' }, 'page', {
-          id: 'edit',
-          payload: { label: r.project, path: r.rel, session: state.currentHash },
-        })
-      }
       await ensureMentionWork(r.project)
       if (t.ptype === 'dir') return callMentionCard({ instanceId: 'floria-work' }, 'reveal', { path: r.rel })
       return callMentionCard({ instanceId: 'floria-work' }, 'scroll', { path: r.rel, line: t.line || 0 }) // 文件链接带行号（`[名](路径:行)`）
     }
   }
 
-  // 变更卡文件行入口（chat/messages/change-card.js 调用）：与 md 文件链接同一条落点规则——
-  // chat 模式经侧边浏览器「编辑标签页」看本轮改动 diff；work 模式走 work 卡定位文件。
+  // 变更卡文件行入口（chat/messages/change-card.js 调用）：改动 = 本轮 diff，统一走侧边浏览器
+  // 「编辑标签页」（与普通文件链接不同，后者进主区编辑器）。
   async function openChangedFile(rawPath) {
     // 改动记录里是文件系统原始路径（Windows 反斜杠）；先归一分隔符——resolveMentionPath 的
     // unescape 会把「\X」当转义符吃掉整条路径。
     const r = resolveMentionPath(String(rawPath == null ? '' : rawPath).replace(/\\/g, '/'))
-    if (state.sbMode !== 'work') {
-      return callMentionCard({ instanceId: 'floria-side-browser' }, 'page', {
-        id: 'edit',
-        payload: { label: r.project, path: r.rel, session: state.currentHash },
-      })
-    }
-    await ensureMentionWork(r.project)
-    return callMentionCard({ instanceId: 'floria-work' }, 'scroll', { path: r.rel, line: 0 })
+    return callMentionCard({ instanceId: 'floria-side-browser' }, 'page', {
+      id: 'edit',
+      payload: { label: r.project, path: r.rel, session: state.currentHash },
+    })
   }
 
   // 消息内文件引用 chip 的「在资源管理器中打开」（dsh 文件卡同形）：复用 work 文件树同一条
@@ -14485,1286 +14567,6 @@ function wkMerge3(base, local, remote) {
       toast((e && e.message) || String(e))
     }
   }
-const FloriaSideBrowser = (function () {
-  'use strict'
-
-  var MAX_URL_LENGTH = 16 * 1024
-  var MAX_HISTORY = 100
-  var MIN_WIDTH = 320
-  var DEFAULT_NS = 'floria-side-browser'
-  var WEB_SANDBOX = 'allow-scripts allow-forms allow-same-origin allow-popups allow-popups-to-escape-sandbox allow-modals'
-  var INTERNAL_SANDBOX = 'allow-scripts allow-same-origin allow-forms'
-
-  var REASONS = {
-    empty: '请输入网址',
-    invalid: '网址格式无效',
-    protocol: '只支持 http / https 地址',
-    credentials: '地址不能包含用户名或密码',
-    'application-origin': '不能打开应用自身地址'
-  }
-
-  var GLOBE = '<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 16 16" width="14" height="14" fill="none" stroke-width="1" aria-hidden="true"><path vector-effect="non-scaling-stroke" d="M7.99986 14.0887C11.3626 14.0887 14.0886 11.3627 14.0886 7.99998C14.0886 4.63727 11.3626 1.91125 7.99986 1.91125C4.63715 1.91125 1.91113 4.63727 1.91113 7.99998C1.91113 11.3627 4.63715 14.0887 7.99986 14.0887Z" stroke="currentColor"></path><path vector-effect="non-scaling-stroke" d="M2.34619 8H13.6538" stroke="currentColor" stroke-linecap="square"></path><path vector-effect="non-scaling-stroke" d="M7.99976 14.0889C9.23509 14.0889 10.1743 11.3629 10.1743 8.00006C10.1743 4.63739 9.23509 1.91138 7.99976 1.91138" stroke="currentColor"></path><path vector-effect="non-scaling-stroke" d="M7.99973 14.0889C6.76445 14.0889 5.8252 11.3629 5.8252 8.00006C5.8252 4.63739 6.76445 1.91138 7.99973 1.91138" stroke="currentColor"></path></svg>'
-  var CLOSE = '<svg xmlns="http://www.w3.org/2000/svg" viewBox="1 1 14 14" width="14" height="14" fill="none" stroke-width="1" aria-hidden="true"><path vector-effect="non-scaling-stroke" d="M3.5 3.5L12.5 12.5" stroke="currentColor"></path><path vector-effect="non-scaling-stroke" d="M12.5 3.5L3.5 12.5" stroke="currentColor"></path></svg>'
-  var PANEL_LEFT = '<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 16 16" width="15" height="15" fill="none" stroke-width="1" aria-hidden="true"><path vector-effect="non-scaling-stroke" d="M13.5 1.5H2.5C1.94772 1.5 1.5 1.94772 1.5 2.5V13.5C1.5 14.0523 1.94772 14.5 2.5 14.5H13.5C14.0523 14.5 14.5 14.0523 14.5 13.5V2.5C14.5 1.94772 14.0523 1.5 13.5 1.5Z" stroke="currentColor"></path><path vector-effect="non-scaling-stroke" d="M5.5 1.5V14.5" stroke="currentColor"></path></svg>'
-  // 全屏 / 还原（与 dsh 图标同系列：16 格、1px non-scaling 线）。
-  var EXPAND = '<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 16 16" width="15" height="15" fill="none" stroke-width="1" aria-hidden="true"><path vector-effect="non-scaling-stroke" d="M9.5 2.5H13.5V6.5" stroke="currentColor"></path><path vector-effect="non-scaling-stroke" d="M13.5 2.5L9 7" stroke="currentColor"></path><path vector-effect="non-scaling-stroke" d="M6.5 13.5H2.5V9.5" stroke="currentColor"></path><path vector-effect="non-scaling-stroke" d="M2.5 13.5L7 9" stroke="currentColor"></path></svg>'
-  var COLLAPSE_FULL = '<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 16 16" width="15" height="15" fill="none" stroke-width="1" aria-hidden="true"><path vector-effect="non-scaling-stroke" d="M13.5 6.5H9.5V2.5" stroke="currentColor"></path><path vector-effect="non-scaling-stroke" d="M9.5 6.5L13.5 2.5" stroke="currentColor"></path><path vector-effect="non-scaling-stroke" d="M2.5 9.5H6.5V13.5" stroke="currentColor"></path><path vector-effect="non-scaling-stroke" d="M6.5 9.5L2.5 13.5" stroke="currentColor"></path></svg>'
-  var ICONS = {
-    back: '<svg viewBox="0 0 16 16" width="15" height="15" fill="none" stroke="currentColor" stroke-width="1.4" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M10 3.2 5.2 8 10 12.8"/></svg>',
-    forward: '<svg viewBox="0 0 16 16" width="15" height="15" fill="none" stroke="currentColor" stroke-width="1.4" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M6 3.2 10.8 8 6 12.8"/></svg>',
-    reload: '<svg viewBox="0 0 16 16" width="15" height="15" fill="none" stroke="currentColor" stroke-width="1.4" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M13 8a5 5 0 1 1-1.5-3.55"/><path d="M13 2.6v3h-3"/></svg>',
-    go: '<svg viewBox="0 0 16 16" width="15" height="15" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M3.4 8h9.2"/><path d="M9.2 4.4 12.8 8l-3.6 3.6"/></svg>',
-    external: '<svg viewBox="0 0 16 16" width="15" height="15" fill="none" stroke="currentColor" stroke-width="1.4" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M6.2 3.4H3.4v9.2h9.2V9.8"/><path d="M9.4 3.4h3.2v3.2"/><path d="M12.6 3.4 7.6 8.4"/></svg>',
-    mag: '<svg viewBox="0 0 16 16" width="15" height="15" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" aria-hidden="true"><circle cx="7" cy="7" r="4.6"/><path d="m10.5 10.5 3 3"/></svg>'
-  }
-
-  function el(tag, className, attrs) {
-    var node = document.createElement(tag)
-    if (className) node.className = className
-    var map = attrs || {}
-    for (var key in map) {
-      if (!Object.prototype.hasOwnProperty.call(map, key)) continue
-      node.setAttribute(key, map[key])
-    }
-    return node
-  }
-
-  // 起始页搜索：网址原样/补 https，其它词走 Bing（与 SubPj5 app/ 的 smartHref 同规则）。
-  function startHref(value) {
-    var s = String(value == null ? '' : value).trim()
-    if (s === '') return ''
-    if (/^https?:\/\//i.test(s)) return s
-    if (!/\s/.test(s) && /[\/.]/.test(s)) return s
-    return 'https://www.bing.com/search?q=' + encodeURIComponent(s)
-  }
-
-  function parseAddress(value, applicationOrigin) {
-    var trimmed = String(value == null ? '' : value).trim()
-    if (trimmed === '') return { ok: false, reason: 'empty' }
-    if (trimmed.length > MAX_URL_LENGTH) return { ok: false, reason: 'invalid' }
-    var explicitScheme = /^[A-Za-z][A-Za-z\d+.-]*:(?!\d+(?:[/?#]|$))/u.test(trimmed)
-    var candidate = explicitScheme ? trimmed : 'https://' + trimmed
-    var url
-    try { url = new URL(candidate) } catch (_e) { return { ok: false, reason: 'invalid' } }
-    if (url.username !== '' || url.password !== '') return { ok: false, reason: 'credentials' }
-    if (url.protocol === 'https:' || url.protocol === 'http:') {
-      if (applicationOrigin !== undefined && applicationOrigin !== 'null') {
-        try {
-          if (url.origin === new URL(applicationOrigin).origin) return { ok: false, reason: 'application-origin' }
-        } catch (_bad) { /* 无效应用源不能授权任何目标 */ }
-      }
-      return { ok: true, target: { kind: url.protocol === 'https:' ? 'https' : 'http', url: url.href, title: url.hostname } }
-    }
-    return { ok: false, reason: 'protocol' }
-  }
-
-  function mount(host, options) {
-    var doc = document
-    var win = window
-    var opts = options || {}
-    var ns = typeof opts.ns === 'string' && opts.ns ? opts.ns : DEFAULT_NS
-    var appOrigin = typeof opts.appOrigin === 'string' ? opts.appOrigin : ''
-    var configUrl = typeof opts.configUrl === 'string' ? opts.configUrl : ''
-    var configBase = configUrl ? configUrl.replace(/[^/]*$/, '') : ''
-    var getHomeLinks = typeof opts.getHomeLinks === 'function' ? opts.getHomeLinks : null
-    var configPromise = null
-    var pages = []
-    var tabs = new Map()
-    var active = ''
-    var open = false
-    var full = false
-    var suppressed = false
-    var destroyed = false
-    var tabSeq = 0
-    var draftDirty = false
-    var chatArea = host.parentElement
-    // 宽度不持久化：每次 mount / 每次打开面板都用默认宽，拖拽只影响本次打开。
-    // 默认宽 = 去掉侧栏后的内容区（#chat-area）宽度的一半。
-    function defaultWidth() {
-      var area = chatArea && chatArea.clientWidth ? chatArea.clientWidth : win.innerWidth
-      return Math.max(MIN_WIDTH, Math.round(area / 2))
-    }
-    var width = defaultWidth()
-    var onChange = typeof opts.onChange === 'function' ? opts.onChange : null
-
-    // ---------- DOM（结构照 GUI：pane = 拖宽把手 + tab 条 + 工具栏 + 内容） ----------
-    host.classList.add('dsb-host')
-    host.hidden = true
-    var pane = el('div', 'dsb-pane')
-    var divider = el('div', 'dsb-divider', { 'aria-hidden': 'true' })
-    var strip = el('div', 'dsb-tabStrip', { role: 'tablist' })
-    var stripTabs = el('div', 'dsb-stripTabs')
-    var stripFill = el('div', 'dsb-stripFill')
-    var stripChrome = el('div', 'dsb-stripChrome')
-    var fullBtn = el('button', 'dsb-iconButton', { type: 'button', title: '全屏', 'aria-label': '全屏', 'aria-pressed': 'false' })
-    fullBtn.innerHTML = EXPAND
-    var collapseBtn = el('button', 'dsb-iconButton', { type: 'button', 'aria-label': '收起浏览器', title: '收起浏览器' })
-    collapseBtn.innerHTML = PANEL_LEFT
-    stripChrome.appendChild(fullBtn)
-    stripChrome.appendChild(collapseBtn)
-    strip.appendChild(stripTabs)
-    strip.appendChild(stripFill)
-    strip.appendChild(stripChrome)
-
-    var rootBox = el('div', 'dsb-root')
-    var form = el('form', 'dsb-toolbar', { autocomplete: 'off' })
-    var btnBack = el('button', 'dsb-tool', { type: 'button', title: '后退', 'aria-label': '后退' })
-    btnBack.innerHTML = ICONS.back
-    var btnForward = el('button', 'dsb-tool', { type: 'button', title: '前进', 'aria-label': '前进' })
-    btnForward.innerHTML = ICONS.forward
-    var btnReload = el('button', 'dsb-tool', { type: 'button', title: '刷新', 'aria-label': '刷新' })
-    btnReload.innerHTML = ICONS.reload
-    var addressBox = el('div', 'dsb-addressBox')
-    var address = el('input', 'dsb-address', { type: 'text', spellcheck: 'false', 'aria-label': '网址', placeholder: '输入 HTTP(S) 地址' })
-    address.autocomplete = 'off'
-    var addressChanged = el('span', 'dsb-addressChanged')
-    addressChanged.textContent = 'URL 已变化'
-    addressChanged.hidden = true
-    var btnGo = el('button', 'dsb-tool dsb-addressGo', { type: 'submit', title: '前往', 'aria-label': '前往' })
-    btnGo.innerHTML = ICONS.go
-    addressBox.appendChild(address)
-    addressBox.appendChild(addressChanged)
-    addressBox.appendChild(btnGo)
-    var btnExternal = el('button', 'dsb-tool', { type: 'button', title: '在系统浏览器中打开', 'aria-label': '在系统浏览器中打开' })
-    btnExternal.innerHTML = ICONS.external
-    form.appendChild(btnBack)
-    form.appendChild(btnForward)
-    form.appendChild(btnReload)
-    form.appendChild(addressBox)
-    form.appendChild(btnExternal)
-
-    var failure = el('div', 'dsb-failure', { role: 'status' })
-    failure.hidden = true
-    var content = el('div', 'dsb-content', { 'aria-busy': 'false' })
-    var body = el('div', 'dsb-tabHostBody')
-    var placeholder = el('div', 'dsb-placeholder')
-    var start = el('div', 'dsb-start')
-    var startForm = el('form', 'dsb-startSearch', { autocomplete: 'off' })
-    var startMag = el('span', 'dsb-startMag')
-    startMag.innerHTML = ICONS.mag
-    var startInput = el('input', 'dsb-startInput', { type: 'text', spellcheck: 'false', placeholder: '搜索或输入 Web 地址', 'aria-label': '搜索或输入 Web 地址' })
-    startInput.autocomplete = 'off'
-    var startGo = el('button', 'dsb-startGo', { type: 'submit', title: '打开', 'aria-label': '打开' })
-    startGo.textContent = '打开'
-    startForm.appendChild(startMag)
-    startForm.appendChild(startInput)
-    startForm.appendChild(startGo)
-    var startGrid = el('div', 'dsb-startGrid')
-    start.appendChild(startForm)
-    start.appendChild(startGrid)
-    placeholder.appendChild(start)
-    content.appendChild(body)
-    content.appendChild(placeholder)
-    rootBox.appendChild(form)
-    rootBox.appendChild(failure)
-    rootBox.appendChild(content)
-    pane.appendChild(divider)
-    pane.appendChild(strip)
-    pane.appendChild(rootBox)
-    host.replaceChildren(pane)
-
-    host.style.width = width + 'px'
-    if (chatArea) chatArea.style.setProperty('--dsb-width', width + 'px')
-
-    // ---------- 内部页配置（Config/tabs.json，校验同旧组件） ----------
-    function loadPages() {
-      if (!configUrl) return Promise.resolve([])
-      if (configPromise) return configPromise
-      configPromise = win.fetch(configUrl, { cache: 'no-store' })
-        .then(function (res) {
-          if (!res.ok) throw new Error('配置文件读取失败（HTTP ' + res.status + '）')
-          return res.json()
-        })
-        .then(function (data) {
-          var list = Array.isArray(data && data.pages) ? data.pages : []
-          var out = []
-          for (var i = 0; i < list.length; i++) {
-            var p = list[i]
-            if (!p || typeof p.id !== 'string' || !p.id || typeof p.url !== 'string' || !p.url) continue
-            var resolved
-            try { resolved = new URL(p.url, configBase ? new URL(configBase, win.location.href).href : win.location.href) } catch (_bad) { continue }
-            if (resolved.origin !== win.location.origin) continue
-            if (configBase && resolved.href.indexOf(new URL(configBase, win.location.href).href) !== 0) continue
-            if (resolved.username || resolved.password) continue
-            out.push({
-              id: p.id,
-              title: typeof p.title === 'string' && p.title ? p.title : p.id,
-              url: resolved.href,
-              ns: typeof p.ns === 'string' && p.ns ? p.ns : p.id,
-              openCmd: typeof p.openCmd === 'string' && p.openCmd ? p.openCmd : 'fileopen'
-            })
-          }
-          pages = out
-          return out
-        })
-        .catch(function () {
-          pages = []
-          return []
-        })
-      return configPromise
-    }
-    if (configUrl) loadPages()
-
-    // ---------- 标签状态 ----------
-    function blankTab() {
-      tabSeq += 1
-      return {
-        id: 't' + tabSeq,
-        home: true,
-        kind: 'web',
-        frameDepth: 0,
-        frameUrl: '',
-        customAddress: '',
-        title: '',
-        entries: [],
-        index: -1,
-        revision: 0,
-        nav: { status: 'empty', revision: 0 },
-        failure: '',
-        loadError: false,
-        frame: null,
-        cell: null,
-        chip: null,
-        page: null,
-        pageKey: '',
-        pageReady: false,
-        pageWaiters: [],
-        pagePending: null
-      }
-    }
-
-    function activeTab() { return active ? tabs.get(active) : undefined }
-    function currentTarget(tab) {
-      if (!tab) return undefined
-      return tab.index < 0 ? undefined : tab.entries[tab.index]
-    }
-    function currentUrl(tab) {
-      var target = currentTarget(tab)
-      return target ? target.url : ''
-    }
-    function isHomeTarget(target) { return !!(target && target.home) }
-    function isFileTarget(target) { return !!(target && target.file) }
-    function baseNameOf(p) {
-      var s = String(p || '').replace(/[\\/]+$/, '')
-      var parts = s.split(/[\\/]/)
-      return parts[parts.length - 1] || s
-    }
-    function canGoBack(tab) { return !!tab && tab.nav.status !== 'unknown' && tab.index > 0 }
-    function canGoForward(tab) { return !!tab && tab.nav.status !== 'unknown' && tab.index >= 0 && tab.index < tab.entries.length - 1 }
-    function tabLabel(tab) {
-      if (tab.home) return '起始页'
-      var target = currentTarget(tab)
-      return tab.title || (target && target.title) || (tab.kind === 'page' ? '内部页' : '新标签页')
-    }
-
-    function snapshot() {
-      var tab = activeTab()
-      var target = currentTarget(tab)
-      return {
-        ns: ns,
-        open: open,
-        full: full,
-        width: width,
-        status: tab ? tab.nav.status : 'empty',
-        url: target ? target.url : '',
-        title: tab ? (target ? tabLabel(tab) : tab.title) : '',
-        canGoBack: canGoBack(tab) || !!(tab && tab.kind === 'web' && (tab.frameDepth || 0) > 0),
-        canGoForward: canGoForward(tab),
-        frameDepth: tab ? (tab.frameDepth || 0) : 0,
-        loading: !!tab && tab.nav.status === 'loading',
-        failure: tab && tab.failure ? tab.failure : null,
-        loadError: !!tab && tab.loadError,
-        historyLength: tab ? tab.entries.length : 0,
-        historyIndex: tab ? tab.index : -1,
-        active: tab ? tab.id : '',
-        page: tab && tab.page ? tab.page : '',
-        pages: pages.map(function (p) { return { id: p.id, title: p.title } }),
-        tabs: Array.from(tabs.values()).map(function (x) {
-          var tabUrl = x.kind === 'page' && x.page === 'files' ? (x.filePath || '') : currentUrl(x)
-          return { id: x.id, title: tabLabel(x), url: tabUrl, active: x.id === active }
-        })
-      }
-    }
-
-    // ---------- 布局 ----------
-    function applyVisibility() {
-      if (destroyed) return
-      var show = open && !suppressed
-      var fullShow = show && full
-      host.hidden = !show
-      host.classList.toggle('dsb-full', fullShow)
-      if (chatArea) {
-        chatArea.classList.toggle('has-browser', show && tabs.size > 0)
-        chatArea.classList.toggle('dsb-fullscreen', fullShow)
-        chatArea.style.setProperty('--dsb-width', width + 'px')
-      }
-      host.style.width = fullShow ? '100%' : width + 'px'
-      divider.hidden = fullShow
-      fullBtn.innerHTML = fullShow ? COLLAPSE_FULL : EXPAND
-      fullBtn.title = fullShow ? '还原' : '全屏'
-      fullBtn.setAttribute('aria-label', fullShow ? '还原' : '全屏')
-      fullBtn.setAttribute('aria-pressed', String(fullShow))
-      if (onChange) { try { onChange(show) } catch (_e) { /* 宿主回调异常不影响组件 */ } }
-    }
-
-    // ---------- tab 条 ----------
-    function buildChip(tab) {
-      var chip = el('div', 'dsb-tab', { role: 'tab', tabindex: '-1' })
-      chip.dataset.tabId = tab.id
-      var title = el('div', 'dsb-tabTitle')
-      title.innerHTML = GLOBE + '<span class="dsb-tabText"></span>'
-      title.querySelector('.dsb-tabText').textContent = tabLabel(tab)
-      var close = el('button', 'dsb-tabClose', { type: 'button', 'aria-label': '关闭标签', title: '关闭标签' })
-      close.innerHTML = CLOSE
-      close.addEventListener('click', function (event) {
-        event.stopPropagation()
-        closeTab(tab.id)
-      })
-      chip.appendChild(title)
-      chip.appendChild(close)
-      chip.addEventListener('click', function () { activate(tab.id) })
-      chip.addEventListener('auxclick', function (event) {
-        if (event.button === 1) { event.preventDefault(); closeTab(tab.id) }
-      })
-      tab.chip = chip
-      return chip
-    }
-
-    function renderStrip() {
-      stripTabs.replaceChildren()
-      // 起始页是隐式标签页：不生成顶栏 chip（用户新消息 2026-12-06）。
-      var list = Array.from(tabs.values()).filter(function (tab) { return !tab.home })
-      for (var i = 0; i < list.length; i++) {
-        if (i > 0) stripTabs.appendChild(el('div', 'dsb-slot'))
-        var tab = list[i]
-        var chip = buildChip(tab)
-        chip.classList.toggle('dsb-tabActive', tab.id === active)
-        chip.setAttribute('aria-selected', String(tab.id === active))
-        chip.tabIndex = tab.id === active ? 0 : -1
-        stripTabs.appendChild(chip)
-      }
-    }
-
-    function syncCells() {
-      tabs.forEach(function (tab) {
-        if (tab.cell) tab.cell.hidden = tab.id !== active
-      })
-    }
-
-    // ---------- 工具栏 / 占位 ----------
-    var homeTilesSig = ''
-    var homeTilesSeq = 0
-
-    // 起始页磁贴：宿主给链接（本项目每个 preview 各一项，含独立名称），内容不变不重建。
-    function paintHomeTiles(links) {
-      var list = Array.isArray(links) ? links : []
-      var sig = ''
-      for (var i = 0; i < list.length; i++) {
-        var item = list[i]
-        if (!item) continue
-        sig += String(item.url || '') + '|' + String(item.page || '') + '|' + String(item.name) + '|' + String(item.localName || '') + '\n'
-      }
-      if (sig === homeTilesSig && startGrid.childNodes.length) return
-      homeTilesSig = sig
-      startGrid.replaceChildren()
-      for (var j = 0; j < list.length; j++) {
-        var link = list[j]
-        if (!link) continue
-        var isPage = typeof link.page === 'string' && link.page
-        if (!isPage && (typeof link.url !== 'string' || !link.url)) continue
-        var name = typeof link.name === 'string' && link.name ? link.name : (link.url || link.page)
-        var tile = el('button', 'dsb-startTile', { type: 'button', title: isPage ? name : link.url })
-        if (isPage) {
-          tile.dataset.page = link.page
-          tile.dataset.path = typeof link.path === 'string' ? link.path : ''
-        } else {
-          tile.dataset.url = link.url
-          if (typeof link.localName === 'string' && link.localName) tile.dataset.localName = link.localName
-        }
-        var mark = el('span', 'dsb-startMark' + (link.color ? ' tinted' : ''))
-        if (link.color) mark.style.setProperty('--tile', link.color)
-        mark.textContent = typeof link.mark === 'string' && link.mark ? link.mark : name.slice(0, 1).toUpperCase()
-        var nameEl = el('span', 'dsb-startName')
-        nameEl.textContent = name
-        tile.appendChild(mark)
-        tile.appendChild(nameEl)
-        startGrid.appendChild(tile)
-      }
-    }
-
-    function renderHomeTiles() {
-      if (!getHomeLinks) { paintHomeTiles([]); return }
-      var result
-      try { result = getHomeLinks() } catch (_e) { result = [] }
-      if (result && typeof result.then === 'function') {
-        var seq = ++homeTilesSeq
-        result.then(function (links) {
-          if (destroyed || seq !== homeTilesSeq) return
-          paintHomeTiles(links)
-        }, function () {
-          if (destroyed || seq !== homeTilesSeq) return
-          paintHomeTiles([])
-        })
-        return
-      }
-      homeTilesSeq += 1
-      paintHomeTiles(result)
-    }
-
-    // 起始页可达同源 /preview/（静态预览）与 /backend/（网关代理的项目后端）；普通地址仍走 parseAddress 白名单。
-    function homeTarget(value) {
-      var raw = String(value == null ? '' : value).trim()
-      if (!raw) return null
-      var url
-      try { url = new URL(raw, win.location.href) } catch (_e) { return null }
-      if (url.origin !== win.location.origin) return null
-      if (url.protocol !== 'http:' && url.protocol !== 'https:') return null
-      if (url.pathname.indexOf('/preview/') !== 0 && url.pathname.indexOf('/backend/') !== 0) return null
-      var target = { kind: 'web', url: url.href, title: '项目预览' }
-      var scopeMatch = /^\/(backend|preview)\/([^/]+)/.exec(url.pathname)
-      if (scopeMatch) {
-        target.scope = scopeMatch[1]
-        try { target.label = decodeURIComponent(scopeMatch[2]) } catch (_bad) { target.label = scopeMatch[2] }
-        // 每个项目都有自己的网址：静态预览默认用项目 label，后端项目的显示名可由宿主/页面覆盖。
-        if (target.scope === 'preview') target.localName = target.label
-      }
-      return target
-    }
-
-    // 地址栏本地路径：盘符/UNC/带反斜杠/以 / 或 ./ ../ 开头（http(s) 地址不算）。
-    function looksLikeLocalPath(value) {
-      var s = String(value == null ? '' : value).trim()
-      if (!s || /:\/\//.test(s)) return false
-      return /^[A-Za-z]:[\\/]/.test(s) || /^\\\\/.test(s) || /^\.{1,2}[\\/]/.test(s) || /^[\\/]/.test(s)
-    }
-
-    function navigateFromHome(value, localName) {
-      var tab = activeTab()
-      if (!tab) return
-      var internal = homeTarget(value)
-      if (!internal) { loadUrl(value); return }
-      if (localName) internal.localName = localName
-      clearPage(tab)
-      draftDirty = false
-      var target = currentTarget(tab)
-      if (target && target.url === internal.url) beginLoad(tab, internal)
-      else beginNavigate(tab, internal)
-    }
-
-    // 后端项目（/backend/<label>/…）地址栏显示逻辑地址 local:<应用名>/<路由>；
-    // 路由取 iframe 当前 URL 去掉 /backend/<label>/ 前缀（整页导航后由历史桥回填）。
-    function localAddressOf(tab, target) {
-      if (!target) return ''
-      if (tab && tab.customAddress) return tab.customAddress
-      if (!target.localName) return target.url || ''
-      var raw = (tab && tab.frameUrl) || target.url || ''
-      try {
-        var u = new URL(raw, win.location.href)
-        var scope = target.scope || (u.pathname.indexOf('/backend/') === 0 ? 'backend' : 'preview')
-        var prefix = target.label ? '/' + scope + '/' + encodeURIComponent(target.label) + '/' : ''
-        var route = prefix && u.pathname.indexOf(prefix) === 0 ? u.pathname.slice(prefix.length) : u.pathname.replace(/^\//, '')
-        if (route === 'app.html') route = ''
-        if (target.scope === 'preview' || scope === 'preview') {
-          // 静态项目网址直接复用项目 label。
-          if (!target.localName) target.localName = target.label
-        }
-        return 'local:' + target.localName + '/' + route + u.search + u.hash
-      } catch (_e) {
-        return 'local:' + target.localName + '/'
-      }
-    }
-
-    function syncToolbar() {
-      var tab = activeTab()
-      var target = currentTarget(tab)
-      var homeTarget = isHomeTarget(target)
-      var filesTab = !!(tab && tab.kind === 'page' && tab.page === 'files')
-      var unknown = !!tab && tab.nav.status === 'unknown'
-      btnBack.disabled = !canGoBack(tab) && !(tab && tab.kind === 'web' && (tab.frameDepth || 0) > 0)
-      btnForward.disabled = !canGoForward(tab)
-      btnReload.disabled = filesTab ? false : (!target || homeTarget)
-      btnExternal.disabled = filesTab ? true : (!target || homeTarget || unknown || (!!tab && tab.kind === 'page'))
-      if (!draftDirty) address.value = filesTab ? (tab.filePath || '') : (target ? localAddressOf(tab, target) : '')
-      address.classList.toggle('dsb-addressUnknown', unknown)
-      addressChanged.hidden = !unknown
-      var text = ''
-      if (tab && tab.failure) text = REASONS[tab.failure] || '地址无效'
-      else if (tab && tab.loadError) text = '页面加载失败（目标站点可能拒绝嵌入或网络不可达）'
-      failure.textContent = text
-      failure.hidden = text === ''
-      content.setAttribute('aria-busy', String(!!tab && tab.nav.status === 'loading'))
-      placeholder.hidden = !tab || !!tab.frame
-      if (tab && !tab.frame && tab.home) renderHomeTiles()
-    }
-
-    function sync() {
-      if (destroyed) return
-      applyVisibility()
-      syncCells()
-      syncToolbar()
-      renderStrip()
-    }
-
-    // ---------- iframe ----------
-    var NO_SCROLLBAR_CSS = 'html,body{scrollbar-width:none!important;-ms-overflow-style:none!important}' +
-      'html::-webkit-scrollbar,body::-webkit-scrollbar,html *::-webkit-scrollbar{display:none!important;width:0!important;height:0!important}'
-
-    function hideFrameScrollbars(frame) {
-      try {
-        var inner = frame.contentDocument
-        if (!inner || !inner.documentElement) return
-        var tag = inner.getElementById('dsb-no-scrollbar')
-        if (!tag) {
-          tag = inner.createElement('style')
-          tag.id = 'dsb-no-scrollbar'
-          ;(inner.head || inner.documentElement).appendChild(tag)
-        }
-        tag.textContent = NO_SCROLLBAR_CSS
-      } catch (_crossOrigin) { /* 跨源文档无法注入 */ }
-    }
-
-    // iframe 内 history 深度桥（同源内部页/项目预览）：页面用 pushState 导航时上报可后退层数，
-    // 使「后退」按钮对该项目内部路由生效（否则宿主历史只有一项，按钮恒禁用）。
-    function installFrameHistoryBridge(tab, frame) {
-      if (tab.kind !== 'web') return
-      try {
-        var w = frame.contentWindow
-        if (!w || w === win) return
-        if (typeof w.__dsbHistoryDepth !== 'number') w.__dsbHistoryDepth = 0
-        // 宿主注入的桥运行在宿主脚本上下文：直接改 tab 状态。不能走 postMessage——
-        // 由宿主调用 w.parent.postMessage 时 event.source 是宿主自身，tabByWindow 匹配不到。
-        var report = function () {
-          tab.frameDepth = Math.max(0, w.__dsbHistoryDepth || 0)
-          try { tab.frameUrl = String(w.location.href || '') } catch (_e) { /* 忽略 */ }
-          sync()
-        }
-        // 优先 Navigation API：currentEntry.index 跨同源整页导航 / hash / SPA 都准确（门面 → app.html 也计数）。
-        // 注意：sandbox iframe 里 addEventListener 可能被拒；绑定失败必须回退 pushState 包装，不能静默失效。
-        var nav = w.navigation
-        var navReady = false
-        if (nav && typeof nav.addEventListener === 'function') {
-          var syncNav = function () {
-            try {
-              var entry = nav.currentEntry
-              w.__dsbHistoryDepth = Math.max(0, entry && typeof entry.index === 'number' ? entry.index : 0)
-              report()
-            } catch (_e) { /* 忽略 */ }
-          }
-          // 每次 load 都复核绑定：同源整页导航若重建了 window，标志与监听会丢失，这里补绑。
-          if (w.__dsbNavBound) {
-            navReady = true
-          } else {
-            try {
-              nav.addEventListener('currententrychange', syncNav)
-              w.__dsbNavBound = true
-              navReady = true
-            } catch (_e) { navReady = false }
-          }
-          if (navReady) syncNav()
-        }
-        if (!navReady) {
-          if (!w.__dsbPushBound) {
-            w.__dsbPushBound = true
-            var h = w.history
-            var push = h.pushState
-            h.pushState = function () {
-              var ret = push.apply(h, arguments)
-              w.__dsbHistoryDepth += 1
-              report()
-              return ret
-            }
-            w.addEventListener('popstate', function () {
-              if (w.__dsbHistoryDepth > 0) w.__dsbHistoryDepth -= 1
-              report()
-            })
-            report()
-          } else {
-            report()
-          }
-        }
-      } catch (_crossOrigin) { /* 跨源文档无法桥接，只用宿主历史 */ }
-    }
-
-    function renderFrame(tab, target, revision) {
-      if (tab.frame && tab.frame.parentNode) tab.frame.parentNode.removeChild(tab.frame)
-      var frame = doc.createElement('iframe')
-      frame.className = 'dsb-frame'
-      frame.title = target.title
-      frame.referrerPolicy = 'no-referrer'
-      frame.setAttribute('sandbox', tab.kind === 'page' ? INTERNAL_SANDBOX : WEB_SANDBOX)
-      frame.src = target.url
-      frame.addEventListener('load', function () {
-        hideFrameScrollbars(frame)
-        handleLoaded(tab, revision)
-        syncFrameTheme(tab)
-        installFrameHistoryBridge(tab, frame)
-      })
-      frame.addEventListener('error', function () { handleFailed(tab, revision) })
-      tab.cell.appendChild(frame)
-      tab.frame = frame
-      placeholder.hidden = true
-    }
-
-    // ---------- 导航 ----------
-    function beginLoad(tab, target) {
-      // 起始页一经导航即转为普通标签页（顶栏开始出现 chip）。
-      tab.home = false
-      tab.frameDepth = 0
-      tab.frameUrl = ''
-      tab.customAddress = ''
-      tab.revision += 1
-      var revision = tab.revision
-      tab.nav = { status: 'loading', revision: revision }
-      tab.failure = ''
-      tab.loadError = false
-      tab.title = target.title || ''
-      draftDirty = false
-      renderFrame(tab, target, revision)
-      sync()
-    }
-
-    function beginNavigate(tab, target) {
-      // 起始页入历史栈：从起始页打开页面后按「后退」回到起始页。
-      if (tab.home) {
-        tab.entries = [{ home: true, url: '', title: '起始页' }]
-        tab.index = 0
-      }
-      tab.entries = tab.entries.slice(0, tab.index + 1).concat([target])
-      if (tab.entries.length > MAX_HISTORY) tab.entries.splice(0, tab.entries.length - MAX_HISTORY)
-      tab.index = tab.entries.length - 1
-      beginLoad(tab, target)
-    }
-
-    function clearPage(tab) {
-      // 内部页转普通页时丢弃内部页历史（其 URL 不再按页面沙箱解释）。
-      if (tab.page) { tab.entries = []; tab.index = -1 }
-      tab.kind = 'web'
-      tab.page = null
-      tab.pageKey = ''
-      tab.pageReady = false
-      tab.pageWaiters = []
-      tab.pagePending = null
-    }
-
-    function handleLoaded(tab, revision) {
-      if (destroyed || revision !== tab.nav.revision) return
-      if (tab.nav.status === 'loading') {
-        tab.nav = { status: 'known', revision: revision }
-        try {
-          var title = tab.frame && tab.frame.contentDocument && String(tab.frame.contentDocument.title || '').trim()
-          if (title) tab.title = title
-        } catch (_crossOrigin) { /* 跨源页面沿用域名标题 */ }
-        sync()
-      } else if (tab.nav.status === 'known') {
-        tab.nav = { status: 'unknown', revision: revision }
-        sync()
-      }
-    }
-
-    function handleFailed(tab, revision) {
-      if (destroyed || revision !== tab.nav.revision) return
-      tab.loadError = true
-      sync()
-    }
-
-    // 内部页跟随宿主主题（2026-11-30）：iframe 是独立文档，宿主 CSS 令牌不会继承，
-    // 且页面打开后切换昼夜不会重载。这里把宿主当前令牌值写进 iframe 根，并同步 data-theme。
-    var THEME_VARS = [
-      '--chat-bg', '--bg', '--plane', '--field-2', '--text', '--text-2', '--text-3',
-      '--border-soft', '--hover', '--ink', '--ink-2', '--ink-4', '--hairline-2',
-      '--card-bg', '--accent', '--danger', '--blue', '--mono', '--sans', '--radius',
-    ]
-    function syncFrameTheme(tab) {
-      if (!tab || tab.kind !== 'page' || !tab.frame) return
-      var rootEl, hostStyle
-      try {
-        rootEl = tab.frame.contentDocument && tab.frame.contentDocument.documentElement
-        hostStyle = win.getComputedStyle(doc.documentElement)
-      } catch (_e) {
-        return
-      }
-      if (!rootEl || !hostStyle) return
-      var dark = doc.documentElement.getAttribute('data-theme') === 'dark'
-      if (dark) rootEl.setAttribute('data-theme', 'dark')
-      else rootEl.removeAttribute('data-theme')
-      for (var i = 0; i < THEME_VARS.length; i++) {
-        var value = hostStyle.getPropertyValue(THEME_VARS[i]).trim()
-        if (value) rootEl.style.setProperty(THEME_VARS[i], value)
-      }
-    }
-    function syncAllFrameThemes() {
-      tabs.forEach(function (tab) { syncFrameTheme(tab) })
-    }
-    try {
-      new MutationObserver(syncAllFrameThemes).observe(doc.documentElement, {
-        attributes: true,
-        attributeFilter: ['data-theme'],
-      })
-    } catch (_e) { /* 老浏览器无 MutationObserver：只保留加载时同步 */ }
-
-    function loadUrl(value) {
-      var tab = activeTab()
-      if (!tab) return
-      var raw = String(value == null ? '' : value).trim()
-      // 逻辑地址 local:<应用名>/<路由>：按当前标签的后端前缀还原为真实 /backend 地址。
-      var localHit = /^local:([^/?#]+)(\/[^?#]*)?(\?[^#]*)?(#.*)?$/.exec(raw)
-      if (localHit) {
-        var cur = currentTarget(tab)
-        var localName = localHit[1]
-        var curName = cur && (cur.localName || (cur.scope === 'preview' ? cur.label : ''))
-        if (cur && curName === localName && cur.label) {
-          var curScope = cur.scope || (String(cur.url || '').indexOf('/backend/') === 0 ? 'backend' : 'preview')
-          var localUrl = '/' + curScope + '/' + encodeURIComponent(cur.label) + '/' + (localHit[2] || '').replace(/^\//, '') + (localHit[3] || '') + (localHit[4] || '')
-          var localTarget = homeTarget(localUrl)
-          if (localTarget) {
-            localTarget.localName = localName
-            clearPage(tab)
-            draftDirty = false
-            beginNavigate(tab, localTarget)
-            return
-          }
-        }
-        tab.failure = 'invalid'
-        sync()
-        return
-      }
-      var internal = homeTarget(raw)
-      if (internal) {
-        clearPage(tab)
-        draftDirty = false
-        var current = currentTarget(tab)
-        if (current && current.url === internal.url) beginLoad(tab, internal)
-        else beginNavigate(tab, internal)
-        return
-      }
-      if (looksLikeLocalPath(raw)) {
-        draftDirty = false
-        if (tab.kind === 'page' && tab.page === 'files') { openFileEntry(tab, { path: raw }); return }
-        openPage('files', { path: raw })
-        return
-      }
-      var parsed = parseAddress(value, appOrigin)
-      if (!parsed.ok) {
-        tab.failure = parsed.reason
-        sync()
-        return
-      }
-      clearPage(tab)
-      var target = currentTarget(tab)
-      if (target && target.url === parsed.target.url) beginLoad(tab, target)
-      else beginNavigate(tab, parsed.target)
-    }
-
-    // ---------- 内部页 ----------
-    function tabByWindow(source) {
-      var found
-      tabs.forEach(function (tab) {
-        if (!found && tab.frame && tab.frame.contentWindow === source) found = tab
-      })
-      return found
-    }
-
-    function pageKeyOf(page, payload) {
-      return page.id + '|' + ((payload && payload.label) || '') + '|' + ((payload && payload.session) || '')
-    }
-
-    function pageUrl(page, payload) {
-      var url = page.url
-      var query = []
-      for (var key in payload || {}) {
-        if (!Object.prototype.hasOwnProperty.call(payload, key)) continue
-        var value = payload[key]
-        if (value === undefined || value === null) continue
-        if (typeof value !== 'string' && typeof value !== 'number') continue
-        query.push(encodeURIComponent(key) + '=' + encodeURIComponent(value))
-      }
-      var theme = 'light'
-      try { if (doc.documentElement.getAttribute('data-theme') === 'dark') theme = 'dark' } catch (_e) { /* 忽略 */ }
-      query.push('theme=' + theme)
-      if (!query.length) return url
-      return url + (url.indexOf('?') >= 0 ? '&' : '?') + query.join('&')
-    }
-
-    function findPage(id) {
-      for (var i = 0; i < pages.length; i++) if (pages[i].id === id) return pages[i]
-      return null
-    }
-
-    function askPageCmd(tab, page, cmd, payload) {
-      var args = payload && typeof payload === 'object' ? payload : {}
-      var send = function () {
-        return new Promise(function (resolve) {
-          if (!tab.frame || !tab.frame.contentWindow) { resolve({ ok: false, error: '内部页未就绪' }); return }
-          var timer = setTimeout(function () {
-            if (tab.pagePending && tab.pagePending.cmd === cmd) {
-              tab.pagePending = null
-              resolve({ ok: false, error: '内部页响应超时' })
-            }
-          }, 15000)
-          tab.pagePending = {
-            cmd: cmd,
-            resolve: function (result) { clearTimeout(timer); resolve(result) }
-          }
-          try {
-            tab.frame.contentWindow.postMessage({ type: page.ns + '-cmd', cmd: cmd, args: args }, '*')
-          } catch (error) {
-            tab.pagePending = null
-            clearTimeout(timer)
-            resolve({ ok: false, error: String((error && error.message) || error) })
-          }
-        })
-      }
-      if (tab.pageReady) return send()
-      return new Promise(function (resolve) {
-        var settled = false
-        var timer = setTimeout(function () {
-          if (settled) return
-          settled = true
-          resolve({ ok: false, error: '内部页加载超时' })
-        }, 15000)
-        tab.pageWaiters.push(function () {
-          if (settled) return
-          settled = true
-          clearTimeout(timer)
-          send().then(resolve)
-        })
-      })
-    }
-
-    function askPage(tab, page, payload) {
-      return askPageCmd(tab, page, page.openCmd, payload)
-    }
-
-    function refreshPageTitle(tab) {
-      try {
-        var title = tab.frame && tab.frame.contentDocument && String(tab.frame.contentDocument.title || '').trim()
-        if (title) { tab.title = title; sync() }
-      } catch (_e) { /* 忽略 */ }
-    }
-
-    function openPage(id, payload) {
-      var pid = String(id == null ? '' : id).trim()
-      if (!pid) return Promise.resolve({ ok: false, error: 'page 需要 id' })
-      return loadPages().then(function (list) {
-        var page = null
-        for (var i = 0; i < list.length; i++) if (list[i].id === pid) { page = list[i]; break }
-        if (!page) return { ok: false, error: 'Config 未声明内部页：' + pid }
-        open = true
-        var key = pageKeyOf(page, payload)
-        var tab = null
-        tabs.forEach(function (item) { if (!tab && item.pageKey === key) tab = item })
-        if (!tab) {
-          var current = activeTab()
-          var pristine = current && current.home && !current.entries.length && !current.frame
-          tab = pristine ? current : addTab(false)
-          clearPage(tab)
-          tab.kind = 'page'
-          tab.page = page.id
-          tab.pageKey = key
-          // 内部页带 name（如代理会话页）时标签先用「<名称>的消息」，iframe 落地后再以 document.title 校正。
-          var initialTitle = payload && typeof payload.name === 'string' && payload.name
-            ? payload.name + '的消息'
-            : page.title
-          var target = { url: pageUrl(page, payload), title: initialTitle }
-          if (page.id === 'files') {
-            // 目录标签页：历史项按真实路径记，地址栏显示绝对路径。
-            var filesPath = payload && typeof payload.path === 'string' ? payload.path : ''
-            if (filesPath) initialTitle = baseNameOf(filesPath)
-            tab.filePath = filesPath
-            target.file = true
-            target.path = filesPath
-            target.abs = ''
-          }
-          tab.title = initialTitle
-          tab.entries = [target]
-          tab.index = 0
-          active = tab.id
-          beginLoad(tab, target)
-        } else {
-          active = tab.id
-          if (page.id === 'files' && payload && typeof payload.path === 'string' && payload.path) {
-            askPageCmd(tab, page, 'open', { path: payload.path, force: true })
-          }
-        }
-        sync()
-        return askPage(tab, page, payload).then(function (result) {
-          if (!result || result.ok !== false) refreshPageTitle(tab)
-          return result && result.ok === false ? result : snapshot()
-        })
-      })
-    }
-
-    // ---------- 标签操作 ----------
-    function createCell(tab) {
-      var cell = el('div', 'dsb-tabCell')
-      cell.hidden = true
-      body.appendChild(cell)
-      tab.cell = cell
-    }
-
-    function addTab(activateNow) {
-      var tab = blankTab()
-      createCell(tab)
-      tabs.set(tab.id, tab)
-      if (activateNow !== false) active = tab.id
-      else if (!active) active = tab.id
-      sync()
-      return tab
-    }
-
-    function activate(id) {
-      if (!tabs.has(id) || active === id) return
-      active = id
-      draftDirty = false
-      sync()
-    }
-
-    function closeTab(id) {
-      var tab = tabs.get(id)
-      if (!tab || tab.home) return
-      var order = Array.from(tabs.keys())
-      var index = order.indexOf(id)
-      if (tab.frame && tab.frame.parentNode) tab.frame.parentNode.removeChild(tab.frame)
-      if (tab.cell) tab.cell.remove()
-      tabs.delete(id)
-      if (tabs.size === 0) {
-        active = ''
-        open = false
-        sync()
-        return
-      }
-      if (active === id) active = order[Math.max(0, Math.min(index, order.length - 2))]
-      sync()
-    }
-
-    function showPanel() {
-      open = true
-      // 每次新打开恢复默认大小与普通视图；拖拽宽度/全屏只在本次打开期间有效，不落盘。
-      full = false
-      width = defaultWidth()
-      if (tabs.size === 0) addTab()
-      sync()
-    }
-
-    function closePanel() {
-      open = false
-      sync()
-    }
-
-    function toggleFull() {
-      full = !full
-      sync()
-    }
-
-    // ---------- 命令 ----------
-    function openTab(url, localName) {
-      showPanel()
-      if (!url) return snapshot()
-      var internal = homeTarget(url)
-      if (internal) {
-        if (localName) internal.localName = localName
-        var homeTab = activeTab()
-        var homePristine = homeTab && homeTab.home && !homeTab.entries.length && !homeTab.frame
-        if (!homePristine) homeTab = addTab()
-        clearPage(homeTab)
-        beginNavigate(homeTab, internal)
-        return snapshot()
-      }
-      var parsed = parseAddress(url, appOrigin)
-      if (!parsed.ok) {
-        var current = activeTab()
-        if (current) { current.failure = parsed.reason; sync() }
-        return { ok: false, error: REASONS[parsed.reason] || '地址无效', reason: parsed.reason }
-      }
-      var tab = activeTab()
-      var pristine = tab && tab.home && !tab.entries.length && !tab.frame
-      if (!pristine) tab = addTab()
-      clearPage(tab)
-      beginNavigate(tab, parsed.target)
-      return snapshot()
-    }
-
-    function loadAddress(url) {
-      var parsed = parseAddress(url, appOrigin)
-      if (!parsed.ok) {
-        var tab = activeTab()
-        if (tab) { tab.failure = parsed.reason; sync() }
-        return { ok: false, error: REASONS[parsed.reason] || '地址无效', reason: parsed.reason }
-      }
-      showPanel()
-      var current = activeTab()
-      if (!current) current = addTab()
-      var target = currentTarget(current)
-      clearPage(current)
-      if (target && target.url === parsed.target.url) beginLoad(current, target)
-      else beginNavigate(current, parsed.target)
-      return snapshot()
-    }
-
-    // 历史项 = 起始页：撤掉 iframe、恢复起始页内容（不重新导航）。
-    function showHomeTab(tab) {
-      if (tab.frame && tab.frame.parentNode) tab.frame.parentNode.removeChild(tab.frame)
-      tab.frame = null
-      tab.home = true
-      tab.kind = 'web'
-      tab.page = null
-      tab.pageKey = ''
-      tab.pageReady = false
-      tab.pageWaiters = []
-      tab.pagePending = null
-      tab.failure = ''
-      tab.loadError = false
-      tab.title = ''
-      tab.nav = { status: 'empty', revision: tab.revision }
-      draftDirty = false
-      sync()
-    }
-
-    // 目录标签页的历史项：让内部页跳到目标路径（不重建 iframe）。
-    function openFileEntry(tab, entry) {
-      var page = findPage('files')
-      tab.filePath = entry.abs || entry.path || ''
-      if (tab.filePath) tab.title = baseNameOf(tab.filePath)
-      draftDirty = false
-      if (page) askPageCmd(tab, page, 'open', { path: entry.path || '', force: true })
-      sync()
-    }
-
-    function goBack() {
-      var tab = activeTab()
-      if (!tab) return snapshot()
-      // 项目内部路由（同源 iframe 的 pushState 历史）优先后退，退尽后再回宿主历史。
-      if (tab.kind === 'web' && tab.frame && (tab.frameDepth || 0) > 0) {
-        try {
-          tab.frame.contentWindow.history.back()
-          return snapshot()
-        } catch (_crossOrigin) { /* 跨源退回宿主历史 */ }
-      }
-      if (!canGoBack(tab)) return snapshot()
-      tab.index -= 1
-      var target = tab.entries[tab.index]
-      if (isHomeTarget(target)) showHomeTab(tab)
-      else if (isFileTarget(target)) openFileEntry(tab, target)
-      else beginLoad(tab, target)
-      return snapshot()
-    }
-
-    function goForward() {
-      var tab = activeTab()
-      if (!canGoForward(tab)) return snapshot()
-      tab.index += 1
-      var target = tab.entries[tab.index]
-      if (isHomeTarget(target)) showHomeTab(tab)
-      else if (isFileTarget(target)) openFileEntry(tab, target)
-      else beginLoad(tab, target)
-      return snapshot()
-    }
-
-    function reload() {
-      var tab = activeTab()
-      var target = currentTarget(tab)
-      if (!tab) return snapshot()
-      if (tab.kind === 'page' && tab.page === 'files') {
-        var filePage = findPage('files')
-        if (filePage) askPageCmd(tab, filePage, 'refresh', {})
-        return snapshot()
-      }
-      if (!target || isHomeTarget(target)) return snapshot()
-      // 同源帧原地 reload：保留 iframe 当前 path/hash（如 app.html#/detail…）与地址栏，
-      // 避免重建回初始磁贴 URL 丢位置。跨源按历史桥上报的当前 URL 重载。
-      if (tab.kind === 'web' && tab.frame) {
-        try {
-          var frameWin = tab.frame.contentWindow
-          if (frameWin && frameWin.location && frameWin.location.href) {
-            // 同一 revision 下把状态切回 loading，避免 reload 的 load 事件被误判成站外跳转。
-            tab.nav = { status: 'loading', revision: tab.revision }
-            frameWin.location.reload()
-            return snapshot()
-          }
-        } catch (_crossOrigin) { /* 退回当前 URL 重建 */ }
-        if (tab.frameUrl) {
-          beginLoad(tab, { url: tab.frameUrl, title: target.title, label: target.label, localName: target.localName })
-          return snapshot()
-        }
-      }
-      beginLoad(tab, target)
-      return snapshot()
-    }
-
-    function dispatch(cmd, args) {
-      var a = args || {}
-      if (cmd === 'open') return Promise.resolve(openTab(a.url, a.localName))
-      if (cmd === 'openLocal' && a.localName && a.label) return Promise.resolve(openTab('/backend/' + encodeURIComponent(a.label) + '/' + String(a.path || '').replace(/^\//, ''), a.localName))
-      if (cmd === 'load') return Promise.resolve(loadAddress(a.url))
-      if (cmd === 'page') return openPage(a.id, a.payload)
-      if (cmd === 'back') return Promise.resolve(goBack())
-      if (cmd === 'forward') return Promise.resolve(goForward())
-      if (cmd === 'reload') return Promise.resolve(reload())
-      if (cmd === 'close') { closePanel(); return Promise.resolve(snapshot()) }
-      if (cmd === 'state' || cmd === 'locate') return Promise.resolve(snapshot())
-      return Promise.resolve({ ok: false, error: '未注册的命令 ' + cmd })
-    }
-
-    // ---------- 事件 ----------
-    function onMessage(event) {
-      var sourceTab = tabByWindow(event.source)
-      // 后端页面自报逻辑地址（如 local:localmediabase/video/<hash>）：地址栏优先显示；空串撤销。
-      if (event.data && event.data.type === 'floria-side-browser-address' && sourceTab) {
-        sourceTab.customAddress = typeof event.data.address === 'string' ? event.data.address.trim() : ''
-        sync()
-        return
-      }
-      if (event.data && event.data.type === ns + '-frame-history' && sourceTab) {
-        sourceTab.frameDepth = Math.max(0, Number(event.data.depth) || 0)
-        if (typeof event.data.url === 'string' && event.data.url) sourceTab.frameUrl = event.data.url
-        sync()
-        return
-      }
-      var tab = sourceTab
-      if (!tab || !tab.page) return
-      var page = null
-      for (var i = 0; i < pages.length; i++) if (pages[i].id === tab.page) { page = pages[i]; break }
-      if (!page) return
-      var data = event.data
-      if (!data || data.type !== page.ns + '-event') return
-      if (data.ev === 'ready') {
-        tab.pageReady = true
-        var waiters = tab.pageWaiters.splice(0)
-        for (var j = 0; j < waiters.length; j++) waiters[j]()
-      } else if (data.ev === 'ack') {
-        if (tab.pagePending && data.cmd === tab.pagePending.cmd) {
-          var pending = tab.pagePending
-          tab.pagePending = null
-          pending.resolve(data.ok === false ? { ok: false, error: data.error || '内部页命令失败' } : { ok: true, result: data.result })
-        }
-      } else if ((data.ev === 'path' || data.ev === 'navigate') && tab.page === 'files') {
-        var info = data.data || {}
-        var cur = currentTarget(tab)
-        if (cur && cur.file) {
-          if (info.path) cur.path = info.path
-          cur.abs = info.abs || cur.abs || ''
-          if (data.ev === 'navigate') {
-            var fileEntry = { file: true, url: cur.url, path: info.path || '', abs: info.abs || '', title: baseNameOf(info.abs || info.path) }
-            tab.entries = tab.entries.slice(0, tab.index + 1).concat([fileEntry])
-            tab.index = tab.entries.length - 1
-          }
-        }
-        tab.filePath = info.abs || tab.filePath
-        if (info.abs) tab.title = baseNameOf(info.abs)
-        sync()
-      }
-    }
-    win.addEventListener('message', onMessage)
-
-    form.addEventListener('submit', function (event) {
-      event.preventDefault()
-      loadUrl(address.value)
-    })
-    address.addEventListener('input', function () { draftDirty = true })
-    startForm.addEventListener('submit', function (event) {
-      event.preventDefault()
-      var href = startHref(startInput.value)
-      if (!href) return
-      startInput.value = ''
-      navigateFromHome(href)
-    })
-    startGrid.addEventListener('click', function (event) {
-      var node = event.target
-      while (node && node !== startGrid && !(node.getAttribute && (node.getAttribute('data-url') || node.getAttribute('data-page')))) node = node.parentNode
-      if (!node || !node.getAttribute) return
-      var pageId = node.getAttribute('data-page')
-      if (pageId) { openPage(pageId, { path: node.getAttribute('data-path') || '' }); return }
-      var url = node.getAttribute('data-url')
-      if (url) navigateFromHome(url, node.getAttribute('data-local-name') || '')
-    })
-    btnBack.addEventListener('click', function () { goBack() })
-    btnForward.addEventListener('click', function () { goForward() })
-    btnReload.addEventListener('click', function () { reload() })
-    btnExternal.addEventListener('click', function () {
-      var tab = activeTab()
-      var target = currentTarget(tab)
-      if (!tab || !target || tab.kind === 'page' || tab.nav.status === 'unknown') return
-      win.open(target.url, '_blank', 'noopener,noreferrer')
-    })
-    fullBtn.addEventListener('click', function () { toggleFull() })
-    collapseBtn.addEventListener('click', function () { closePanel() })
-
-    // 拖宽：指针捕获把 move/up 锁在把手上——指针一旦进入 iframe（独立文档）就收不到
-    // move/up，旧实现会出现「向右拖（收窄）无反应、只有向左拖（放宽）生效」且松手后
-    // 仍在拖（hover 即动）；setPointerCapture 后跨 iframe 也持续回传。
-    divider.addEventListener('pointerdown', function (event) {
-      if (event.button !== 0) return
-      event.preventDefault()
-      var pointerId = event.pointerId
-      try { divider.setPointerCapture(pointerId) } catch (_e) { /* 不支持捕获时退回 window */ }
-      if (chatArea) chatArea.classList.add('dsb-resizing')
-      var startX = event.clientX
-      var startWidth = width
-      var maxWidth = Math.max(MIN_WIDTH, Math.round(win.innerWidth * 0.7))
-      var move = function (moveEvent) {
-        if (moveEvent.pointerId !== pointerId) return
-        width = Math.max(MIN_WIDTH, Math.min(startWidth + (startX - moveEvent.clientX), maxWidth))
-        host.style.width = width + 'px'
-        if (chatArea) chatArea.style.setProperty('--dsb-width', width + 'px')
-      }
-      var up = function (upEvent) {
-        if (upEvent.pointerId !== pointerId) return
-        divider.removeEventListener('pointermove', move)
-        divider.removeEventListener('pointerup', up)
-        divider.removeEventListener('pointercancel', up)
-        divider.removeEventListener('lostpointercapture', up)
-        win.removeEventListener('pointermove', move)
-        win.removeEventListener('pointerup', up)
-        try { divider.releasePointerCapture(pointerId) } catch (_e) { /* 已释放 */ }
-        if (chatArea) chatArea.classList.remove('dsb-resizing')
-      }
-      divider.addEventListener('pointermove', move)
-      divider.addEventListener('pointerup', up)
-      divider.addEventListener('pointercancel', up)
-      divider.addEventListener('lostpointercapture', up)
-      win.addEventListener('pointermove', move)
-      win.addEventListener('pointerup', up)
-    })
-
-    return {
-      open: function (args) { return dispatch('open', args) },
-      load: function (args) { return dispatch('load', args) },
-      page: function (id, payload) { return openPage(id, payload) },
-      back: function () { return goBack() },
-      forward: function () { return goForward() },
-      reload: function () { return reload() },
-      close: function () { closePanel(); return snapshot() },
-      state: function () { return snapshot() },
-      locate: function () { return snapshot() },
-      dispatch: dispatch,
-      toggle: function () { if (open) closePanel(); else showPanel() },
-      isOpen: function () { return open },
-      setSuppressed: function (value) {
-        suppressed = !!value
-        sync()
-      },
-      destroy: function () {
-        if (destroyed) return
-        destroyed = true
-        win.removeEventListener('message', onMessage)
-        tabs.forEach(function (tab) {
-          if (tab.frame && tab.frame.parentNode) tab.frame.parentNode.removeChild(tab.frame)
-        })
-        tabs.clear()
-        if (chatArea) {
-          chatArea.classList.remove('has-browser')
-          chatArea.classList.remove('dsb-fullscreen')
-        }
-        host.classList.remove('dsb-full')
-        host.replaceChildren()
-        host.classList.remove('dsb-host')
-        host.hidden = true
-      }
-    }
-  }
-
-  return { mount: mount, parseAddress: parseAddress, GLOBE: GLOBE, PANEL_LEFT: PANEL_LEFT, MAX_URL_LENGTH: MAX_URL_LENGTH, MAX_HISTORY: MAX_HISTORY, WEB_SANDBOX: WEB_SANDBOX }
-})()
 
   // 起始页磁贴 = 本项目每个 preview 卡各一项（名称取 card.json title，URL 各自独立），
   // 有传统单页预览时再补一项「<项目 label> 主页」。卡表来自网关 /gateway/preview-cards；
@@ -15812,8 +14614,8 @@ const FloriaSideBrowser = (function () {
         // 项目级 backend（Pj15 类纯服务器项目可能无 index.html）：命中即给「<项目名>」入口，
         // 否则有静态单页时给 index.html。探测在项目无后端时只是快速 404。
         return detectProjectBackend(label).then((backendName) => {
-          // 已有预览卡时不再追加项目级 backend 入口：卡与项目后端常指向同一编辑器（如 Pj18 的 PDF），
-          // 双入口会让同内容被识别两次。纯后端项目（无卡，如 Pj15）仍保留「<项目 label>」入口。
+          // 项目已有预览卡时不再追加项目级 backend 入口（卡本身可直达后端，避免重复磁贴）；
+          // 无卡的项目（纯后端）才补一个「<项目 label>」入口。
           if (backendName && !links.length) {
             links.push({
               name: label,
@@ -15845,8 +14647,9 @@ const FloriaSideBrowser = (function () {
 
   function homeLinks() {
     const links = [FILES_LINK]
-    const s = findSession(live.curUuid)
-    const label = s && typeof s.projectLabel === 'string' ? s.projectLabel : ''
+    // 起始页磁贴跟随项目选择器；项目选择器为「全局（默认）」时回退到当前会话所属项目。
+    // 仅当会话本身也属全局（sessionProject 为空）时才只留「文件」。
+    const label = state.workProj || state.sessionProject || ''
     if (!label || isGlobalLabel(label)) return links
     const hit = previewLinksCache.get(label)
     if (hit && Date.now() - hit.at < PREVIEW_LINKS_TTL) return links.concat(hit.links)
@@ -15869,15 +14672,33 @@ const FloriaSideBrowser = (function () {
     btn.title = on ? '收起侧边浏览器' : '侧边浏览器'
   }
 
-  // 仅 chat 模式在场：work 模式的右栏/下沉区有自己的卡，不叠加侧边浏览器。
-  function syncSideBrowserMode(workOn) {
-    if (sideBrowserCtl) sideBrowserCtl.setSuppressed(!!workOn)
+  // 侧栏浏览器与插件/管理页互斥：只在会话卡或编辑卡在场时显示；全局空态、插件页、管理卡、项目预览
+  // 一律 suppress（保留 open 状态，回到会话/编辑卡自动恢复）。
+  function syncSideBrowserScope(opts) {
+    if (!sideBrowserCtl) return
+    const shown = state.wkMainTab === 'file' && !!state.workFile
+      ? 'file'
+      : state.wkMainTab === 'plugins' ? 'plugins' : 'chat'
+    // #preview 路由本身就是「在侧栏浏览器打开项目预览」，强制放行。
+    const force = !!(opts && opts.forceShow)
+    const allow = force || (!state.mgr && !state.preview && shown !== 'plugins' &&
+      (shown === 'file' || !!state.currentHash))
+    sideBrowserCtl.setSuppressed(!allow)
+  }
+
+  // 项目切换后重渲起始页磁贴（缓存按 label 分键，refreshHome 只清签名重取）。
+  function refreshSideBrowserHome() {
+    try { if (sideBrowserCtl) sideBrowserCtl.refreshHome() } catch { /* 未挂载时忽略 */ }
   }
 
   function initSideBrowser() {
     const box = sideBrowserBox()
-    if (!box || sideBrowserCtl || typeof FloriaSideBrowser === 'undefined') return
-    sideBrowserCtl = FloriaSideBrowser.mount(box, {
+    if (!box || sideBrowserCtl) return
+    const sideBrowserApi = window.FloriaSideBrowser
+    if (!sideBrowserApi || typeof sideBrowserApi.mount !== 'function') {
+      throw new Error('侧边浏览器组件未加载：window.FloriaSideBrowser 缺失（检查 /browser/floria-side-browser.iife.js 是否先于 /app.js 载入）')
+    }
+    sideBrowserCtl = sideBrowserApi.mount(box, {
       ns: SIDE_BROWSER_INSTANCE,
       appOrigin: location.origin,
       configUrl: '/browser/Config/tabs.json',
@@ -15906,23 +14727,22 @@ const FloriaSideBrowser = (function () {
     })
     const btn = document.getElementById('browser-btn')
     if (btn) {
-      btn.innerHTML = FloriaSideBrowser.PANEL_LEFT
+      btn.innerHTML = sideBrowserApi.PANEL_LEFT
       btn.addEventListener('click', () => {
         sideBrowserCtl.toggle()
         syncBrowserButton()
       })
     }
     syncBrowserButton()
-    syncSideBrowserMode(state.sbMode === 'work')
   }
+
   // ---------- 事件绑定 ----------
   // 侧栏开合（2026-09-25 定案：折叠态宽度归 0，64px rail 折叠带撤除；2026-10-14 待办#19 定案：
   // **左缘悬停唤出整条触发链移除**——work 编辑时误触屏幕边界即弹侧栏打断操作，干扰大于收益；
   // 只保留手动口：#menu-btn 汉堡（左上角，全视口共用一枚）点击 = 打开并钉住（钉住后鼠标移出侧栏
   // 不自动收）、#panel-collapse 收起钮、#scrim 遮罩（移动端抽屉）。收的判定在 sidebar/recent.js 的
   // #sidebar mouseleave（仅对未钉住的展开态生效）。
-  // 2026-10-14 待办 5：汉堡两模式同语义 = 打开并钉住侧栏（work 的视图浮层已退役）；work 侧栏的
-  // 收起走侧栏头部 #wk-view（work-mount.js）。面板随模式互斥显隐（#panel.work 钩子）不受影响。
+  // 汉堡 = 打开并钉住侧栏；#panel-collapse 收起。面板显隐不受主区三态影响。
   $('menu-btn').addEventListener('click', () => {
     setPanel(true, { pin: true })
   })
@@ -15952,17 +14772,10 @@ const FloriaSideBrowser = (function () {
     paintTheme()
   })
   paintTheme()
-  // 侧栏模式切换（2026-09-25）：floria·chat ⇄ floria·work。委托在容器上——两个 .ms-btn 常驻不重渲，
-  // 但委托写法与其它侧栏控件一致，且 setSbMode 已内部落地全部渲染（applySbMode）。
-  $('mode-switch').addEventListener('click', (e) => {
-    const b = e.target.closest('.ms-btn')
-    if (b && b.dataset.sbmode !== state.sbMode) setSbMode(b.dataset.sbmode)
-  })
-  $('recent-write').innerHTML = I.pen
-  $('recent-write').addEventListener('click', () => { state.newProject = null; navigate('#/'); if (isMobile()) setPanel(false) })
-  // 2026-08-24 定案：开启新会话只用「笔」图标（recent-write → 回首页空态），
+  // 新建入口 = 「最近」行右侧加号（会话 tab 回首页新建，文件 tab 开新建菜单；绑定见 sidebar/work/work-mount.js）。
+  // 2026-08-24 定案：开启新会话只用入口图标（回首页空态），
   // 首条消息触发创建（gwSend 空态分支调 newWebSession）；不再有独立的「新建独立会话」按钮。
-  $('recent-more').addEventListener('click', (e) => { e.stopPropagation(); $('organize-pop').classList.toggle('show') })
+  // 「最近」三点 = 项目选择下拉 + 整理会话（绑定见 sidebar/work/work-mount.js）。
 
   // 项目/聊天 tab
   document.querySelectorAll('.mtab').forEach((b) =>
@@ -15987,20 +14800,6 @@ const FloriaSideBrowser = (function () {
     if (state.mgr === k) navigate('#/')
     else { saveMgrView(); navigate('#mgr/' + k) }
   })
-
-  // 整理会话弹层
-  document.querySelectorAll('.org-opt').forEach((b) =>
-    b.addEventListener('click', () => {
-      document.querySelectorAll('.org-opt').forEach((x) => x.classList.toggle('on', x === b))
-      state.mode = b.dataset.mode
-      syncModeUI()
-      $('organize-pop').classList.remove('show')
-    }),
-  )
-  function syncModeUI() {
-    document.querySelectorAll('.org-opt').forEach((x) => x.classList.toggle('on', x.dataset.mode === state.mode))
-    renderRecent()
-  }
 
   // 搜索
   $('s-mag').innerHTML = I.mag
@@ -16145,60 +14944,6 @@ const FloriaSideBrowser = (function () {
   }
   function closeCtxMeter() { if (ctx.open) setCtxOpen(false) }
 
-  // ---------- 会话 token 用量胶囊（2026-11-28 dsh UsagePill/StatsPills 形态）----------
-  // 数据 = CLI usage-state 快照的 usage 字段：会话累计 billedInput（未缓存输入+缓存读取+缓存写入）
-  // + 输出；缓存命中率 = 缓存读取 / billedInput（dsh StatsPills 契约，单源在 CLI）。
-  // 无 token 活动（total<=0）→ hidden（与 dsh 隐藏口径一致）。
-  const um = { data: null, open: false }
-
-  function usageHitText(hit) {
-    if (hit == null || !Number.isFinite(Number(hit))) return ''
-    const n = Math.round(Number(hit) * 10) / 10
-    return ' · 缓存命中 ' + (Number.isInteger(n) ? String(n) : n.toFixed(1)) + '%'
-  }
-
-  function usagePanelHtml(u) {
-    const rows = [
-      ['Token 用量', fmtTok(u.total) + ' tok'],
-      ['缓存命中', u.cacheHit == null ? '—' : (Math.round(Number(u.cacheHit) * 10) / 10) + '%'],
-      ['未缓存输入', fmtTok(u.input) + ' tok'],
-      ['缓存读取', fmtTok(u.cacheRead) + ' tok'],
-      ['缓存写入', fmtTok(u.cacheWrite) + ' tok'],
-      ['输出', fmtTok(u.output) + ' tok'],
-    ]
-      .map(([k, v]) => '<div class="um-row"><span class="um-k">' + k + '</span><span class="um-v">' + esc(v) + '</span></div>')
-      .join('')
-    return '<div class="um-head"><span class="um-title">' + ICON_USAGE + '会话用量</span>' +
-      '<span class="um-total">' + fmtTok(u.total) + ' tok</span></div>' +
-      '<div class="um-rows">' + rows + '</div>'
-  }
-
-  function renderUsageMeter(u) {
-    um.data = u && typeof u === 'object' ? u : null
-    const total = um.data ? Number(um.data.total) || 0 : 0
-    if (!um.data || total <= 0) {
-      usageMeterEl.hidden = true
-      um.open = false
-      usagePanelEl.hidden = true
-      usageBtnEl.setAttribute('aria-expanded', 'false')
-      return
-    }
-    const text = fmtUsage(total) + ' tok' + usageHitText(um.data.cacheHit)
-    usageBtnEl.innerHTML = '<span class="um-ico">' + ICON_USAGE + '</span><span class="um-txt">' + text + '</span>'
-    usageBtnEl.title = '会话 token 用量：' + text
-    usageBtnEl.setAttribute('aria-label', usageBtnEl.title)
-    usagePanelEl.innerHTML = usagePanelHtml(um.data)
-    usageMeterEl.hidden = false
-    if (um.open) usagePanelEl.hidden = false
-  }
-
-  function setUsageOpen(open) {
-    um.open = open
-    usagePanelEl.hidden = !open
-    usageBtnEl.setAttribute('aria-expanded', open ? 'true' : 'false')
-  }
-  function closeUsageMeter() { if (um.open) setUsageOpen(false) }
-
   // 「点是否落在底栏（#input-wrap = 输入栏 + 命令浮窗）」——底栏是过滤文本的唯一输入面，
   // 在底栏内点击/聚焦/拖选不得收起 @ 浮窗（2026-11-08 用户实报「@ 时点底栏工具栏就消失」）。
   // 用 composedPath：行内点击会先重渲 innerHTML，冒泡到这里时 e.target 可能已脱离 DOM。
@@ -16226,8 +14971,6 @@ const FloriaSideBrowser = (function () {
     if (cmd.open && !inBottomBar(e)) closeCmdPop()
     // 模型菜单：点 root 外（模型 trigger 除外，其 click toggle 接管开合）= 关闭（dsh ModelSelect mousedown + rootRef.contains）
     if (msel.open && !modelPop.contains(e.target) && !modelSeatEl.contains(e.target)) closeModelPop()
-    // 项目选择器：点 root 外（seat 除外，其 click toggle 接管开合）= 关闭
-    if (psel.open && !projPop.contains(e.target) && !projSeatEl.contains(e.target)) closeProjPop()
   })
   // 点击空白关闭弹层（@ 浮窗 / 整理会话 / 最近气泡）
   document.addEventListener('click', (e) => {
@@ -16240,7 +14983,6 @@ const FloriaSideBrowser = (function () {
     const inCmdPop = e.composedPath ? e.composedPath().includes(cmdPop) : (e.target.closest && !!e.target.closest('#cmd-pop'))
     // 底栏内点击不关 @ 浮窗（2026-11-08 用户定案）：点在底栏外（侧栏/消息流/浮层外）才收。
     if (!inCmdPop && !inBottomBar(e)) closeMentionPop()
-    if (!$('organize-pop').contains(e.target) && !e.target.closest('#recent-more')) $('organize-pop').classList.remove('show')
     if (!bubblePop.contains(e.target)) bubblePop.classList.remove('show')
   })
   // 风险确认门：Escape 关闭（dsh Modal 的 Escape onClose 监听；输入栏 keydown 不覆盖遮罩态）
@@ -16381,43 +15123,6 @@ const FloriaSideBrowser = (function () {
   //    touchend 后 scroll 静默 500ms 判停）期 touchHold 冻结程序跟随防 WebKit 触摸滚动基准
   //    断裂，静默后 yielded 永久让位；tap（拖拽位移 ≤6px）不让位。stageRelease 仅剩视图级
   //    退出调用（切会话/回首页/管理视图/项目预览）。
-  $('chat-scroll').addEventListener('wheel', () => {
-    if (stage.active && !stage.touchHold) stage.yielded = true
-  }, { passive: true })
-  const touchYield = () => {
-    if (stage.releaseT) clearTimeout(stage.releaseT)
-    stage.releaseT = setTimeout(() => {
-      stage.releaseT = null
-      stage.touchHold = false
-      stage.yielded = true
-    }, 500)
-  }
-  let touchY0 = 0
-  let touchY = 0
-  $('chat-scroll').addEventListener('touchstart', (e) => {
-    stage.touchHold = true
-    if (stage.releaseT) { clearTimeout(stage.releaseT); stage.releaseT = null }
-    touchY0 = touchY = e.touches[0] ? e.touches[0].clientY : 0
-  }, { passive: true })
-  $('chat-scroll').addEventListener('touchmove', (e) => {
-    touchY = e.touches[0] ? e.touches[0].clientY : touchY
-  }, { passive: true })
-  $('chat-scroll').addEventListener('touchend', () => {
-    if (!stage.touchHold) return
-    if (Math.abs(touchY - touchY0) > 6) touchYield() // 拖拽过 = 滚动接管 → 惯性静默后让位
-    else stage.touchHold = false // tap：不算滚动操作
-  }, { passive: true })
-  $('chat-scroll').addEventListener('touchcancel', () => {
-    if (stage.touchHold) touchYield() // 系统打断（来电/手势争夺）：按拖拽保守处理
-  }, { passive: true })
-  $('chat-scroll').addEventListener('scroll', () => {
-    if (stage.touchHold) {
-      if (stage.releaseT) touchYield() // touchend 后惯性滚动：续期静默窗
-      return // 手势中的 scroll 不构成滚动输入信号（与触摸无法从事件本身区分，靠持有窗屏蔽）
-    }
-    // 非程序滚动（progScrollUntil 窗外）= 用户拖滚动条/键盘滚动 → 只让位，永不摘占位
-    if (stage.active && Date.now() >= progScrollUntil) stage.yielded = true
-  })
   // 旧体系三类内容几何监听（折叠 toggle 重算/收起 click 接管/图片 load 重算）随动态占位退役：
   // 占位恒定 → 内容收起不再令 scrollTop 越出 maxScroll（无 clamp 闪动），图片异步撑高只改变
   // 跟随目标而跟随每次渲染出口现算（renderSettle→stageSync→stageFollow），无需事件驱动重算。
@@ -16981,15 +15686,13 @@ const FloriaSideBrowser = (function () {
   //    PDF = 引用块原文 + 来源链接 `[\`a.pdf · 第 7 页\`](路径#p7)`（原文必须进消息，PDF 无行号）；
   //  回复引用（非文件）= 原文必须进消息、没有文件位置可查，保持令牌块（`QUOTE_REPLY_BODY_RE`）。
   //  首尾不留多余换行（留了会撑出多余行距，2026-09-28 用户实报「自带一个换行」）。
+  // 引用落地 = 标准 md 链接（唯一来源格式）：PDF/回复把原文放进链接地址的 body 字段（折叠），
+  // 发送时 unfoldQuoteBodies 还原成「锚点链接 + 引用块」，模型读原文而不是百分号编码。
   function refToken(d) {
-    if (d.rkind === 'pdf') {
-      const link = pdfLinkMarkdown(refPath(d.file, d.proj), d.p0, d.p1)
-      const body = quoteBlockMarkdown(d.quote)
-      return body ? body + '\n\n' + link : link
-    }
+    if (d.rkind === 'pdf') return quotePdfLink(refPath(d.file, d.proj), d.p0, d.p1, d.quote)
     if (d.rkind !== 'file') {
       const title = String(d.title || '本会话').replace(/[\]|\r\n]/g, ' ').trim() || '本会话'
-      return `[@引用回复:${d.idx || 0}|${title}]\n${String(d.quote || '')}\n[/引用回复]`
+      return quoteReplyLink(d.idx || 0, title, d.quote)
     }
     return fileLinkMarkdown(refPath(d.file, d.proj), d.l0, d.l1)
   }
@@ -17002,23 +15705,12 @@ const FloriaSideBrowser = (function () {
     return proj ? proj + '/' + file : file
   }
 
-  // 引用**原文块**在气泡里的形态（2026-10-21 用户定案）：原文并进锚点令牌的第三个字段（百分号编码），
-  // 由 core/mention-syntax.js 的 chip 构造器渲染成「图标 + 原文」的蓝色引用胶囊（不再有 blockquote 的
-  // margin/padding = 与正文上下对齐，也不再显示「引用自…第 N 条回复」标签）。模型侧原文不动（令牌块原样上行）。
-  // **折叠后不补换行**（2026-10-24 用户实报「引用发送后后面总有莫名其妙的换行」）：胶囊是行内元素，
-  // 用户话术紧接其后自然流动；补 `\n` 会被 mdHtml 拆成下一段并落 `<br>`，表现为「引用后凭空换行」。
-  // 三个渲染入口（messages.js userBodyHtml / approval.js renderTransient 的 bodyText 与队列 txt）共用本收口。
-  const quoteBodiesAsMarkdown = foldQuoteBodies
+  // 引用块（锚点链接 + `> 原文`）由 mdHtml 直接渲染，发送/渲染两侧不再需要折叠改写。
 
   // 实时回显的用户消息：把令牌转 chip（与离线 messagesHtml 的 mdInline 一致）
+  // 实时回显 = 消息区同一渲染口（mdHtml）：链接/chip/引用块只有一套解析，两处不分叉。
   function renderUserText(text) {
-    return esc(text)
-      .replace(MENTION_PLUGIN_RE, (_, n) => mentionChipHtml('plugin', n))
-      .replace(MENTION_SESSION_RE, (_, n) => mentionChipHtml('session', n))
-      .replace(MENTION_PATH_RE, (_, t, p) => mentionChipHtml('path', p, t === '目录' ? 'dir' : 'file'))
-      .replace(QUOTE_REF_RE, (_, p, a, b) => quoteRefChipHtml(p, a, b))
-      .replace(QUOTE_REPLY_RE, (_, i, t, b) => quoteReplyChipHtml(i, t, b))
-      .replace(QUOTE_PDF_RE, (_, p, a, b, q) => quotePdfChipHtml(p, a, b, q))
+    return mdHtml(text)
   }
 
   // 序列化 = CM doc 原文（2026-10-14 CM6 接管）：令牌文本本就是序列化形态、chip 是它的装饰视图。
@@ -17033,10 +15725,8 @@ const FloriaSideBrowser = (function () {
   // 整串（含令牌）都进了 `match` 过滤 ⇒ 任何搜索一律零命中（用户实报「底栏存在一个链接的时候，
   // 再次搜索则什么都搜索不出来」）。剥离后连续空白压成一个，避免残留分隔影响匹配。
   const CHIP_STRIP_RES = [
-    MENTION_SESSION_RE, MENTION_PLUGIN_RE, MENTION_PATH_RE,
-    QUOTE_REF_RE, QUOTE_REPLY_RE, QUOTE_PDF_RE,
-    /\[[^\]\n]*\]\(uploads\/[^)\s]+\)/g, // 上传附件正文引用（CM6 CM_ATT_LINK 同文法）
-    /\s*\[文件:[^\]]*\]/g,               // 上传文件占位（发送期拼入）
+    /!?\[(?:\\.|[^\]\\])*\]\((?:\\.|[^)\s])+\)/g, // md 链接/图片（文件、附件、floria: 引用同文法）
+    /\s*\[文件:[^\]]*\]/g,                        // 上传文件占位（发送期拼入，内部传输令牌）
   ]
   function stripChipTokens(text) {
     let s = String(text == null ? '' : text)
@@ -17111,7 +15801,7 @@ const FloriaSideBrowser = (function () {
       const ins = it.el && it.el.insert
       if (!ins) return
       const text = ins.type === 'path'
-        ? (ins.pathType === 'dir' ? mentionPathToken(ins.path, 'dir') : fileLinkMarkdown(ins.path))
+        ? (ins.pathType === 'dir' ? dirLink(ins.path) : fileLinkMarkdown(ins.path))
         : ins.type === 'token' ? ins.token : ins.text
       if (!text) return
       const pos = cmView ? cmView.state.selection.main.from : mention.anchor
@@ -17143,14 +15833,16 @@ const FloriaSideBrowser = (function () {
     if (it) selectMentionItem(it)
   }
 
-  // 选中项 → 令牌 + 尾随空格替换 @查询区间（[mention.anchor, 光标]），光标到空格后。sid 仅会话
-  // chip 有（寻址键，序列化为 `[会话:标题|sid]`；插件/技能无 sid）。
+  // 选中项 → md 链接 + 尾随空格替换 @查询区间（[mention.anchor, 光标]），光标到空格后。
+  // 地址承载类型与寻址键（sid 进 session 地址），显示文字只放名字/标题。
   function insertMention(kind, name, sid, ptype) {
     const token = kind === 'session'
-      ? (sid ? `[会话:${name}|${sid}]` : `[会话:${name}]`)
-      : kind === 'path'
-        ? (ptype === 'dir' ? mentionPathToken(name, 'dir') : fileLinkMarkdown(name))
-        : `[插件:${name}]`
+      ? sessionLink(name, sid)
+      : kind === 'skill'
+        ? skillLink(name)
+        : kind === 'path'
+          ? (ptype === 'dir' ? dirLink(name) : fileLinkMarkdown(name))
+          : pluginLink(name)
     const pos = cmView ? cmView.state.selection.main.from : mention.anchor
     composerReplaceRange(mention.anchor, pos, token + ' ')
     closeMentionPop()
@@ -17238,11 +15930,11 @@ const FloriaSideBrowser = (function () {
     },
     chips: {
       build: (kind, name, sid, ptype) => buildMentionChip(kind, name, sid, ptype),
-      splitSession: (v) => splitSessionToken(v),
+      // 应用内引用（floria: 链接）的唯一解析/渲染口由宿主提供：包内只认 Link 节点，不硬编码 scheme。
+      refLink: (url) => parseRefUrl(url),
+      refChip: (url, text) => refChipDom(url, text, { variant: 'input' }),
       fileIcon: (p) => fileIcon(p),
-      iconReply: I.msg,
       esc: (s) => esc(s),
-      decodeQuoteBody: (s) => decodeQuoteBody(s),
       foldQuoteBodies: (t) => foldQuoteBodies(t),
       // chip 点击 → 统一派发器（会话/文件/目录/插件/引用各自的跳转落点只由 feature/mention-nav.js 决定）
       activate: (spec) => activateMention(mentionTargetFromSpec(spec)),
@@ -17271,6 +15963,61 @@ const FloriaSideBrowser = (function () {
   function composerSetEditable(on) { composer.setEditable(on) }
   function composerPlaceholder(text) { composer.placeholder(text) }
 
+  const PJ15_MIME = 'application/x-pj15-entry'
+  // text/plain 兜底只认新格式 md 链接（旧令牌已废弃）。
+  const PJ15_LINK_RE = /^\s*\[(?:\\.|[^\]\\])*\]\(floria:pj15\/[^)\s]*\)\s*$/
+
+  function pj15Types(dt) {
+    if (!dt || !dt.types) return false
+    return Array.from(dt.types).includes(PJ15_MIME)
+  }
+  function overComposer(e) {
+    const el = document.elementFromPoint(e.clientX, e.clientY)
+    return !!(el && el.closest && el.closest('#input-bar'))
+  }
+  // MIME JSON 优先；缺失时解析 text/plain 的令牌/`@Pj15:<ref>` 兜底。
+  function readPj15(dt) {
+    let raw = ''
+    try { raw = dt.getData(PJ15_MIME) || '' } catch { /* 跨源类型不可读 */ }
+    if (raw) {
+      try {
+        const p = JSON.parse(raw)
+        if (p && (p.id || p.path)) {
+          const path = String(p.path || '')
+          const id = String(p.id || path.split('/').pop() || '')
+          if (id) return { label: String(p.label || ''), id, kind: String(p.kind || 'file'), path, title: String(p.title || '') }
+        }
+      } catch { /* 坏 JSON 回落 text/plain */ }
+    }
+    let text = ''
+    try { text = dt.getData('text/plain') || '' } catch { /* 忽略 */ }
+    if (!PJ15_LINK_RE.test(text)) return null
+    const m = /\]\((floria:pj15\/[^)\s]+)\)\s*$/.exec(text)
+    const r = m ? parseRefUrl(m[1]) : null
+    if (!r) return null
+    const cut = String(r.ref || '').indexOf('/')
+    return {
+      label: cut >= 0 ? r.ref.slice(0, cut) : '',
+      id: cut >= 0 ? r.ref.slice(cut + 1) : r.ref,
+      kind: r.ekind, path: r.path, title: r.title,
+    }
+  }
+
+  document.addEventListener('dragover', (e) => {
+    if (!pj15Types(e.dataTransfer) || !overComposer(e)) return
+    e.preventDefault()
+    e.dataTransfer.dropEffect = 'copy'
+  }, true)
+
+  document.addEventListener('drop', (e) => {
+    if (!pj15Types(e.dataTransfer) || !overComposer(e)) return
+    const f = readPj15(e.dataTransfer)
+    if (!f) return
+    e.preventDefault()
+    e.stopPropagation()
+    if (gateAwait) { toast('网关未就绪，稍后再试'); return }
+    composerAppendRef(pj15Link(f))
+  }, true)
   // ---------- 命令菜单 + 模型选择（2026-08-21 dsh 输入栏逻辑移植）----------
   // ⚠️ 数据源 = 本地内置展示数据（⚠️ 非 dsh 真实注册表、非网关接口）：
   // 网关暂无 /gateway/commands 与 /gateway/models，命令列表/模型目录先本地内置供 UI 审阅——
@@ -17402,56 +16149,78 @@ const FloriaSideBrowser = (function () {
   const modelPop = $('model-pop')
   const modelSeatEl = $('model-seat')
 
-  // ---- 项目选择器（2026-09-02；2026-11-06 与 work 侧栏同构）----
-  // 实现 = feature/project-picker/project-picker.js（唯一真源），数据源 = state.projects（后端 findProjects），
-  // 与 work 下拉同源同 UI；本处只注入差异：含「全局（默认）」行、选中 = 当前会话归属 / state.newProject、
-  // 选定后写 state.newProject（与侧栏项目「+」同链路：首条消息发送时 /gateway/wsession 带 project →
-  // 会话落该项目根）。全局行=清回默认（同 chip X）。仅初始界面显示（CSS：#empty-hint 内才 display:flex）。
-  const projPop = $('proj-pop')
+  // ---- 项目选择器 ----
+  // 唯一交互入口 = 左上角（侧栏顶栏）选择器，实现 = feature/project-picker/project-picker.js，
+  // 数据源 = state.projects（后端 findProjects）。底栏 #proj-seat 只在会话态显示只读工作文件夹
+  // 标识（CSS：#chat-area.in-session 门控），无弹层能力。
   const projSeatEl = $('proj-seat')
   projSeatEl.querySelector('.projIco').innerHTML = I.folder
   projSeatEl.querySelector('.chevron').innerHTML = I.dshChevDown
-  // seat 只读的两个态：①会话态（工作文件夹 = 该会话所属项目）②work 模式且已选工作项目——在项目中
-  // 工作就只能在该项目建会话，目标项目不可改（唯一判定点，seat 渲染与点击守卫共用）。
-  function projSeatLocked() {
-    return !!state.currentHash || (state.sbMode === 'work' && !!state.workProj)
+  // 左上角（侧栏顶栏）项目选择器：弹层挂 body（fixed），避开侧栏 overflow 裁切。
+  const hdrSeatEl = $('hdr-proj-seat')
+  hdrSeatEl.querySelector('.hdr-proj-ico').innerHTML = I.folder
+  hdrSeatEl.querySelector('.hdr-proj-chev').innerHTML = I.dshChevDown
+  const hdrPop = document.createElement('div')
+  hdrPop.className = 'hdr-proj-pop'
+  hdrPop.hidden = true
+  popLayer().appendChild(hdrPop)
+  function placeHdrPop() {
+    const r = hdrSeatEl.getBoundingClientRect()
+    const w = Math.min(280, window.innerWidth - 16)
+    hdrPop.style.width = w + 'px'
+    hdrPop.style.left = Math.max(8, Math.min(r.left, window.innerWidth - w - 8)) + 'px'
+    hdrPop.style.top = r.bottom + 6 + 'px'
   }
-  const projPicker = createProjectPicker({
-    pop: projPop,
-    seat: projSeatEl,
+  const hdrPicker = createProjectPicker({
+    pop: hdrPop,
+    seat: hdrSeatEl,
     allowGlobal: true,
-    canOpen: () => !projSeatLocked(),
-    beforeOpen: () => {
-      // 打开前收起同一位置上的其它浮层（命令菜单 / 模型菜单 / @ 提及），与原 seat 点击链同口径。
+    // 顶栏选择器恒可展开（会话态也允许切到别的项目 → 离开当前会话）。
+    canOpen: () => true,
+    beforeOpen: async () => {
       if (cmd.open) closeCmdPop()
       if (msel.open) closeModelPop()
       closeMentionPop()
+      // 列表未拉到时先补一次，避免只显示「全局（默认）」行。
+      if (!state.projects.length) { try { await loadSessions() } catch { /* 空态呈现 */ } }
+      placeHdrPop()
     },
-    getSelected: () =>
-      state.currentHash ? sessionProjLabel(findSession(state.currentHash)) : newSessionProject() || '',
+    // 顶栏 = 侧栏筛选项目（workProj），不随底栏新会话目标变化（2026-12-09 用户定案）。
+    getSelected: () => state.workProj || '',
     onPick: (label) => {
-      state.newProject = label || null
-      renderProjSeat()
+      // 渲染由 selectProject 链内的 renderWorkChrome/navigate 落定后触发（selectProject 为 async，此处勿抢跑）。
+      if (state.currentHash) selectProject(label || '') // 会话态：切项目 = 离开当前会话
+      else setCurrentProject(label || '')
     },
   })
-  // 对外只读的弹层状态（ctx-meter 的外点关闭用）；开/关语义统一收在组件里。
-  const psel = { get open() { return projPicker.isOpen() } }
   function renderProjSeat() {
-    const locked = projSeatLocked()
-    // 锁定态收口：已展开的选择层即刻收起——否则切到 work 模式（或进会话）时残留的浮层仍可点，
-    // 选中的目标项目在锁定态根本不生效，读起来像「改了没反应」。
-    if (locked) closeProjPop()
-    const s = state.currentHash ? findSession(state.currentHash) : null
-    const label = state.currentHash
-      ? (s && sessionProjLabel(s) || '全局')
-      : (newSessionProject() || '全局')
-    projSeatEl.querySelector('.projLabel').textContent = label
-    projSeatEl.title = locked ? '工作文件夹：' + label : (newSessionProject() ? '目标项目：' + newSessionProject() : '目标项目：全局（默认）')
+    // 会话态 = 只读（工作文件夹标识）
+    const locked = !!state.currentHash
+    // 会话态标签 = 该会话所属项目；非会话态 = 新会话目标项目（workProj / state.newProject）。
+    // （2026-12-09 用户定案：底栏随所选会话显示其项目，顶栏只随筛选项目 workProj 变化。）
+    const target = locked ? state.sessionProject || '' : newSessionProject()
+    const label = target || '全局'
+    const title = locked ? '工作文件夹：' + label : (target ? '目标项目：' + target : '目标项目：全局（默认）')
+    const seatLabel = projSeatEl.querySelector('.projLabel')
+    if (seatLabel.textContent !== label) seatLabel.textContent = label
+    if (projSeatEl.title !== title) projSeatEl.title = title
     projSeatEl.classList.toggle('locked', locked)
+    // 顶栏 = 侧栏筛选项目（workProj）；底栏选目标项目不改这里（会话态切项目 = 离开当前会话）。
+    const hdrLabel = state.workProj || '全局'
+    const hdrLabelEl = hdrSeatEl.querySelector('.hdr-proj-label')
+    if (hdrLabelEl.textContent !== hdrLabel) hdrLabelEl.textContent = hdrLabel
+    const hdrTitle = state.currentHash ? '切换项目' : '当前项目：' + (state.workProj || '全局（默认）')
+    if (hdrSeatEl.title !== hdrTitle) hdrSeatEl.title = hdrTitle
+    if (hdrPicker.isOpen()) hdrPicker.render() // 项目增删后下拉就地刷新（行快照）
   }
-  function renderProjPop() { projPicker.render() }
-  function openProjPop() { projPicker.open() }
-  function closeProjPop() { projPicker.close() }
+  function closeHdrPop() { hdrPicker.close() }
+  // 顶栏弹层外点关闭（弹层挂 body，不在 ctx-meter 的底栏外点链里）。
+  document.addEventListener('pointerdown', (e) => {
+    if (!hdrPicker.isOpen()) return
+    if (hdrPop.contains(e.target) || hdrSeatEl.contains(e.target)) return
+    closeHdrPop()
+  }, true)
+  renderProjSeat()
 
   // 逐命令字形（同 dsh ui-commands presentation.ts 的 HOST_FACES 语义：每个内置命令各有图标，
   // 不是整列共用一个「+」）。表外命令回落 dshPlus。字形来源与说明见 core/icons.js 同段注释。
@@ -18051,7 +16820,9 @@ function setModelUserPicked(v) { modelUserPicked = v }
         const gh = flat || it.kind === 'back' || grp === lastGrp ? '' : `<div class="grp">${esc(grp)}</div>`
         if (it.kind !== 'back') lastGrp = grp
         const on = i === cmd.active ? ' rowActive' : ''
-        const ico = it.kind === 'entry' ? it.icon : it.kind === 'element' ? (I[it.el.icon] || I.chip) : it.kind === 'back' ? MENTION_UP_ICON :it.kind === 'attref' ? (it.attKind === 'img' ? I.dshImage : I.dshPaperclip) : it.kind === 'imgpick' ? I.dshImage : it.kind === 'filepick' ? I.dshPaperclip : it.kind === 'plugin' ? MENTION_PLUGIN_ICON : it.kind === 'skill' ? MENTION_SKILL_ICON : it.kind === 'session' ? MENTION_SESSION_ICON : it.kind === 'pathup' ? MENTION_UP_ICON : it.kind === 'path' ? mentionChipIcon('path', it.ptype, it.path) : it.kind === 'pathwait' ? mentionChipIcon('path', 'file', '') : (CMD_ICON[it.name] || I.dshPlus)
+        // 插件/技能行：条目自声明图标优先（与管理列表同源），未声明回落通用字形。
+        const customIco = it.kind === 'plugin' || it.kind === 'skill' ? mentionIconHtml(it.kind, it.name) : ''
+        const ico = it.kind === 'entry' ? it.icon : it.kind === 'element' ? (I[it.el.icon] || I.chip) : it.kind === 'back' ? MENTION_UP_ICON :it.kind === 'attref' ? (it.attKind === 'img' ? I.dshImage : I.dshPaperclip) : it.kind === 'imgpick' ? I.dshImage : it.kind === 'filepick' ? I.dshPaperclip : it.kind === 'plugin' ? (customIco || MENTION_PLUGIN_ICON) : it.kind === 'skill' ? (customIco || MENTION_SKILL_ICON) : it.kind === 'session' ? MENTION_SESSION_ICON : it.kind === 'pathup' ? MENTION_UP_ICON : it.kind === 'path' ? mentionChipIcon('path', it.ptype, it.path) : it.kind === 'pathwait' ? mentionChipIcon('path', 'file', '') : (CMD_ICON[it.name] || I.dshPlus)
         const label = it.kind === 'cmd' ? `/${it.name}` : it.name
         const detail = it.kind === 'path' ? it.path : it.desc
         const tag = it.proj ? `<span class="projTag">${esc(projTag(it.proj))}</span>` : ''
@@ -18195,12 +16966,12 @@ function setModelUserPicked(v) { modelUserPicked = v }
 
   // ---- 模型选择（dsh ModelSelect 移植：trigger 显示「模型名 · 推理等级」，root 两行 Model/Effort 各自 drill）----
   // 当前选中模型 id：本地 MODEL_CUR 优先，未同步时回落 MODELS 的 activeModel/model（凭据池同源）
-  function setConn(on, label) {
+  function setConn(on) {
     setConnUp(!!on) // 2026-09-07 运行态计时行「连接中断」标注的数据源
-    const b = $('floria-conn')
+    const b = $('hdr-proj-seat')
     if (!b) return
-    // 浅灰小字紧跟 Floria 品牌名后；on/off 仅控制文案（已连接/未连接/连接中…），颜色统一浅灰
-    b.textContent = label || (on ? '已连接' : '未连接')
+    // 连接状态只由左上角项目名颜色表达：未连接灰、已连接白（样式见 .hdr-proj-seat.conn-on）。
+    b.classList.toggle('conn-on', !!on)
   }
 
   function scrollBottom() {
@@ -18240,10 +17011,24 @@ function setModelUserPicked(v) { modelUserPicked = v }
   // touchHold=触摸手势持有中（含惯性）：手势进行中程序滚动/删除占位 = scrollHeight 骤减 =
   // WebKit 触摸滚动基准断裂（2026-09-08 用户实测「iPad 滑动就死」）→ 持有期冻结程序跟随。
   // yielded=用户滚动输入（滚轮/触摸/滚动条/键盘）后跟随永久让位（用户已接管视口；stageStart 复位）。
-  const stage = { active: false, key: null, el: null, bubble: null, touchHold: false, releaseT: null, yielded: false }
+  const stage = { active: false, key: null, el: null, bubble: null, touchHold: false, yielded: false }
   // 程序滚动窗口：此时刻前的 scroll 事件不算用户操作（跟随/动画自身写入 scrollTop 会触发 scroll）
   let progScrollUntil = 0
   function progScroll() { progScrollUntil = Date.now() + 80 }
+
+  // 触摸持有状态机见 core/device.js 的 bindTouchScrollHold：手势/惯性期冻结程序跟随，
+  // 静默后 yielded 永久让位；tap（拖拽位移 ≤6px）不让位。
+  const touchHold = bindTouchScrollHold($('chat-scroll'), {
+    onHold: (v) => { stage.touchHold = v },
+    onSettled: () => { stage.yielded = true },
+    // 非程序滚动（progScrollUntil 窗外）= 用户拖滚动条/键盘滚动 → 只让位，永不摘占位
+    onUserScroll: () => { if (stage.active && Date.now() >= progScrollUntil) stage.yielded = true },
+  })
+  // 视图级退出（stageRelease / stageStart）经此撤销触摸持有窗
+  function resetTouchHold() { touchHold.reset() }
+  $('chat-scroll').addEventListener('wheel', () => {
+    if (stage.active && !touchHold.holding()) stage.yielded = true
+  }, { passive: true })
 
   // 元素顶边在滚动内容坐标系中的 y（贴视口顶对应的 scrollTop）。旧体系 msg-pin 是 sticky，
   // 吸附时 offsetTop 变吸附位须用兄弟几何推算；新体系无 sticky，offsetTop 恒自然流位可直接用。
@@ -18281,16 +17066,16 @@ function setModelUserPicked(v) { modelUserPicked = v }
       },
       scroll: (a) => scrollToMsgLine(a && a.line),
       locate: () => ({ messages: messagesEl.querySelectorAll('.msg').length }),
-      state: () => ({ mode: state.sbMode || 'chat', messages: messagesEl.querySelectorAll('.msg').length }),
+      state: () => ({ mode: 'chat', messages: messagesEl.querySelectorAll('.msg').length }),
     },
   })
 
   // 拆收：撤占位块+清状态。仅视图级退出触发（切会话 renderSession/回首页 renderHome/
-  // 管理视图 renderMgr/项目预览 openProjectPreview）——用户滚动输入不进入此函数（2026-09-09
+  // 管理视图 renderMgr）——用户滚动输入不进入此函数（2026-09-09
   // 释放链铲除定案，滚动输入只让位）。remove 瞬间 scrollHeight 骤减一屏，浏览器 clamp 把
   // scrollTop 拉回合法值——视口在内容区则纹丝不动，内容连续零跳动（无需手动补偿）。
   function stageRelease() {
-    if (stage.releaseT) { clearTimeout(stage.releaseT); stage.releaseT = null }
+    resetTouchHold()
     stage.touchHold = false
     stage.yielded = false
     if (stage.el) stage.el.remove()
@@ -18333,7 +17118,7 @@ function setModelUserPicked(v) { modelUserPicked = v }
     stage.active = true
     stage.key = key
     stage.bubble = bubbleEl
-    if (stage.releaseT) { clearTimeout(stage.releaseT); stage.releaseT = null }
+    resetTouchHold()
     stage.touchHold = false
     stage.yielded = false
     // 脚印无需重置：实时读取（stageSync 每趟按当前几何量），换参照气泡即自动跟随新几何
@@ -18513,6 +17298,26 @@ function setModelUserPicked(v) { modelUserPicked = v }
   //      ② 吸收：absorbPending 文本命中（落盘接管）→ 项移除，区随趟收敛。
   //      ③ 全空 → 容器整体摘除（主张计时随停）。
 function setPendingUserMsgs(v) { pendingUserMsgs = v }
+  // ---- 共享态集中一处（各件直接读写本处变量；跨层写入口见文件尾）----
+  // takeover = 'approval' | null，记录当前在场的待审批卡（提问与审批共用）。
+  let takeover = null
+  // 当前接管卡对应的审批 requestId：多端同看一个会话时，本端未提交过 approve（无 approvalPending），
+  // 网关的 approval-confirmed 此前只认本端 pending ⇒ 其它端答完、本端提问栏残留。按 id 比对撤卡。
+  let shownApprovalId = null
+  // turnLive = 发送按钮形态（发送/停止）；btnMode = 'send' | 'stop'。
+  let turnLive = false
+  let btnMode = 'send'
+  // {requestId, allowed, qa, perms, message}：等待确认中的审批
+  let approvalPending = null
+  // 分层治理 4C/4D（2026-10-10）：engine 层只读读取口——每次现读，调用方严禁缓存返回值。
+  function getTakeover() { return takeover }
+  function getShownApprovalId() { return shownApprovalId }
+  function getApprovalPending() { return approvalPending }
+
+function setTakeover(v) { takeover = v }
+function setTurnLive(v) { turnLive = v }
+function setBtnModeSet(v) { btnMode = v }
+function setApprovalPending(v) { approvalPending = v }
   function renderTransient() {
     const cur = state.currentHash
     const authLive = !!messagesEl.querySelector('details.done-fold.done-live[data-m]')
@@ -18583,17 +17388,15 @@ function setPendingUserMsgs(v) { pendingUserMsgs = v }
         const imgsHtml = imgs.length
           ? '<div class="msg-imgs">' + imgs.map((im) => '<img class="msg-img" src="' + (im.dataUrl || '') + '" alt="">').join('') + '</div>'
           : ''
-        // 文件卡片（2026-09-12）：乐观气泡与落盘气泡同构——[文件:<路径>] 占位剥出渲染卡片
-        const files = Array.isArray(p.files) && p.files.length ? p.files.map((f) => f.abs).filter(Boolean) : []
-        const filesHtml = files.length ? fileCardsHtml(files) : ''
-        const bodyText = quoteBodiesAsMarkdown(String(p.text).replace(/\s*\[Image #\d+\]/g, '').replace(/\s*\[文件:[^\]]*\]/g, ''))
+        // 上传文件已是正文 md 链接（文件 chip），乐观气泡与落盘气泡同构，无独立卡片。
+        const bodyText = String(p.text).replace(/\s*\[Image #\d+\]/g, '')
         // 正文渲染与落盘气泡同源（messages.js userBodyHtml → mdHtml）：此前乐观侧走 renderUserText
         // （esc 裸文本、无块级包裹），落盘侧出 <p>（styles.css `.msg .body p { margin: 3px 0 }` 上下各 3px）
         // ⇒ 接管帧气泡高度跳 6px、多行文本还从「空白折叠」变 <br>（2026-09-15 用户实测「气泡大小有微小差异」）。
         // 同构不变量见下（乐观开启气泡与落盘气泡同构，2026-09-07 定案）——body 渲染是它此前漏网的一环。
         const bodyInner = mdHtml(bodyText)
         // 纯图/纯文件消息：无 .body 空气泡、无复制按钮（落盘接管帧同构同去，2026-09-07 空气炮根修）
-        return '<div class="msg user msg-in" data-t="u">' + (bodyInner ? '<div class="body md-scope">' + bodyInner + '</div>' : '') + imgsHtml + filesHtml + (bodyInner ? '<div class="msg-actions"><button class="msg-copy" title="复制" aria-label="复制">' + ICON_COPY + '</button></div>' : '') + '</div>'
+        return '<div class="msg user msg-in" data-t="u">' + (bodyInner ? '<div class="body md-scope">' + bodyInner + '</div>' : '') + imgsHtml + (bodyInner ? '<div class="msg-actions"><button class="msg-copy" title="复制" aria-label="复制">' + ICON_COPY + '</button></div>' : '') + '</div>'
       }).join('') +
       (bubble.length
         ? '<details class="done-fold done-live msg-in" id="claim-fold" open><summary>' + procLabel('正在处理', '0s') + '</summary><div class="done-body"></div></details>'
@@ -18603,7 +17406,7 @@ function setPendingUserMsgs(v) { pendingUserMsgs = v }
             const imgs = Array.isArray(q.imgs) && q.imgs.length
               ? '<div class="q-imgs">' + q.imgs.map((im) => '<img class="q-img" src="' + (im.dataUrl || '') + '" alt="">').join('') + '</div>'
               : ''
-            const txt = quoteBodiesAsMarkdown(String(q.content).replace(/\s*\[Image #\d+\]/g, '').replace(/\s*\[文件:[^\]]*\]/g, ''))
+            const txt = String(q.content).replace(/\s*\[Image #\d+\]/g, '')
             // 来源行在 q-body 首行（排队项是单行 flex；行内首行即视觉上方）
             const who = q.from && q.from.title ? '<div class="q-who">来自 会话：' + esc(String(q.from.title)) + '</div>' : ''
             // 纯图排队项（[Image #N] 剥出后无文本）不渲染空气泡段 <p>，否则图片上方凭空多一行高
@@ -18642,6 +17445,7 @@ function setPendingUserMsgs(v) { pendingUserMsgs = v }
     gws.send(JSON.stringify({ type: 'queue-nudge', sessionId: state.currentHash }))
     toast('已催办：本条并入当前轮次')
   })
+
   // 乐观主张计时起点移交（接管帧 refreshSession/renderSession）：取当前会话/事务未吸收的
   // 开启气泡最早 claimTs——发送瞬间早于落盘 user ts（异步化暂存补投窗口），移交 live.txProcStart
   // 供 bindLiveFoldTimer 续算，「正在处理 Xs」跨接管连续不回跳。
@@ -18711,8 +17515,6 @@ function setPendingUserMsgs(v) { pendingUserMsgs = v }
   //      2026-09-07 两区重构：turnLive 不再由 procOpen/procClose 维护（链已退役）——由 syncTurnLive()
   //      按 DOM 实况推导：权威 done-live[data-m] 折叠或暂态区乐观主张折叠在场 = 回合运行中；
   //      每次渲染路径末尾（renderTransient / 整页重建）校准，DOM 才是事实源。
-  let turnLive = false
-  let btnMode = 'send'
   function setBtnMode(mode) {
     if (btnMode === mode) return
     btnMode = mode
@@ -18727,24 +17529,13 @@ function setPendingUserMsgs(v) { pendingUserMsgs = v }
     const live = verb === '正在处理'
     return `<span class="d-chev">${CHEV}</span>${live ? '<span class="df-dot"></span>' : ''}${verb}${dur ? `<span class="d-dur"> ${dur}</span>` : ''}`
   }
-  // 2026-09-07 两区重构：实时流式渲染链（procThink/procTool/procResult/startReply/streamText/
-  // streamThinking/toolChip/addThinking 等）整体退役——网关从不给 web 投递 WS out 流，实时展示
-  // 只走 SSE 会话上报 + jsonl 渲染权威（整页/增量重建），「正在处理」乐观主张折叠由 renderTransient
-  // 从 pendingUserMsgs 统一渲染；历史定案注释（工具行只显当前步等）随链废弃，勿再引用。
+
   // ---- composer takeover（2026-10-24 用户定案：底栏不再变形，改为底栏上方独立浮层）----
   //      takeover = 'approval' | null，记录当前在场的待审批卡（提问与审批共用，2026-09-11 ④ 起只读
   //      提问卡的 'ask' 接管已移除，见 chat/messages.js askLineHtml 注）。
   //      形态：卡片是浮在输入栏上方的图层（#composer-takeover absolute bottom:100%），从底栏背后
   //      向上滑出；输入栏几何/外观/焦点完全不动（不隐藏输入内容组、不改高度、不 blur），草稿天然存活；
   //      聊天区不让位（不改 #chat-scroll padding）——底栏衍生 UI 一律是消息流之上的覆盖层。 ----
-  let takeover = null
-  // 当前接管卡对应的审批 requestId：多端同看一个会话时，本端未提交过 approve（无 approvalPending），
-  // 网关的 approval-confirmed 此前只认本端 pending ⇒ 其它端答完、本端提问栏残留。按 id 比对撤卡。
-  let shownApprovalId = null
-  // 分层治理 4C（2026-10-10）：engine/live.js 的读取口（写侧仍是尾部 setTakeover）——每次现读，
-  // 调用方严禁缓存返回值。
-  function getTakeover() { return takeover }
-  function getShownApprovalId() { return shownApprovalId }
   const takeoverEl = () => $('composer-takeover')
   // 2026-10-24 重做（用户定案「不要用低栏变形，从底栏滑出、悬浮在其上；聊天区不用让位；
   // 底栏衍生的一切 UI 都是消息流上面一个图层」）：
@@ -19191,10 +17982,6 @@ function setPendingUserMsgs(v) { pendingUserMsgs = v }
   // 2026-08-26 P0 审批确认送达（Codex）：sendApprove 不再 WS send 后立即 clearTakeover。
   // 进入「提交中」（禁用按钮 + 状态行），等网关 approval-confirmed（CLI 已处理回执）才关卡；
   // approval-rejected（目标不在线）/断连 → 卡片保留 + 可见错误 + 重试按钮；等待无超时（2026-08-26 用户定案，与 CLI 一致，仅凭 confirmed/rejected/dismiss 收尾）。
-  let approvalPending = null // {requestId, allowed, qa, perms, message}：等待确认中的审批
-  // 分层治理 4D（2026-10-10）：engine/gateway.js 的只读读取口（写侧仍是尾部 setApprovalPending）——
-  // 每次现读可变绑定，调用方严禁缓存返回值。
-  function getApprovalPending() { return approvalPending }
   function sendApprove(requestId, allowed, qa, perms, message) {
     if (!gws || gws.readyState !== 1) return showApprovalError('连接已断开，审批未送达', requestId, allowed, qa, perms, message)
     // 2026-08-23 web 独立会话：带 sessionId 供网关路由到对应子进程（CLI 会话无此字段走 broadcast 未接入提示）
@@ -19361,13 +18148,7 @@ function setPendingUserMsgs(v) { pendingUserMsgs = v }
     if (keepTop) panel.scrollTop = keepTop
   }
 
-function setTakeover(v) { takeover = v }
-function setTurnLive(v) { turnLive = v }
-function setBtnModeSet(v) { btnMode = v }
-function setApprovalPending(v) { approvalPending = v }
-  function deviceHint() {
-    return navigator.platform === 'MacIntel' && navigator.maxTouchPoints > 1 ? 'iPad' : ''
-  }
+  // 设备自报类型见 core/device.js 的 deviceHint（iPad 桌面模式只能前端判定）。
 
   function connect() {
     if (GATEWAY_REVIEW) {
@@ -19453,7 +18234,15 @@ function setApprovalPending(v) { approvalPending = v }
         // 卡片公开 API（2026-10-11）agent→卡：网关 POST /gateway/card-call 下行至此 → 总线查帧表、
         // 翻成卡的 `<ns>-cmd`，ack 由总线经 card-result 原路回网关。本件只做收发，不懂卡。
         cardBus.handleGatewayCall(msg)
-      } else if (msg.type === 'status') gwApproval.addSystem(msg.state)
+      } else if (msg.type === 'status') {
+        // 2026-12-11 投递状态必须可见：addSystem 按 2026-08-28 定案不插聊天流，
+        // 此前 status 帧（消息未注入/暂存/恢复中）被整体吞掉。失败与暂存走 toast；
+        // level=info 的订阅类状态维持静默接口。
+        if (msg.state) {
+          if (msg.level === 'info') gwApproval.addSystem(msg.state)
+          else toast(msg.state)
+        }
+      }
     }
   }
 
@@ -19597,9 +18386,9 @@ function setApprovalPending(v) { approvalPending = v }
         }
       }
       authUi.renderRecent()
-      // work 模式数据补拉：boot 的 initWork→ensureWork 撞上 needToken()（token 未就绪）早退，
+      // 工作区数据补拉：boot 的 initWork→ensureWork 撞上 needToken()（token 未就绪）早退，
       // 刷新后恢复的 workProj/workFile 会停在无树 / 编辑区 401 的状态；此处与 mgr 同点补拉。
-      if (state.sbMode === 'work') authData.ensureWork()
+      authData.ensureWork()
     })
     // 应用目录补拉（2026-10-10）：工作区根 .claude/preview 申报的应用清单 + 已启用侧栏 tab。
     // boot 时 token 未就绪会取空，故与 loadSessions 同点补拉；断连重连自愈走同点（hideGate 即恢复口）。
@@ -19911,7 +18700,7 @@ async function addImageUrls(urls, target, filePath) {
       // 即用所选模型。旧「建会话后 apiSetModel 补投」链退役：wsession 自 2026-09-06 异步化（预分配
       // sid 立即返回、spawn+注册后台进行），补投时目标 CLI 尚未注册 → routeToClient 恒 miss 400，
       // 「启动后仍用默认模型」即此竞速；--model 从出生固化，无时序问题。
-      const fph = files.map((f) => `[文件:${relUploadPath(f.abs)}]`).join(' ')
+      const fph = files.map((f) => fileLinkMarkdown(relUploadPath(f.abs))).filter(Boolean).join(' ')
       const sendText = fph ? (text ? text + ' ' + fph : fph) : text
       gws.send(JSON.stringify({ type: 'send', text: sendText, sessionId: d.hash, ...imgPayload, ...summaryPluginsField(d.hash) }))
       // 主张折叠已由 addUser → renderTransient 上屏（事务期乐观 DOM 是权威），此处无需再挂
@@ -19923,11 +18712,10 @@ async function addImageUrls(urls, target, filePath) {
       inputWrap.classList.add('docked')
       chatArea.classList.add('in-session')
     }
-    // 2026-09-12 文件占位：[文件:<会话 cwd 相对路径>]，与图片占位同模式——消息文本原样上行
-    // （CLI/模型端按 cwd 解析读文件），web 渲染层剥占位出文件卡片（userFilesHtml）。
+    // 上传文件随消息上行 = 标准 md 链接 `[名](cwd 相对路径)`（模型按 cwd 解析读文件，渲染层出文件 chip）。
     if (files.length) {
-      const fph = files.map((f) => `[文件:${relUploadPath(f.abs)}]`).join(' ')
-      text = text ? text + ' ' + fph : fph
+      const fph = files.map((f) => fileLinkMarkdown(relUploadPath(f.abs))).filter(Boolean).join(' ')
+      if (fph) text = text ? text + ' ' + fph : fph
     }
     addUser(text, imgs, files)
     // 2026-08-17 网关独立化：带当前会话 hash，网关按 sessionId 精确路由给对应 CLI 进程
@@ -19953,7 +18741,7 @@ async function addImageUrls(urls, target, filePath) {
     // md 就地渲染链（mdPreviewRefresh）随 CM6 接管退役：live preview 输入即渲染，无换层刷新口
   }
 
-  // 2026-09-12 文件占位相对化（用户定案「使用相对路径」）：[文件:<会话 cwd 相对路径>]——CLI/模型
+  // 上传文件按会话 cwd 相对路径进 md 链接（用户定案「使用相对路径」）——CLI/模型
   // Read 按会话启动根解析即得文件；落盘同轮定案改跟随会话（上传带 sid/project，网关按会话根落盘）
   // → 同会话上传+发送恒为 <配置根>/file-cache/<会话id>/<名> 的 cwd 相对形；跨会话/跨目录按 B 的 cwd
   // 相对化。Windows 大小写不敏感、\ / 通用；跨盘符无法相对 → 原样绝对路径
@@ -19971,191 +18759,9 @@ async function addImageUrls(urls, target, filePath) {
     return sessionCwd ? relPath(sessionCwd, abs) : abs
   }
 
-
-  // 依赖反转（分层治理 4A，2026-10-10）：engine 不得静态 import feature。可视区变矮后要重算的
-  // 「两层消息流占位/跟随」是 chat/stage.js 的 stageSync，改由 app 启动序列经 setViewportAdapter 注入；
-  // 未注入时为空操作（initViewport 之前必已注入，见 app.js 启动序列的依赖接线段）。
-  // 变量名不能叫 stageSync——拼接后全模块共享同一 IIFE 作用域，会与 chat/stage.js 的 function 声明重名。
-  let stageSyncFn = () => {}
-
-  // ---------- 键盘弹出适配（v6：普通文档流 + sticky 壳，不猜不补）----------
-  // 不变量（用户定案）：键盘弹出时壳体 / 侧栏 / 顶栏 / 消息流的**位置与尺寸全不变**，只有输入栏
-  // 抬到键盘上沿之上（22px 内缩保留）。
-  //
-  // 布局边界（参照普通站点的做法，见 styles.css 键盘节）：html/body 是**普通文档流**，键盘 reveal
-  // 需要滚动时由浏览器滚文档，`#app` 用 `position: sticky; top` 钉在滚动口顶部 —— 粘附在滚动机制
-  // 内部拿掉位移，主线程不参与。历史三条失败路线均已退役，勿复活：
-  //   ① `body{position:fixed}`：fixed 挂布局视口，WebKit 平移可视视口时整块被顶走（实测 top 0→−427）；
-  //   ② 变矮 / 合成位移反向补偿：pan 由 UI 进程动画、WebContent 读到的 vv 量滞后 ⇒ 必回弹；
-  //   ③ focusin 预测键盘高（记忆 / 冷启动猜高 / 保持窗）：reveal 发生与否不由输入栏位置决定，
-  //      实测仍被平移，且首次冷启动无历史值——确定性补丁解决不了不确定性行为。
-  // 本模块只做两件事：把**实测**的键盘上沿换成输入栏的 `--kb-lift`，以及给底栏子件量 `--bar-room`。
-
-  // 输入栏需抬起多少（纯几何，探针直测本函数，勿复制公式）。两个入参都在**屏坐标**：
-  // visibleBottom = visualViewport.height（键盘上沿在屏上的 y），naturalBottom = 输入栏自然落位底边。
-  // naturalBottom 必须由调用方加回**已施加**的 lift 再传入（rect 已含该位移）：不 add-back 就会
-  // 把「自己制造的上移」当成自然位置，逐帧互相抵消 ⇒ 自激振荡。
-  function kbLift(visibleBottom, naturalBottom) {
-    return Math.max(0, Math.round(naturalBottom - visibleBottom))
-  }
-
-  // 坐标模型可信判据（纯函数，探针直测）：只验证 scale≈1。
-  // 不再要求 scrollY 与 vv.offsetTop 相等：iPadOS 的不同 Safari/WebView 版本可能把 reveal
-  // 反映在布局滚动、visualViewport 平移，或两者之一上。输入栏 rect 与 vv.height 都是屏坐标，
-  // 因此 lift 的几何并不需要猜是哪条滚动通道；拒绝通道不一致会让真正的 iPad 路径直接失效。
-  function kbModelVerified(scale) {
-    if (!isFinite(scale) || Math.abs(scale - 1) > 0.01) return false
-    return true
-  }
-
-  // 弹层可用高度（纯几何，探针直测本函数，勿复制公式）：底栏上沿在 **app 内** 的布局 y − 呼吸常量。
-  // barTop 由两个 rect 相减得来（底栏 rect 与 #app rect），壳体定位在哪个布局坐标里都会自动抵消，
-  // 量到的恒是「底栏上沿离 app 顶边多远」；app 顶边即屏顶，故它就是屏上可用高度。
-  function popRoom(barTop, margin) {
-    return Math.max(0, Math.round(barTop - margin))
-  }
-
-  // 焦点是否落在输入栏内 = 键盘可能在场（只有此时才抬）。预览 iframe 内的焦点不属于输入栏，
-  // 不会触发任何位移（那里键盘由页面自己处理）。
-  function composerHasFocus(el) {
-    const wrap = document.getElementById('input-wrap')
-    return !!(wrap && el && wrap.contains(el))
-  }
-
-  // 弹层顶部呼吸余量：一并吃下「弹层底距锚点 4~10px 的 gap」+ 与可视区顶的留白（常量在量算侧，
-  // 故 --bar-room 已直接是「弹层可安全占用的高度」，消费点不必各自再减间距）
-  const BAR_ROOM_MARGIN = 20
-
-  let lastSig = ''         // 上一次写入的 {lift, armed} 指纹：恒等则零写，并作为抖动收敛环的停止判据
-  let settleRaf = 0
-  let appliedLift = 0      // 当前已施加在输入栏上的抬升量（add-back 用，必须与 DOM 一致）
-  let armed = false        // 焦点在输入栏内 = 键盘可能在场；只有此时才抬，失焦立即交还
-
-  // 写视觉变量（同步段与延迟段共用）：读可视视口与输入栏 rect → 写 --kb-lift / kb-open。
-  // 只写样式属性（唯一一次布局读取 = 输入栏 rect），返回 = 抬升 / 布防是否有变化。
-  function applyGeometry() {
-    const vv = window.visualViewport
-    if (!vv) return false
-    const verified = kbModelVerified(vv.scale)
-    const wrap = document.getElementById('input-wrap')
-    let lift = 0
-    if (armed && wrap && verified) {
-      // 读在写之前：rect 反映的是上一帧施加的 appliedLift，故加回去才是「自然落位」的底边
-      lift = kbLift(vv.height, wrap.getBoundingClientRect().bottom + appliedLift)
-    }
-    const sig = lift + '/' + (armed ? 1 : 0)
-    if (sig === lastSig) return false
-    lastSig = sig
-    appliedLift = lift
-    document.documentElement.style.setProperty('--kb-lift', lift + 'px')
-    // 键盘期关掉 0.55s 过渡：抬升必须与键盘同帧；失焦后恢复过渡，落回才有缓动
-    document.body.classList.toggle('kb-open', armed)
-    return true
-  }
-
-  // 同步段：与视觉变化同帧（事件回调内直调，接合可视视口上顶 / 键盘起落）
-  function syncKeyboard() {
-    applyGeometry()   // 同任务内先落一次（把「写完到下一帧」的空窗压到最小）
-    scheduleSettle()
-    wakePin()         // 再挂收敛环，续跟后续帧
-  }
-
-  // 延迟段（rAF 合帧）：弹层余量实测 + 消息流占位/跟随按新几何重算
-  function settle() {
-    if (settleRaf) { cancelAnimationFrame(settleRaf); settleRaf = 0 } // 直接调用时撤销在途帧，保幂等
-    const vv = window.visualViewport
-    if (!vv) return
-    // 二次应用：事件后一帧 vv.height/滚动量可能才落定，同步段拿到的是中间态；此帧以最终值重算一次
-    // （applyGeometry 幂等，值未变即零写）。
-    applyGeometry()
-    const wrap = document.getElementById('input-wrap')
-    const app = document.getElementById('app')
-    // 底栏上方可视余量（底栏子件的弹层收口唯一出口）：两个 rect 相减 = 底栏上沿在 app 内的 y，
-    // app 与底栏同在一个坐标空间，差里自动抵消 ⇒ 量到的与滚动口径无关；app 顶边即屏顶，
-    // 故该值直接就是「底栏上沿离屏顶多远」（含键盘在场的抬升，弹层自动跟着收）。
-    if (wrap && app) {
-      const barTop = wrap.getBoundingClientRect().top - app.getBoundingClientRect().top
-      const barRoom = popRoom(barTop, BAR_ROOM_MARGIN)
-      document.documentElement.style.setProperty('--bar-room', barRoom + 'px')
-      // composer 遮罩（#composer-mask）高度基准：底栏自身布局高（offsetHeight，不含 FLIP 期间施加
-      // 在 #input-wrap 上的内联 scale 变换）。多行输入 / 接管卡长高时 ResizeObserver(wrap) → settle
-      // 即重量，渐隐带的上沿随之贴住底栏新上沿。隐藏态高度为 0，不写（保留上次真值，遮罩本就不可见）。
-      const barH = wrap.offsetHeight
-      if (barH > 0) document.documentElement.style.setProperty('--bar-h', barH + 'px')
-    }
-    stageSyncFn() // 可视区变矮 → 两层消息流占位/跟随按新几何重算（与 window resize 同口径）
-  }
-
-  function scheduleSettle() { if (!settleRaf) settleRaf = requestAnimationFrame(settle) }
-
-  // 抖动收敛环（openchamber useMobileViewportPin 的 pinTracker 同法）：Safari 在键盘动画期间
-  // 可能不派发 visualViewport 事件，只靠事件会让输入栏停在中间某帧。键盘在场的整段时间里逐帧复算
-  // （只写样式属性 + 一次 rect 读取），几何连续 1s 不变才停 —— 键盘起落期帧帧对齐，静止期不耗电。
-  let pinRaf = 0, pinTimer = 0, pinUntil = 0
-  function pinTick() {
-    pinRaf = 0
-    // 几何变了才排量算段：#chat-scroll 是 scroll-behavior:smooth，逐帧空转的 stageSync 会给
-    // 消息流反复重定滚动目标（视觉上像列表自己在弹）——没变化就不碰。
-    if (applyGeometry()) { pinUntil = performance.now() + 1000; scheduleSettle() }
-    if (performance.now() >= pinUntil) {
-      // 已静止：降级为低频巡检（键盘仍可能在打字后长高，如候选词条增高）
-      if (armed) pinTimer = setTimeout(wakePin, 250)
-      return
-    }
-    pinRaf = requestAnimationFrame(pinTick)
-  }
-  function wakePin() {
-    clearTimeout(pinTimer); pinTimer = 0
-    pinUntil = performance.now() + 1000
-    if (!pinRaf) pinRaf = requestAnimationFrame(pinTick)
-  }
-
-  // 启动注册（app.js 启动序列调用）；无 visualViewport（旧浏览器）时零行为
-  function initViewport() {
-    const vv = window.visualViewport
-    if (!vv) return
-    vv.addEventListener('resize', syncKeyboard)
-    vv.addEventListener('scroll', syncKeyboard) // 缩放/平移改变可视区，同样要同帧重算
-    // 布防 / 撤防：只有焦点在输入栏内才抬（键盘在场 ⇔ 焦点在输入栏），失焦立即交还。
-    // 焦点在输入栏内部挪动（正文框↔附件/发送等可聚焦子件）不算撤离：relatedTarget 仍在栏内即保持。
-    document.addEventListener('focusin', (e) => {
-      if (!composerHasFocus(e.target)) return
-      if (armed) return   // 栏内换焦点：已布防，不重来
-      armed = true
-      // 不预判键盘高、不抢在 reveal 前写位移：抬升只按实测 vv 收敛（`syncKeyboard` → `applyGeometry`）。
-      syncKeyboard()
-    }, true)
-    document.addEventListener('focusout', (e) => {
-      if (!composerHasFocus(e.target)) return
-      if (composerHasFocus(e.relatedTarget)) return
-      armed = false
-      syncKeyboard()
-    }, true)
-    // 键盘 reveal 在 iOS 上走的是**文档滚动**（scrollY），它改变可视底 ⇒ window scroll 是几何输入，
-    // 不是唤醒信号（DSHA 同口径：screen-space 量随滚动变，必须重算）。
-    window.addEventListener('scroll', syncKeyboard)
-    window.addEventListener('orientationchange', syncKeyboard)
-    // 底栏自身「尺寸」类变化（多行长高 / 接管卡换高 / 窗口缩放的回流）同样要重量：--bar-room 取自
-    // 底栏在 app 内的位置，只挂 vv 事件会漏掉这些帧。写入的只是上限变量，不回改底栏盒模型
-    // → 观察者自触发一次即收敛（幂等，非回环）。
-    const wrap = document.getElementById('input-wrap')
-    if (wrap) {
-      new ResizeObserver(scheduleSettle).observe(wrap)
-      // 「位移」类变化 ResizeObserver 看不到（观察者只报尺寸）：键盘收起 --kb-lift 回 0、
-      // 空态↔会话态迁移都让 #input-wrap 的 top/transform 走 0.55s 过渡，而 settle 在事件后一帧读 rect，
-      // 拿到的是动画中间值 —— 此时量出的 --bar-room 是「收起前」的小值，且其后不再有任何事件重量 ⇒
-      // 值被钉死，底栏子件弹层上限 min(设计上限, --bar-room) 随之永久卡小、内容被 overflow 截断。
-      // 守护不变量 = --bar-room 恒对应底栏**到位**后的位置；过渡结束即到位，故此刻重量一次。
-      // 只听 end：中断（transitioncancel）只会由新的 --kb-lift/几何改动引起，那条路已各自排了 settle。
-      wrap.addEventListener('transitionend', (e) => { if (e.target === wrap) scheduleSettle() })
-    }
-    syncKeyboard()
-    settle() // 启动首帧也立即对齐（启动无在途动画，不必等下一帧）
-  }
-function setViewportAdapter(a) { stageSyncFn = a.syncStage }
   function initGateway() {
     gatewayCss()
-    // 连接状态徽章已改为 Floria 品牌名后的浅灰小字（index.html #floria-conn），不再动态建 #conn-badge。
+    // 连接状态不再显示为文字：左上角项目名颜色即状态（setConn 切 .conn-on）。
     // 空态图标不隐藏：进会话时的隐藏由 #chat-area.in-session 的 CSS 承担，
     // 永久 display:none 会让首页图标只在网关检测完成前瞬间可见、刷新即消失。
     // 输入区启用/占位/输入监听已随 CM6 接管归 composer-cm.js（updateListener 汇流 syncGwSend + onInputMention）
@@ -20337,14 +18943,13 @@ function setGatewayPorts(p) { gwApproval = p.approval; gwSendPort = p.send; gwMe
       '</div>'
     pop.querySelectorAll('.qp-go').forEach((g) => { g.innerHTML = I.dshSend })
     pop.querySelector('.qp-send').innerHTML = I.dshSend
-    document.body.appendChild(pop)
+    popLayer().appendChild(pop)
     // 落点 = 选区下方（与图片一致：菜单挂在选中行下面），越界 clamp 回视口（与 recent.js 行菜单同一算法）
     const r = snap.rect || { left: 0, bottom: 0 }
     const w = pop.offsetWidth
     const h = pop.offsetHeight
-    // 越界下限取**可视**视口底（键盘上沿）：innerHeight 是布局视口，键盘在场不缩，按它 clamp 会落进键盘后。
-    const vv = window.visualViewport
-    const viewBottom = vv ? vv.offsetTop + vv.height : window.innerHeight
+    // 越界下限取**可视**视口底（键盘上沿），见 core/device.js 的 viewportBottom。
+    const viewBottom = viewportBottom()
     pop.style.left = Math.round(Math.max(8, Math.min(r.left, window.innerWidth - w - 8))) + 'px'
     pop.style.top = Math.round(Math.max(8, Math.min(r.bottom + 6, viewBottom - h - 8))) + 'px'
     pop.addEventListener('mousedown', (e) => e.stopPropagation()) // 浮窗内按下不算「点外部」
@@ -20660,6 +19265,13 @@ function setGatewayPorts(p) { gwApproval = p.approval; gwSendPort = p.send; gwMe
     if (nav) railPaint(nav)
   }
 
+  // 轨可见 ⇄ #chat-area.has-rail：按 --rail-w 给消息流预留左侧独立列（见 styles.css）。
+  function railApplyLane(area, on) {
+    if (!area) return
+    if (on) area.classList.add('has-rail')
+    else area.classList.remove('has-rail')
+  }
+
   function railRefresh() {
     const nav = railNav()
     if (!nav) return
@@ -20673,9 +19285,11 @@ function setGatewayPorts(p) { gwApproval = p.approval; gwSendPort = p.send; gwMe
       railActiveIdx = -1
       railPreviewKey = null
       railShowPreview(nav, null)
+      railApplyLane(area, false)
       return
     }
     nav.hidden = false
+    railApplyLane(area, true)
     const keys = railItems.map((it) => it.key).join('\u0001')
     if (keys !== railKeys) {
       railKeys = keys
@@ -20732,36 +19346,26 @@ function setGatewayPorts(p) { gwApproval = p.approval; gwSendPort = p.send; gwMe
   const HERO_TABS = [...heroBar.querySelectorAll('[data-hb]')]
   const projTab = HERO_TABS.find((b) => b.dataset.hb === 'project')
 
-  // work 模式判据取 state.sbMode（不能看输入栏父节点：work 空态/未开文件时 #input-wrap 仍停在
-  // 空态台面 stage，不在 #work-editor 内，按父节点判会把工作项目误当 chat 目标项目）。
-  function inWorkMode() {
-    return state.sbMode === 'work'
-  }
-
-  // 项目 tab 字样 = 当前目标项目；chat = state.newProject，work = state.workProj；
-  // 未选（全局）回「选择项目」。state.newProject 有多处写入方（本弹层 / 侧栏项目 + /
-  // 发送消费），故除主动调用外，点击后补一次同步。
+  // 项目 tab 字样 = 新会话目标项目（state.newProject 优先，未选回退当前项目）；未选（全局）回「选择项目」。
   function refreshHeroProject() {
     if (!projTab) return
-    const work = inWorkMode()
-    const label = work ? state.workProj || '' : state.newProject || ''
+    const label = newSessionProject() || ''
     const txt = projTab.querySelector('.hb-txt')
     const next = label || '选择项目'
     if (txt && txt.textContent !== next) txt.textContent = next
-    projTab.title = work && label ? label + '（工作项目，在侧栏切换）' : next
+    projTab.title = next
     projTab.classList.toggle('has-proj', !!label)
-    projTab.classList.toggle('is-work', work)
   }
 
   // 弹层（挂 body + fixed 定位：输入卡内 overflow 会裁切；锚点取 tab 矩形）。
   const heroPop = document.createElement('div')
   heroPop.className = 'hb-pop'
   heroPop.hidden = true
-  document.body.appendChild(heroPop)
+  popLayer().appendChild(heroPop)
   const heroSub = document.createElement('div')
   heroSub.className = 'hb-pop hb-sub'
   heroSub.hidden = true
-  document.body.appendChild(heroSub)
+  popLayer().appendChild(heroSub)
   let heroFor = ''
   let heroAnchor = null
 
@@ -20804,25 +19408,6 @@ function setGatewayPorts(p) { gwApproval = p.approval; gwSendPort = p.send; gwMe
   }
 
   // ---------- 项目 ----------
-  // 排序与底栏项目选择器同口径：按项目最近会话时间降序，无会话的排末尾。
-  function projectLatestAt() {
-    const at = new Map()
-    for (const s of ALL) {
-      const label = s.projectLabel
-      if (!label) continue
-      const t = s.updatedAt || s.createdAt || 0
-      if (!(at.get(label) >= t)) at.set(label, t)
-    }
-    return at
-  }
-
-  function projectGroups() {
-    const at = projectLatestAt()
-    return (state.projects || [])
-      .filter((g) => g && g.label && g.scope === 'project')
-      .sort((a, b) => (at.get(b.label) || 0) - (at.get(a.label) || 0))
-  }
-
   function projectRowHtml(label, text) {
     const on = (newSessionProject() || '') === label
     return (
@@ -20845,7 +19430,7 @@ function setGatewayPorts(p) { gwApproval = p.approval; gwSendPort = p.send; gwMe
     const draw = (q) => {
       const kw = String(q || '').trim().toLowerCase()
       const rows = [projectRowHtml('', '全局（默认）')]
-      for (const g of projectGroups()) {
+      for (const g of sortedProjects()) {
         if (kw && !g.label.toLowerCase().includes(kw)) continue
         rows.push(projectRowHtml(g.label, g.label))
       }
@@ -20858,7 +19443,9 @@ function setGatewayPorts(p) { gwApproval = p.approval; gwSendPort = p.send; gwMe
     list.addEventListener('click', (e) => {
       const b = e.target.closest('[data-pk]')
       if (!b) return
-      state.newProject = b.dataset.pk || null
+      // 只记新会话目标项目，不切 workProj：侧栏会话列表/文件树不随底栏选择筛选。
+      setNewSessionProject(b.dataset.pk)
+      renderProjSeat()
       refreshHeroProject()
       closeHeroPop()
     })
@@ -21037,7 +19624,14 @@ function setGatewayPorts(p) { gwApproval = p.approval; gwSendPort = p.send; gwMe
       const n = x && (x.n || x.k)
       if (typeof n !== 'string' || !n || seen.has(n)) return
       seen.add(n)
-      out.push({ name: n, desc: x.d || '', enabled: x.en !== 0, scope })
+      // 条目自声明图标（与 chip/工具栏同判据）：项目件带项目 label 取图，全局件走便携根。
+      let ico = ''
+      if (x.icon) {
+        const dir = `.claude/plugins/${x.k || x.n}/`
+        const lab = scope === 'project' ? label : ''
+        ico = iconHtml(x.icon, `/gateway/file?label=${encodeURIComponent(lab)}&path=${encodeURIComponent(dir)}`)
+      }
+      out.push({ name: n, desc: x.d || '', enabled: x.en !== 0, scope, iconHtml: ico || mentionIconHtml('plugin', n) })
     }
     try {
       const proj = label ? await loadProjectPlugins(label) : { plugins: [] }
@@ -21053,7 +19647,7 @@ function setGatewayPorts(p) { gwApproval = p.approval; gwSendPort = p.send; gwMe
   function pluginRowHtml(p, withPlus) {
     return (
       '<button type="button" class="hb-row hb-plugin"' + (withPlus ? ' aria-disabled="true"' : '') + '>' +
-      '<span class="hb-row-ico">' + pluginIcon(p.name) + '</span>' +
+      '<span class="hb-row-ico">' + (p.iconHtml || pluginIcon(p.name)) + '</span>' +
       '<span class="hb-name">' + esc(p.name) + '</span>' +
       (withPlus ? '<span class="hb-plus">' + I.dshPlus + '</span>' : '') +
       '</button>'
@@ -21103,8 +19697,6 @@ function setGatewayPorts(p) { gwApproval = p.approval; gwSendPort = p.send; gwMe
 
   // ---------- 弹层开合 ----------
   function openHero(kind, anchor) {
-    // work 模式项目只读：工作项目只能从侧栏切换，此处不弹选择列表。
-    if (kind === 'project' && inWorkMode()) { refreshHeroProject(); toast('工作项目请在侧栏切换'); return }
     if (heroFor === kind && !heroPop.hidden) { closeHeroPop(); return }
     closeHeroPop()
     heroFor = kind
@@ -21178,18 +19770,16 @@ function setGatewayPorts(p) { gwApproval = p.approval; gwSendPort = p.send; gwMe
       data: { loadMgrData, loadModelsData, ensureWork },
       send: { syncGwSend },
     })
-    setViewportAdapter({ syncStage: stageSync }) // 键盘适配：可视区变矮后重算两层消息流占位/跟随
     setLiveModelHook(applySessionModel) // 实时同步：CLI 上报模型 → 校准输入栏模型 seat
     setLiveEffortHook(applySessionEffort) // 2026-11-06 思考等级同链：实时刷新回程校准本会话档位
-    initViewport() // 键盘弹出适配（visualViewport）：只压缩消息流底界与底栏
     setPanel(false)
     setChar(1) // 启动默认形象
     // 2026-08-30 改定案（用户）：刷新保留当前界面——/session/<hash> 直进恢复，boot 不再把会话路径
     // 重置回首页（2026-08-28「进入/刷新一律默认初始界面」旧定案作废）。刷新瞬间列表未就绪由
     // renderSession 占位「加载中」，WS 验证通过 → hideGate 的 loadSessions().then 恢复链落地重渲。
     renderRecent()
-    // work 模式启动恢复（2026-09-25）：恢复持久化模式/项目/文件 → 绑事件 → 落地；须在 route() 之前，
-    // route 进入 mgr/preview 时会把模式强制切回 chat（视图卡与 work 两栏互斥，见 chat/route.js）。
+    // 启动恢复：恢复持久化项目/文件/开放 tab → 绑事件 → 落地；须在 route() 之前，
+    // 否则开放集兜底会读到尚未赋值的 currentHash。
     // 2026-10-06 根修「work 刷新多出一枚新会话胶囊」：先把真实路由 hash 落地，否则 initWork→applyPanes
     // 的开放集兜底（wkEnsureTab(wkActiveKey())）会读到尚未赋值的 currentHash('') ⇒ 当哨兵 'new' 塞一枚。
     state.currentHash = bootHash()
@@ -21197,7 +19787,7 @@ function setGatewayPorts(p) { gwApproval = p.approval; gwSendPort = p.send; gwMe
     // （registry 不再在自身顶层渲染，避免模块求值期副作用；须在 initWork/route 之前就位）。
     bootRegistry()
     initWork()
-    initSideBrowser() // 侧边浏览器（chat 模式右缘抽屉）：挂载 + inline 卡注册
+    initSideBrowser() // 侧边浏览器（右缘抽屉）：挂载 + inline 卡注册
     initHeroBar() // 新建会话下栏（项目/文件/插件）：只读渲染，空态显示
     route()
     if (GATEWAY) initGateway()

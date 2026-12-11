@@ -8,6 +8,7 @@ import {
   BACKEND_PORT_BASE,
   BACKEND_PORT_MAX,
   backendProcesses,
+  bumpBpEpoch,
   GATEWAY_IDLE_MINUTES,
   gwState,
   persistBackendRegistry,
@@ -69,8 +70,9 @@ export function backendReady(port: number, path: string, timeoutMs = 2000): Prom
   })
 }
 
-async function allocBackendPort(): Promise<number> {
+async function allocBackendPort(exclude?: number, reserved?: Set<number>): Promise<number> {
   for (let p = BACKEND_PORT_BASE; p < BACKEND_PORT_MAX; p++) {
+    if (p === exclude || reserved?.has(p)) continue
     if (await portFree(p)) return p
   }
   return 0
@@ -93,7 +95,7 @@ export function backendProcAlive(p: BackendProc): boolean {
   return !!p.child && p.child.exitCode === null && !p.child.killed
 }
 
-/** 端口实际监听者 pid（绕过启动器 shim；解析失败返回 0） */
+/** 端口实际监听者 pid（netstat；解析失败返回 0） */
 function listenerPidOnPort(port: number): number {
   const out = spawnSync('netstat', ['-ano', '-p', 'TCP'], { encoding: 'utf8', windowsHide: true, timeout: 3000 }).stdout ?? ''
   const m = new RegExp(`^\\s*TCP\\s+\\S+:${port}\\s+\\S+\\s+LISTENING\\s+(\\d+)`, 'm').exec(out)
@@ -114,8 +116,23 @@ function expandBackendCmdArg(arg: string, port: number, previewDir: string): str
 }
 
 async function doSpawnBackend(label: string, cfg: BackendCfg): Promise<BackendProc> {
-  const port = cfg.port > 0 ? cfg.port : await allocBackendPort()
+  // 其它 label 登记过的端口一律不占，避免 Pj3 没在跑时被 Pj15 抢走其端口。
+  const registry = readBackendRegistry()
+  const reserved = new Set(
+    Object.entries(registry)
+      .filter(([l]) => l !== label)
+      .map(([, r]) => r.port)
+      .filter((p) => p > 0),
+  )
+  let port = cfg.port > 0 ? cfg.port : await allocBackendPort(0, reserved)
   if (!port) throw new Error(`backend ${label}: 无可用端口（${BACKEND_PORT_BASE}-${BACKEND_PORT_MAX} 均被占用）`)
+  // 配置端口已被非本 label 的进程占用时不能复用：否则就绪探测会把别人的后端认成自己，换独立空闲端口。
+  if (cfg.port > 0 && !(await portFree(port))) {
+    const fallback = await allocBackendPort(0, reserved)
+    if (!fallback) throw new Error(`backend ${label}: 配置端口 ${port} 被占用且无空闲端口可回落`)
+    console.log(`[gateway] backend ${label}: 配置端口 ${port} 被占用，改用 ${fallback}`)
+    port = fallback
+  }
   const cmd = cfg.cmd.map((a) => expandBackendCmdArg(a, port, cfg.previewDir))
   if (cmd[0] && !isAbsolute(cmd[0]) && /[\\/]/.test(cmd[0])) cmd[0] = resolve(cfg.cwd, cmd[0])
   const logPath = backendLogPath(cfg)
@@ -151,33 +168,38 @@ async function doSpawnBackend(label: string, cfg: BackendCfg): Promise<BackendPr
     }
   })
   let ready = false
-  for (let i = 0; i < 120; i++) {
+  // 单次启动窗口 12s（含冷读/SQLite 恢复）；不重试、不换端口重拉，失败交启动页重试。
+  const readyDeadline = Date.now() + 12_000
+  while (Date.now() < readyDeadline) {
     if (gwState.gatewayStopping || child.exitCode !== null || spawnError) break
-    if (await backendReady(port, cfg.readyPath)) {
+    if (await backendReady(port, cfg.readyPath, 500)) {
       ready = true
       break
     }
-    await new Promise((r) => setTimeout(r, 200))
+    await new Promise((r) => setTimeout(r, 150))
   }
   if (!ready) {
+    const diag = `port=${port} childExit=${child.exitCode} listener=${listenerPidOnPort(port)}`
     try {
       child.kill()
     } catch {
       /* 忽略 */
     }
     if (child.pid) killTree(child.pid)
-    if (spawnError) {
-      try {
-        closeSync(logFd)
-      } catch {
-        /* 忽略 */
-      }
-      throw new Error(`backend ${label}: 启动失败 ${spawnError.message}（cmd: ${cmd.join(' ')}）`)
+    try {
+      closeSync(logFd)
+    } catch {
+      /* 忽略 */
     }
-    throw new Error(`backend ${label}: 端口 ${port} 就绪探测失败（${cfg.readyPath}），详见日志 ${backendLogPath(cfg)}`)
+    if (spawnError) throw new Error(`backend ${label}: 启动失败 ${spawnError.message}（cmd: ${cmd.join(' ')}）`)
+    throw new Error(
+      `backend ${label}: 端口 ${port} 就绪探测失败（${cfg.readyPath}；${diag}），详见日志 ${backendLogPath(cfg)}`,
+    )
   }
   proc.pid = listenerPidOnPort(port) || proc.pid
   backendProcesses.set(label, proc)
+  // 新进程代次：旧 /backend 票立即失效，必须重新换取。
+  bumpBpEpoch(label)
   persistBackendRegistry()
   return proc
 }
@@ -185,23 +207,27 @@ async function doSpawnBackend(label: string, cfg: BackendCfg): Promise<BackendPr
 export async function ensureBackend(label: string, cfg: BackendCfg): Promise<BackendProc> {
   const existing = backendProcesses.get(label)
   if (existing) {
-    if (existing.adopted ? await backendReady(existing.port, cfg.readyPath) : backendProcAlive(existing)) {
+    // 健康 = 单次就绪探测（label→port 是唯一事实，端口能应答即可用）。
+    if (await backendReady(existing.port, cfg.readyPath, 2000)) {
       existing.lastActive = Date.now()
       return existing
     }
     backendProcesses.delete(label)
     persistBackendRegistry()
+    if (existing.pid > 0 && isPidAlive(existing.pid)) killTree(existing.pid)
   }
   const registry = readBackendRegistry()
   const rec = registry[label]
   // 端口已登记给其他项目时不收养，避免把别人的后端当成自己。
   const portOwnedByOther = rec ? Object.entries(registry).some(([l, r]) => l !== label && r.port === rec.port) : false
   if (rec && rec.port > 0 && !portOwnedByOther) {
-    // 登记 pid 可能是启动器 shim（真实监听进程是其子进程），pid 存活不等于端口可服务；以端口就绪为准。
-    if (await backendReady(rec.port, cfg.readyPath)) {
-      const pid = rec.pid > 0 && isPidAlive(rec.pid) ? rec.pid : listenerPidOnPort(rec.port) || rec.pid
+    // 收养 = 端口能应答 ∧ 监听 pid 与登记 pid 一致（探不到 pid 时沿用登记值）。
+    const ready = await backendReady(rec.port, cfg.readyPath, 2000)
+    const listenerPid = ready ? listenerPidOnPort(rec.port) : 0
+    const owned = ready && rec.pid > 0 && (listenerPid === 0 || listenerPid === rec.pid)
+    if (owned) {
       const proc: BackendProc = {
-        pid,
+        pid: rec.pid,
         port: rec.port,
         cfg,
         startedAt: rec.startedAt,
@@ -211,11 +237,13 @@ export async function ensureBackend(label: string, cfg: BackendCfg): Promise<Bac
       }
       backendProcesses.set(label, proc)
       persistBackendRegistry()
-      console.log(
-        `[gateway] backend ${label}: 收养存活进程 pid=${pid} port=${rec.port}（按端口就绪收养，网关重启不重启后端）`,
-      )
+      console.log(`[gateway] backend ${label}: 收养 port=${rec.port} pid=${rec.pid} listener=${listenerPid || '未知'}`)
       return proc
     }
+    console.log(
+      `[gateway] backend ${label}: port=${rec.port} 未就绪或监听者不符（listener=${listenerPid}，登记 pid=${rec.pid}），重启`,
+    )
+    // 清掉登记的旧进程后再起新进程，避免旧 pid 与旧端口残留。
     if (rec.pid > 0 && isPidAlive(rec.pid)) killTree(rec.pid)
   }
   const pending = backendPending.get(label)
@@ -233,6 +261,7 @@ export function killBackend(label: string): void {
   const p = backendProcesses.get(label)
   if (!p) return
   backendProcesses.delete(label)
+  bumpBpEpoch(label)
   try {
     p.child?.kill()
   } catch {
@@ -284,9 +313,15 @@ export function proxyBackendRequest(
   const contentLen = Number(req.headers['content-length']) || -1
   let upReq: ClientRequest | undefined
   let killed = false
+  let gotHeaders = false
+  let headerTimer: ReturnType<typeof setTimeout> | null = null
   const killUpstream = (why: string): void => {
     if (killed) return
     killed = true
+    if (headerTimer) {
+      clearTimeout(headerTimer)
+      headerTimer = null
+    }
     console.log(
       `[gateway] /backend ${label}${rawPath} 转发中止: ${why} (已收 ${receivedBytes}/${contentLen < 0 ? '?' : contentLen} 字节)`,
     )
@@ -306,6 +341,11 @@ export function proxyBackendRequest(
     const thisReq = httpRequest(
       { host: '127.0.0.1', port: proc.port, method: req.method, path: rawPath + rawSearch, headers: upHeaders },
       (upRes) => {
+        gotHeaders = true
+        if (headerTimer) {
+          clearTimeout(headerTimer)
+          headerTimer = null
+        }
         const outHeaders: Record<string, string> = {}
         for (const [k, v] of Object.entries(upRes.headers)) {
           const lk = k.toLowerCase()
@@ -320,6 +360,12 @@ export function proxyBackendRequest(
       },
     )
     upReq = thisReq
+    // 上游 10s 未返回响应头（进程在但不服务/刚重启）：快速 502，不让浏览器挂到 180s。
+    headerTimer = setTimeout(() => {
+      if (gotHeaders || killed || res.destroyed) return
+      killUpstream('上游 10s 未返回响应头')
+      if (!res.headersSent) sendJson(res, 502, { error: 'backend not ready' })
+    }, 10_000)
     req.pipe(thisReq)
     thisReq.on('socket', (s) => {
       s.setTimeout(180_000)

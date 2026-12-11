@@ -86,7 +86,10 @@ export interface BackendProc {
 }
 
 export interface BpSession {
-  labels: Set<string>
+  /** 单票只绑定一个项目 label，cookie Path 也按 label 隔离。 */
+  label: string
+  /** 后端进程代次：进程重启后旧票全部失效。 */
+  epoch: number
   expires: number
 }
 

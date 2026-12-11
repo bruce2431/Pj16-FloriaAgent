@@ -287,6 +287,19 @@ if (bundleWeb.exitCode !== 0) {
   process.exit(bundleWeb.exitCode ?? 1)
 }
 
+// 子代理转录镜像：core/mention-syntax.js 的解析/chip 核心段 → public/browser/.../subagent-render.js。
+// 必须在 gen-web-assets 之前（镜像在 public/ 下，要打进 web-assets）。
+const genMirror = Bun.spawnSync({
+  cmd: [BUN_BIN, 'scripts/gen-subagent-render.ts'],
+  cwd: process.cwd(),
+  stdout: 'inherit',
+  stderr: 'inherit',
+})
+if (genMirror.exitCode !== 0) {
+  console.error('[build] 子代理镜像生成失败（gen-subagent-render），终止构建')
+  process.exit(genMirror.exitCode ?? 1)
+}
+
 // 前端资源打包：把 src/web/public/ → src/web/gateway/web-assets.generated.ts（内置网关 PRIVATE_GATEWAY 内嵌 serve 用）
 // 生成产物会打进 exe，因此每次构建都自动重跑，保证 exe 内前端为最新。
 const genWeb = Bun.spawnSync({

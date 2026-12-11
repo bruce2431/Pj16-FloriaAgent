@@ -8,21 +8,28 @@ import { needToken } from '../engine/gateway.js'
 import { refreshSession, renderSessionBody, stopLiveFoldTimer, bindLiveFoldTimer } from '../engine/live.js'
 import { hashOf, findSession, loadSessions, fetchMessages } from '../engine/sessions.js'
 import { chatArea, sessionCard, messagesEl, inputWrap, state, live } from '../engine/state.js'
-import { esc, toast } from '../core/util.js'
+import { esc, toast, sessionProjLabel } from '../core/util.js'
 import { loadMgrView } from '../core/storage.js'
-import { renderTransient, claimStartTs, syncTurnLive, takeover, clearTakeover, sendSubscribe, renderTaskDock } from '../inputbar/approval.js'
-import { renderProjSeat, closeProjPop } from '../inputbar/commands.js'
-import { renderCtxMeter, renderUsageMeter } from '../inputbar/ctx-meter.js'
+import { renderTransient } from './transient.js'
+import { claimStartTs, syncTurnLive } from './turn-live.js'
+import { clearTakeover } from './takeover.js'
+import { takeover } from './approval-state.js'
+import { sendSubscribe, renderTaskDock } from './task-dock.js'
+import { renderProjSeat, closeHdrPop } from '../inputbar/commands.js'
+import { renderCtxMeter } from '../inputbar/ctx-meter.js'
+import { renderUsageMeter } from './messages/usage.js'
 import { renderSummary } from './summary.js'
 import { closeMentionPop } from '../inputbar/mention.js'
 import { applySessionEffort, applySessionModel, syncSeatToGlobalDefault } from '../inputbar/model-select.js'
 import { gwSend, syncGwSend } from '../inputbar/send.js'
 import { renderMgr } from '../sidebar/mgr.js'
 import { firstSendHash, newWebSession, renderRecent } from '../sidebar/recent.js'
-import { setSbMode, syncWorkTabs, workScopeOk } from '../sidebar/work.js'
-import { clearRailExt, openProjectPreview } from '../feature/preview-frame.js'
+import { applyPanes, syncOpenTabs } from '../sidebar/work.js'
+import { syncSideBrowserScope } from '../feature/side-browser/side-browser-host.js'
+import { clearRailExt } from '../feature/preview-frame.js'
 import { isCardAllowedInContext, openCard, renderMgrTabs } from '../engine/registry.js'
 import { hydrateExtCardId } from '../engine/ext-runtime.js'
+import { cardBus } from '../engine/card-bus.js'
 /* @module chat/route.js */
   // ---------- 路由 ----------
   // 2026-08-28 pushState 路径路由：/session/<全长会话hash>、/manage/<kind>、/project/<label>（project 避开网关
@@ -49,18 +56,12 @@ import { hydrateExtCardId } from '../engine/ext-runtime.js'
   // 会话 hash 归一（全长 / 旧短 hash → 列表内规范 hash；查无原样透传，由 renderSession 显示「不存在」）。
   const resolveSessionHash = (h) => { const s = findSession(h); return s ? hashOf(s) : h }
 
-  // chat 模式顶栏（2026-11-28）：work 顶栏同构条（.wk-topbar + .wk-tb-pill）里只渲当前会话标题
-  // 一枚只读胶囊，不参与任何 tab 开合。标题源 = 会话列表（findSession.title，与侧栏行/work 胶囊同源）；
-  // 列表未就绪或标题缺失回落「未命名会话」。显隐归 CSS（chat 会话态 + 会话卡在槽内），本函数只落内容；
-  // work 模式与无会话（首页）清空。列表刷新（renderRecent）与重命名都会回调本函数保持标题即时。
-  function renderChatTopbar() {
-    const box = $('chat-tb-tabs')
-    if (!box) return
-    if (state.sbMode === 'work' || !state.currentHash) { if (box.innerHTML) box.innerHTML = ''; return }
-    const s = findSession(state.currentHash)
-    const title = (s && s.title) || '未命名会话'
-    const html = `<span class="wk-tb-pill chat-tb-title" title="${esc(title)}"><span class="wk-tb-name">${esc(title)}</span></span>`
-    if (box.innerHTML !== html) box.innerHTML = html
+  // 打开侧栏浏览器里的项目预览页（/project/<label> 的替代落点：主区不再渲染预览卡）。
+  function openProjectInBrowser(label) {
+    if (!label) return
+    const url = '/preview/' + encodeURIComponent(label) + '/'
+    const p = cardBus.callCard({ instanceId: 'floria-side-browser' }, 'open', { url, localName: label })
+    if (p && p.catch) p.catch(() => {})
   }
 
   // 启动期预解析当前路由 hash（唯一调用点 = app.js，须在 initWork 之前）：让 initWork→applyPanes 的
@@ -78,12 +79,8 @@ import { hydrateExtCardId } from '../engine/ext-runtime.js'
     // 入站语境快照（2026-10-15 注册域隔离 Step2）：state.mgr/state.preview 在本函数内会被清空/改写，
     // 而「这张卡在不在域内」必须按**入站时**的语境判——否则 r.mgr 一旦写进 state.mgr，卡就靠自己的
     // id 认领了自己（自授权），隐藏卡再度可由手敲/残留路由打开。快照后立刻被下面清空的两行作废，
-    // 只在此处读一次。sbMode/workProj 一并带上（work 语境口径）。
-    const ctx0 = { mgr: state.mgr, preview: state.preview, sbMode: state.sbMode, workProj: state.workProj }
-    // work 模式与视图卡（管理/预览）互斥（2026-09-25）：work 主区两栏只在会话卡在场时成立，
-    // 进入 mgr/preview 一律强制回 chat 模式（顶部 tab 高亮、#work-panel 显隐、主区 .work 由
-    // applySbMode 一并落地）。反向（work 里点开管理 tab）由 mgr-tabs 点击走 navigate → 命中此处。
-    if ((r.name === 'mgr' || r.name === 'preview') && state.sbMode === 'work') setSbMode('chat')
+    // 只在此处读一次。workProj 一并带上（项目语境口径）。
+    const ctx0 = { mgr: state.mgr, preview: state.preview, workProj: state.workProj }
     // 任何导航（route 被调用）→ 退出管理视图；管理视图只由 mgr-tab 点击直接 renderMgr 进入，不走 route
     state.mgr = null
     state.preview = null
@@ -103,8 +100,10 @@ import { hydrateExtCardId } from '../engine/ext-runtime.js'
     // 未知 hash 原样透传（renderSession 显示「会话不存在」）。
     if (r.name === 'session') r.hash = resolveSessionHash(r.hash)
     state.currentHash = r.name === 'session' ? r.hash : ''
-    renderChatTopbar() // chat 模式：会话标题落顶栏（work 模式空跑清空）
-    syncWorkTabs() // work 模式：把当前路由并入聊天 tab 开放集并重渲顶栏（chat 模式空跑）
+    // 当前会话的项目归属：全局/临时项目会话 = ''（不改变当前项目）。
+    const curSession = r.name === 'session' ? findSession(r.hash) : null
+    state.sessionProject = sessionProjLabel(curSession)
+    syncOpenTabs() // 把当前路由并入聊天 tab 开放集并重渲顶栏
     renderRecent()
     if (r.name === 'home') renderHome()
     // 外部卡（ext:<label>:<id>）先按缓存回填运行时表再渲染卡：EXT 只活在内存里，刷新直进
@@ -116,9 +115,11 @@ import { hydrateExtCardId } from '../engine/ext-runtime.js'
     else if (r.name === 'mgr') {
       hydrateExtCardId(r.mgr)
       if (!isCardAllowedInContext(r.mgr, ctx0)) { navigate('#/'); return }
+      state.wkMainTab = 'chat'
+      applyPanes()
       state.mgr = r.mgr; loadMgrView(); renderMgr()
     }
-    else if (r.name === 'preview') { state.preview = r.label; openProjectPreview(r.label, true) }
+    else if (r.name === 'preview') { openProjectInBrowser(r.label) }
     else renderSession(r.hash)
     // 注册域随语境重算（2026-10-15 注册域隔离）：#mgr-tabs 的 EXT 段只在「当前语境 = EXT 所属项目」
     // （chat 语境 = 预览路由 state.preview / 正在看其 ext 卡 state.mgr）时进表——离开预览后 EXT 内存表
@@ -126,6 +127,7 @@ import { hydrateExtCardId } from '../engine/ext-runtime.js'
     // 须落在 state.mgr / state.preview 定值之后（上面分支），并随后重落高亮（重渲可能重建按钮节点）。
     renderMgrTabs()
     syncMgrTabs()
+    syncSideBrowserScope({ forceShow: r.name === 'preview' }) // 管理卡 / 插件页 / 空态隐藏侧栏浏览器，仅在会话卡与编辑卡共存
   }
 
   // 同步管理 tab 高亮（route/renderRecent 前调用）
@@ -251,7 +253,7 @@ import { hydrateExtCardId } from '../engine/ext-runtime.js'
     renderSummary(null) // 无会话文件快照：隐藏摘要钮
   }
 
-  // 会话卡离场钩子（session-card.js 的 deactivate 契约；registry.openCard 切异卡时调用，preview-card
+  // 会话卡离场钩子（session-card.js 的 deactivate 契约；registry.openCard 切异卡时调用，管理卡
   // 硬进入分支经 registry.deactivateCard('session') 显式调用）——停实时计时 → 拆 stage 占位 →
   // 清全局槽 → 复位 currentHash。**仅此一处合成**：离开会话视图的清单不再散落各入口（三次同根
   // 复发教训：就地补清单必漏下一个入口）。
@@ -260,6 +262,7 @@ import { hydrateExtCardId } from '../engine/ext-runtime.js'
     stageRelease()
     clearSessionSlots()
     state.currentHash = ''
+    state.sessionProject = '' // 与 currentHash 同清：离场后 side-browser 等仍读该槽
   }
 
   function renderHome() {
@@ -267,7 +270,9 @@ import { hydrateExtCardId } from '../engine/ext-runtime.js'
     setTurnLive(false); syncGwSend() // 2026-09-04 打断按钮：离开会话还原发送键
     stageRelease()
     state.currentHash = ''
-    renderChatTopbar() // 首页无会话标题：清空顶栏内容（壳随 .in-session 一并隐藏）
+    state.sessionProject = ''
+    state.wkMainTab = 'chat'
+    applyPanes() // 首页 = 聊天态，文件/插件页让位
     messagesEl.innerHTML = ''
     clearSessionSlots() // 回首页（空态）同样清「当前会话」全局槽（不变量见上）
     setPendingUserMsgs(pendingUserMsgs.filter((p) => p.hash)) // 首页无事务归属：丢弃 hash='' 残留项（防主张气泡飘上空态）
@@ -280,9 +285,6 @@ import { hydrateExtCardId } from '../engine/ext-runtime.js'
   }
 
   function renderSession(hash) {
-    // work 模式不变量（判定点见 sidebar/work.js workScopeOk）：助手栏只显示工作项目的会话——
-    // 直接打开别的项目/全局的会话路径（含刷新恢复）时退回工作项目的新对话空态，与切模式/切项目同一条。
-    if (!workScopeOk(hash)) { navigate('#/'); return }
     stopLiveFoldTimer()
     setTurnLive(false); syncGwSend() // 2026-09-04 打断按钮：切会话先复位，busy 会话由下方 syncTurnLive 按实况恢复
     // 切换会话：丢空态（hash=null）乐观项；各会话 pending 保留（2026-08-29 用户反馈
@@ -309,13 +311,15 @@ import { hydrateExtCardId } from '../engine/ext-runtime.js'
     applySessionEffort(undefined)
     stageRelease()
     clearTakeover() // 切换会话：清掉残留的提问/审批 takeover（输入栏恢复）
-    closeProjPop() // 切换会话：项目选择器弹层一并收起（初始界面专属件）
-    renderProjSeat() // 会话态：工作文件夹标识按当前会话项目重渲（锁定只读）
+    closeHdrPop() // 切换会话：顶栏项目弹层收起
     openCard('session') // 整卡换回会话卡（须先于 flipInput：隐藏卡的矩形为零，FLIP 会退化成硬切）
     flipInput(false) // 输入栏移回会话卡沉底（FLIP 像素级补间）
     const s = findSession(hash)
     state.currentHash = hash
-    renderChatTopbar() // 会话标题落顶栏（route 之外的直接调用入口同样补渲）
+    // sessionProject 已由 route() 按入站 hash 落定（见上），此处不重复派生。
+    renderProjSeat() // 会话态：底栏显示本会话所属项目
+    state.wkMainTab = 'chat'
+    applyPanes() // 会话态 = 聊天页；顶栏随开放集重渲
     sendSubscribe() // 2026-08-30 pending 重放：切会话即订阅 → 网关回放该会话未决审批/提问（补弹交互卡）
     if (!s) {
       // 2026-08-30 刷新直进 /session/<hash>：token 门未过时会话列表未拉（loadSessions 空跑），
@@ -458,7 +462,6 @@ export {
   navigate,
   parseRoute,
   pathFor,
-  renderChatTopbar,
   renderHome,
   renderSession,
   route,

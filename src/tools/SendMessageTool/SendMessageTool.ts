@@ -99,6 +99,12 @@ const inputSchema = lazySchema(() =>
       .describe(
         'Project label where the new session lands (one of the session directory groups with scope=project). Required and only valid when new_session: true.',
       ),
+    title: z
+      .string()
+      .optional()
+      .describe(
+        'Session title for the new session (≤200 chars). Required when new_session: true; only valid when new_session: true.',
+      ),
     model: z
       .string()
       .optional()
@@ -129,6 +135,7 @@ function peerMode(input: Input): SendMode | null {
   const hasNewFields =
     input.new_session !== undefined ||
     input.project !== undefined ||
+    input.title !== undefined ||
     input.model !== undefined
   const to = (input.to ?? '').trim()
   if (!hasNewFields && !SESSION_SID_RE.test(to)) return null
@@ -887,7 +894,7 @@ export const SendMessageTool: Tool<InputSchema, SendMessageToolOutput> =
             }
           }
           const { project, self } = await resolvePeerProject(peer.project, selfSid)
-          const r = await createSessionAndSend(project, input.message, self, peer.model)
+          const r = await createSessionAndSend(project, input.message, self, peer.title, peer.model)
           if (!r.ok) {
             return {
               data: {

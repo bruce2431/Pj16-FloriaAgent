@@ -1,6 +1,7 @@
 // 网关模式（WS 连接/发送状态/连接初始化）（2026-09-10 web-src 模块化切割自 app.js v287；唯一手改处，web/app.js 为生成物）
 
-import { deviceHint, showGate, gatePlayTransition, hideGate } from './auth.js'
+import { showGate, gatePlayTransition, hideGate } from './auth.js'
+import { deviceHint } from '../core/device.js'
 import { inputEl, setConnUp, state } from './state.js'
 import { toast } from '../core/util.js'
 import { cardBus } from './card-bus.js'
@@ -237,12 +238,12 @@ import { noteWsOpen, noteWsClosed } from './live-connection.js'
 
 
 /* @module engine/gateway.js #2 */
-  function setConn(on, label) {
+  function setConn(on) {
     setConnUp(!!on) // 2026-09-07 运行态计时行「连接中断」标注的数据源
-    const b = $('floria-conn')
+    const b = $('hdr-proj-seat')
     if (!b) return
-    // 浅灰小字紧跟 Floria 品牌名后；on/off 仅控制文案（已连接/未连接/连接中…），颜色统一浅灰
-    b.textContent = label || (on ? '已连接' : '未连接')
+    // 连接状态只由左上角项目名颜色表达：未连接灰、已连接白（样式见 .hdr-proj-seat.conn-on）。
+    b.classList.toggle('conn-on', !!on)
   }
 
 
@@ -331,7 +332,15 @@ import { noteWsOpen, noteWsClosed } from './live-connection.js'
         // 卡片公开 API（2026-10-11）agent→卡：网关 POST /gateway/card-call 下行至此 → 总线查帧表、
         // 翻成卡的 `<ns>-cmd`，ack 由总线经 card-result 原路回网关。本件只做收发，不懂卡。
         cardBus.handleGatewayCall(msg)
-      } else if (msg.type === 'status') gwApproval.addSystem(msg.state)
+      } else if (msg.type === 'status') {
+        // 2026-12-11 投递状态必须可见：addSystem 按 2026-08-28 定案不插聊天流，
+        // 此前 status 帧（消息未注入/暂存/恢复中）被整体吞掉。失败与暂存走 toast；
+        // level=info 的订阅类状态维持静默接口。
+        if (msg.state) {
+          if (msg.level === 'info') gwApproval.addSystem(msg.state)
+          else toast(msg.state)
+        }
+      }
     }
   }
 
@@ -344,7 +353,7 @@ import { noteWsOpen, noteWsClosed } from './live-connection.js'
 /* @module engine/gateway.js #4 */
   function initGateway() {
     gatewayCss()
-    // 连接状态徽章已改为 Floria 品牌名后的浅灰小字（index.html #floria-conn），不再动态建 #conn-badge。
+    // 连接状态不再显示为文字：左上角项目名颜色即状态（setConn 切 .conn-on）。
     // 空态图标不隐藏：进会话时的隐藏由 #chat-area.in-session 的 CSS 承担，
     // 永久 display:none 会让首页图标只在网关检测完成前瞬间可见、刷新即消失。
     // 输入区启用/占位/输入监听已随 CM6 接管归 composer-cm.js（updateListener 汇流 syncGwSend + onInputMention）

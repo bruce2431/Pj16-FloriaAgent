@@ -23,11 +23,13 @@
 #side-browser.dsb-host[hidden] { display: none !important; }
 
 /* 展开态：会话卡让出右侧列（面板宽 + 右缘 2px + 4px 缝）；插件管理卡在场时浏览器不显示也不缩卡。 */
-#chat-area.has-browser:not(:has(#plugins-card:not([hidden]))) > #session-card {
+#chat-area.has-browser:not(:has(#plugins-card:not([hidden]))) > #session-card,
+#chat-area.has-browser > #work-editor {
   margin-right: calc(var(--dsb-width, 460px) + 6px);
   transition: margin-right 0.2s cubic-bezier(0.22, 0.61, 0.36, 1);
 }
-#chat-area.dsb-resizing > #session-card { transition: none; }
+#chat-area.dsb-resizing > #session-card,
+#chat-area.dsb-resizing > #work-editor { transition: none; }
 #chat-area.dsb-resizing,
 #chat-area.dsb-resizing * { cursor: col-resize !important; user-select: none !important; }
 
@@ -44,7 +46,8 @@
   max-width: none;
   border-radius: 0;
 }
-#chat-area.dsb-fullscreen > #session-card { margin-right: 0 !important; }
+#chat-area.dsb-fullscreen > #session-card,
+#chat-area.dsb-fullscreen > #work-editor { margin-right: 0 !important; }
 .dsb-divider[hidden] { display: none; }
 
 .dsb-pane {
@@ -485,7 +488,8 @@
 
 /* 窄屏：面板改为覆盖右缘，不再压缩会话卡。 */
 @media (max-width: 720px) {
-  #chat-area.has-browser > #session-card { margin-right: 0; }
+  #chat-area.has-browser > #session-card,
+  #chat-area.has-browser > #work-editor { margin-right: 0; }
   #side-browser.dsb-host { max-width: calc(100% - 8px); }
   #side-browser.dsb-host.dsb-full { max-width: none; }
 }

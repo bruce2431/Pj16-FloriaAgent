@@ -1,18 +1,20 @@
 // 侧栏 recent + 行操作（标题展开/内嵌菜单/归档/关闭/重命名）（2026-09-10 web-src 模块化切割自 app.js v287；唯一手改处，web/app.js 为生成物）
 
-import { route, navigate, renderChatTopbar, renderSession } from '../chat/route.js'
-import { deviceHint } from '../engine/auth.js'
+import { route, navigate, renderSession } from '../chat/route.js'
 import { gws, needToken, apiUrl } from '../engine/gateway.js'
 import { I } from '../core/icons.js'
 import { refreshList, refreshSession } from '../engine/live.js'
 import { hashOf } from '../engine/sessions.js'
-import { bodyEl, sidebar, bubblePop, recentLabel, modeTabsEl, state, ALL } from '../engine/state.js'
+import { bodyEl, sidebar, bubblePop, modeTabsEl, state, ALL } from '../engine/state.js'
 import { esc, toast, isMobile, sessionProjLabel } from '../core/util.js'
+import { viewportBottom } from '../core/device.js'
+import { popLayer } from '../core/pop-layer.js'
 import { applyPanelOpen } from '../engine/panel.js'
 import { savePins, saveWork } from '../core/storage.js'
 import { gwSend } from '../inputbar/send.js'
 import { renderBubble, renderSearch } from './bubble-search.js'
 import { renderList, renderProject } from './mgr.js'
+import { applyPanes, renderTopbar, syncOpenTabs } from './work.js'
 /* @module sidebar/recent.js */
   // ---------- 侧栏 ----------
   // 开合唯一入口。opt.pin 只在打开时有意义：钉住 = 鼠标移出侧栏不自动收（汉堡/抽屉把手点击），
@@ -22,7 +24,6 @@ import { renderList, renderProject } from './mgr.js'
     applyPanelOpen(open, !!(opt && opt.pin)) // 状态落地唯一核（engine/panel.js）：钉住态 + 可见态 + #sidebar.open + 调宽复位
     // 展开/折叠侧栏时关闭相关弹层
     bubblePop.classList.remove('show')
-    $('organize-pop').classList.remove('show')
     if (!open) { closeRowMenu(); peekClear() } // 不变量：侧栏收起 ⇒ 挂在它里面的行浮窗/延展层一并收
     // （2026-10-14 待办 5：视图浮层退役，原 syncPaneRows 行状态链删除）
   }
@@ -79,7 +80,7 @@ import { renderList, renderProject } from './mgr.js'
       ? state.wkPins.filter((h) => h !== hash)
       : state.wkPins.concat(hash)
     savePins()
-    renderWorkBody() // 列表唯一渲染出口（work-files.js）：重排 + 图钉标记一次落地
+    renderRecent() // 最近列表唯一渲染出口：重排 + 图钉标记一次落地
     toast(isPinned(hash) ? '已置顶' : '已取消置顶')
   }
 
@@ -91,6 +92,8 @@ import { renderList, renderProject } from './mgr.js'
     // 平铺时项目会话混在根会话里，用短编号（Pj16）标识所属项目；项目文件夹视图已有文件夹名，不重复显示。
     // 临时项目（根级时间戳任务区）的会话按全局根对待，不出项目标签（sessionProjLabel 归一）。
     const pl = sessionProjLabel(s)
+    // 项目标签仅标识所属项目（2026-12-08 用户定案）：筛选只由左上角项目选择器触发，
+    // 侧栏选会话（含标签所在行）不改筛选。
     const projTag = showProj && pl
       ? `<span class="w-tag" title="${esc(pl)}">${esc(projIdOf(pl))}</span>` : ''
     // 2026-09-26 行操作入口 = 右键（桌面）/ 长按（触屏）唤出浮窗，三点按钮已删除（见 openRowMenu）
@@ -101,15 +104,8 @@ import { renderList, renderProject } from './mgr.js'
       <span class="dot${dotCls}"></span><span class="title">${esc(s.title)}</span>${projTag}${pinIco}</button>`
   }
 
-  // ---------- 真触屏判定（2026-09-05）：iPadOS Safari 桌面模式报 hover:hover+pointer:fine（与 macOS
-  // 全同），CSS @media 骗不过 → 「hover 才显」规则（folder-add 等）在 iPad 上生效，
-  // 触发 iOS「hover 改变布局 → 首击只应用 hover 吞 click」双击（笔按钮实测首击选中二击才跳转）。
-  // 判定 = hover:none（手机）或 MacIntel+多点触控（iPad，与 deviceHint 同式）→ body.touch，
-  // CSS 对触屏恒显这些元素（见 styles.css body.touch 段），hover 展开同步禁用。
-  const IS_TOUCH_DEVICE =
-    matchMedia('(hover: none)').matches ||
-    (navigator.platform === 'MacIntel' && navigator.maxTouchPoints > 1)
-  if (IS_TOUCH_DEVICE) document.body.classList.add('touch')
+  // 真触屏判定（IS_TOUCH_DEVICE / body.touch）见 core/device.js：iPad 桌面模式谎报 hover:hover，
+  // CSS @media 骗不过，须由 body.touch 恒显「hover 才显」元素。
 
   // ---------- 行标题展开：桌面横向延展 / 触屏长按换行（2026-10-21）----------
   // 桌面 hover = body 下挂一份 fixed 克隆（.row-peek，pointer-events:none）：真实行始终留在列表流中，
@@ -157,7 +153,7 @@ import { renderList, renderProject } from './mgr.js'
     }
     c.style.minWidth = Math.round(r.width) + 'px'
     c.style.maxWidth = Math.max(120, window.innerWidth - r.left - 8) + 'px'
-    document.body.appendChild(c)
+    popLayer().appendChild(c)
     peekEl = c
     peekSrc = el
   }
@@ -228,34 +224,26 @@ import { renderList, renderProject } from './mgr.js'
     expandBindRoot(expandRoot || bodyEl)
   }
 
-  // ---------- 会话行协议（2026-10-15 统一 Chat/Work 会话行生命周期）----------
-  // `.sess-item` 在 chat 侧栏（#recent-body / 项目管理卡列表）与 work 下沉区（#wk-body 里的 .wk-chats）
-  // 各渲一份，**行 HTML 本来就是同一份实现（itemHtml）**——行为也必须同源。回归根因：work 侧只在
-  // #wk-body 容器上委托了一段「改 wkMainTab/wkAssist + navigate」，既没接本文件的点击语义（reLiftHash
-  // 恢复展开 / 移动端收侧栏），也没接 hover 展开 ⇒ 同一行两模式表现分叉（展开不一致 / 选中滞后 / 点了
-  // 像没反应）。协议两个出口，谁拥有行谁接线：
+  // ---------- 会话行协议 ----------
+  // `.sess-item` 在「最近」列表与项目列表各渲一份，**行 HTML 本来就是同一份实现（itemHtml）**——行为
+  // 也必须同源。协议两个出口，谁拥有行谁接线：
   //   activateSession(hash, { source })  —— 会话激活唯一口
   //   bindSessionRows(root, { source })  —— 行行为唯一接线口（点击 → activateSession + hover 展开）
   // 接线点 = 行节点**新建后**（innerHTML 重写分支里）：chat 侧 renderList/renderProject（mgr.js）/
-  // work 侧 renderWorkBody（work-files.js）。
+  // 文件分区的 renderFileSection（work-files.js）。
 
-  // 会话激活唯一口。source='work' 才落 work 页面态（顶栏胶囊 + 聊天栏顶上来）——那是「在下沉区点行」
-  // 的语义；chat 侧栏点行不该改 work 布局。导航 / 移动端收侧栏两模式一致。
-  function activateSession(hash, opts = {}) {
+  // 会话激活唯一口：点会话 = 顶栏占一枚胶囊 + 聊天态顶上来。导航 / 移动端收侧栏同链。
+  function activateSession(hash) {
     if (!hash) return
-    if (opts.source === 'work') {
-      wkEnsureTab(hash) // 显式打开一个会话 = 顶栏占一枚胶囊
-      // 点会话 = 明确要看这个会话：聊天 tab 顶上来（否则文件 tab 占着格，看着像「点了没反应」）
-      state.wkMainTab = 'chat'
-      state.wkAssist = true
-      state.wkAssistMode = 'side'
-    }
+    wkEnsureTab(hash)
+    state.wkMainTab = 'chat'
     // 已在该会话内：不 navigate（route→ 重建整列换节点，展开态随旧节点消亡，需按 hash 恢复）
     if (hash !== state.currentHash) {
       reLiftHash = hash // 重建后恢复被点行展开（新节点 :hover 不恢复）
       navigate('#/' + encodeURIComponent(hash))
     }
-    if (opts.source === 'work') { applyPanes(); saveWork() } // 新胶囊 + active 落地
+    applyPanes() // 新胶囊 + active 落地
+    saveWork()
     if (isMobile()) setPanel(false)
   }
 
@@ -263,6 +251,7 @@ import { renderList, renderProject } from './mgr.js'
   // 多份监听。opts.root = 行所在滚动容器（滚轮关闭行浮窗的监听挂它）；缺省 #recent-body。
   function bindSessionRows(root, opts = {}) {
     if (!root) return
+    // 行点击唯一去向 = 进入该会话；不改当前项目（筛选只由左上角项目选择器触发）。
     root.querySelectorAll('.sess-item').forEach((b) =>
       b.addEventListener('click', () => activateSession(b.dataset.hash, opts)))
     bindSessExpand(root, opts.root || bodyEl)
@@ -309,11 +298,10 @@ import { renderList, renderProject } from './mgr.js'
           `${it.icon || ''}<span>${esc(it.label)}</span></button>`,
       )
       .join('')
-    // 宿主恒为 document.body（2026-11-30）：#sidebar 自带 stacking context（position+z-index），
-    // 菜单挂其内时 z-index 只在侧栏内生效，永远压不过 body 上的行浮起克隆 .row-peek ⇒ 改为同层比较
-    // （.row-menu-pop z-index 90 > .row-peek 70）。指针离开侧栏时由上方 mouseleave 监听看 rowMenuPop
-    // 跳过收起，悬停/点击菜单不再连带关侧栏。
-    const host = document.body
+    // 宿主恒为弹窗层 #pop-layer（2026-12-10 用户定案：全部浮动弹层集中一层，次高层）。
+    // 不再挂 #sidebar：侧栏自带 stacking context（position+z-index），菜单挂其内会被封在侧栏层内。
+    // 指针离开侧栏时由上方 mouseleave 监听看 rowMenuPop 跳过收起，悬停/点击菜单不再连带关侧栏。
+    const host = popLayer()
     host.appendChild(pop)
     // 期望落点 = 行左下（长按）/ 指针右下（右键），越界翻折回视口内
     const r = rowEl ? rowEl.getBoundingClientRect() : null
@@ -322,8 +310,7 @@ import { renderList, renderProject } from './mgr.js'
     const w = pop.offsetWidth
     const h = pop.offsetHeight
     // 越界下限取**可视**视口底（键盘上沿）：innerHeight 是布局视口，键盘在场不缩，按它 clamp 会落进键盘后。
-    const vv = window.visualViewport
-    const viewBottom = vv ? vv.offsetTop + vv.height : window.innerHeight
+    const viewBottom = viewportBottom()
     lx = Math.max(8, Math.min(lx, window.innerWidth - w - 8))
     ly = Math.max(8, Math.min(ly, viewBottom - h - 8))
     pop.style.left = Math.round(lx) + 'px'
@@ -357,7 +344,7 @@ import { renderList, renderProject } from './mgr.js'
     if (rowMenuTouch) peekClear() // 长按的延展与浮窗同生同灭（桌面 hover 克隆仍由 mouseleave 管理）
   }
   // 列表重建后恢复：浮窗锚定的旧节点已被换掉（innerHTML 重渲），按 (行源, 行标识) 找新节点补展开。
-  // 由各列表的渲染出口在重渲后调用（recent.js renderRecent / work.js renderWorkBody）。
+  // 由各列表的渲染出口在重渲后调用（recent.js renderRecent / work-files.js renderFileSection）。
   function reliftRowMenu() {
     if (!rowMenuPop || !rowMenuTouch || !rowMenuSrc || rowMenuKey == null) return
     const el = [...document.querySelectorAll(rowMenuSrc.sel)].find((x) => rowMenuSrc.key(x) === rowMenuKey)
@@ -462,7 +449,8 @@ import { renderList, renderProject } from './mgr.js'
   registerRowMenu({
     sel: '.sess-item',
     key: (el) => el.dataset.hash || null,
-    ...sessionRowMenuSpec((el) => el.dataset.hash, (el) => !!el.closest('#wk-body')),
+    // 置顶只属于侧栏会话行（含项目列表）；顶栏会话 tab 的弹窗不提供置顶。
+    ...sessionRowMenuSpec((el) => el.dataset.hash, (el) => !el.closest('#chat-tb-tabs')),
   })
 
   // ---------- 关闭会话（2026-09-04 三点浮窗新增：语义 = CLI 两次 Ctrl+C）----------
@@ -671,7 +659,6 @@ import { renderList, renderProject } from './mgr.js'
     const prevTop = bodyEl.scrollTop
     bodyEl.innerHTML = ''
     modeTabsEl.classList.toggle('hidden', state.mode !== 'project')
-    recentLabel.textContent = state.mode === 'list' ? '最近' : '最近对话'
     if (state.mode === 'list') renderList()
     else renderProject()
     bodyEl.querySelectorAll('.sess-item, .folder').forEach((el) => {
@@ -687,11 +674,11 @@ import { renderList, renderProject } from './mgr.js'
     reliftAfterRebuild(bodyEl, prevExpand)
     renderBubble()
     renderSearch()
-    renderChatTopbar() // 列表每拍刷新：chat 顶栏标题跟会话列表同源对账（重命名/自动标题即时跟上）
+    renderTopbar() // 列表每拍刷新：顶栏胶囊标题跟会话列表同源对账（重命名/自动标题即时跟上）
   }
 
-  // 列表重建后的统一恢复出口（chat 侧栏 renderRecent / work 下沉区 renderWorkBody 共用；root = 该列表
-  // 的滚动容器，prevExpand = 重建前的展开快照，仅 chat 侧提供）。四条线索：
+  // 列表重建后的统一恢复出口（recent.js renderRecent / work-files.js renderFileSection 共用；root = 该
+  // 列表的滚动容器，prevExpand = 重建前的展开快照，仅「最近」提供）。四条线索：
   // ① 触屏长按菜单开着 → 按菜单行标识重新展开（浮窗挂 body 下不受重建影响，行节点需重挂）；
   // ② 触屏点击钉住的延展（peekPin）→ 按 (sel, dataset 键, 值) 找回新节点重开克隆（点击先于 click 导航，
   //    旧节点在重建时已脱离文档，不能在 click 里补）；
@@ -728,7 +715,6 @@ import { renderList, renderProject } from './mgr.js'
 export function setFirstSendHash(v) { firstSendHash = v }
 
 export {
-  IS_TOUCH_DEVICE,
   activateSession,
   bindRowPeek,
   bindSessionRows,

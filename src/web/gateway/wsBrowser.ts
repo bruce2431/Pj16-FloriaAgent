@@ -182,9 +182,9 @@ export function handleWsMessage(ws: WebSocket, raw: string): void {
       const p = webSessions.get(sid)
       if (p) {
         p.clients.add(ws)
-        ws.send(JSON.stringify({ type: 'status', state: '已订阅会话实时流' }))
+        ws.send(JSON.stringify({ type: 'status', state: '已订阅会话实时流', level: 'info' }))
       } else {
-        ws.send(JSON.stringify({ type: 'status', state: 'web 会话进程未运行，未订阅' }))
+        ws.send(JSON.stringify({ type: 'status', state: 'web 会话进程未运行，未订阅', level: 'info' }))
       }
       pendingApprovalsReplay(ws, sid)
       break

@@ -72,25 +72,28 @@ export function resolveSessionTargetBySid(
  */
 export type SendMode =
   | { kind: 'existing'; to: string }
-  | { kind: 'new'; project: string; model?: string }
+  | { kind: 'new'; project: string; title: string; model?: string }
   | { kind: 'invalid'; error: string }
 
 export function resolveSendMode(input: {
   to?: string
   new_session?: boolean
   project?: string
+  /** 新会话标题。new_session 形态必填，直接作为新会话的 custom-title 落盘。 */
+  title?: string
   /** 2026-10-13（待办 14）：新会话指定模型（池内全名）。仅 new_session 形态有效；
    *  是否 ∈ 凭据池由调用方校验（本模块保持纯函数、零 import），此处只做形状归属判定。 */
   model?: string
 }): SendMode {
   const to = (input.to ?? '').trim()
   const project = (input.project ?? '').trim()
+  const title = (input.title ?? '').trim()
   const model = (input.model ?? '').trim()
   if (input.new_session === true) {
     if (to) {
       return {
         kind: 'invalid',
-        error: 'new_session 与 to 互斥：新会话尚无目标可寻址，请只填 new_session + project',
+        error: 'new_session 与 to 互斥：新会话尚无目标可寻址，请只填 new_session + project + title',
       }
     }
     if (!project) {
@@ -99,12 +102,30 @@ export function resolveSendMode(input: {
         error: 'new_session 必须指定 project（新会话落在哪个项目）',
       }
     }
-    return { kind: 'new', project, ...(model ? { model } : {}) }
+    if (!title) {
+      return {
+        kind: 'invalid',
+        error: 'new_session 必须指定 title（新会话标题）',
+      }
+    }
+    if (title.length > 200) {
+      return {
+        kind: 'invalid',
+        error: `title 过长（${title.length} > 200 字符）`,
+      }
+    }
+    return { kind: 'new', project, title, ...(model ? { model } : {}) }
   }
   if (project) {
     return {
       kind: 'invalid',
       error: 'project 仅在 new_session: true 时有效（发给已有会话请用 to 寻址）',
+    }
+  }
+  if (title) {
+    return {
+      kind: 'invalid',
+      error: 'title 仅在 new_session: true 时有效',
     }
   }
   if (model) {

@@ -112,6 +112,100 @@
   function unescapeMentionPath(p) {
     return String(p == null ? '' : p).replace(/\\(.)/g, '$1')
   }
+  // @mirror:ref-begin generated（由 scripts/gen-subagent-render.ts 从 core/mention-syntax.js 生成，勿手改）
+  const REF_SCHEME = 'floria:'
+  let refIconResolver = null
+  function setRefIconResolver(fn) { refIconResolver = typeof fn === 'function' ? fn : null }
+  function customRefIcon(kind, name) {
+    if (!refIconResolver) return ''
+    try { return refIconResolver(kind, name) || '' } catch (_) { return '' }
+  }
+  function unescapeMdLabel(s) {
+    return String(s == null ? '' : s).replace(/\\(.)/g, '$1')
+  }
+  function decPath(p) {
+    return String(p == null ? '' : p).split('/').map((s) => {
+      try { return decodeURIComponent(s) } catch (_) { return s }
+    }).join('/')
+  }
+  function parseRefUrl(url) {
+    const u = String(url == null ? '' : url)
+    if (!u.startsWith(REF_SCHEME)) return null
+    const rest = u.slice(REF_SCHEME.length)
+    const qi = rest.indexOf('?')
+    const head = qi >= 0 ? rest.slice(0, qi) : rest
+    const qs = qi >= 0 ? rest.slice(qi + 1) : ''
+    let q = null
+    try { q = new URLSearchParams(qs) } catch (_) { q = null }
+    const seg = head.split('/')
+    const kind = seg[0]
+    if (kind === 'session') return { kind: 'session', sid: decPath(seg.slice(1).join('/')) }
+    if (kind === 'plugin') return { kind: 'plugin', name: decPath(seg.slice(1).join('/')) }
+    if (kind === 'skill') return { kind: 'skill', name: decPath(seg.slice(1).join('/')) }
+    if (kind === 'dir') return { kind: 'dir', path: decPath(seg.slice(1).join('/')) }
+    if (kind === 'pj15') {
+      return {
+        kind: 'pj15',
+        ref: decPath(seg[1] || '') + '/' + decPath(seg[2] || ''),
+        ekind: (q && q.get('kind')) || 'file',
+        path: (q && q.get('path')) || '',
+        title: (q && q.get('title')) || '',
+      }
+    }
+    if (kind === 'quote' && seg[1] === 'reply') {
+      return {
+        kind: 'quote', qkind: 'reply', idx: Number(seg[2]) || 0,
+        title: (q && q.get('title')) || '', body: (q && q.get('body')) || '',
+      }
+    }
+    if (kind === 'quote' && seg[1] === 'pdf') {
+      return {
+        kind: 'quote', qkind: 'pdf', path: decPath(seg.slice(2).join('/')),
+        p0: Number(q && q.get('p0')) || 0,
+        p1: Number(q && q.get('p1')) || 0,
+        body: (q && q.get('body')) || '',
+      }
+    }
+    return null
+  }
+  function refChipHtml(url, text) {
+    const r = parseRefUrl(url)
+    if (!r) return ''
+    const shown = collapse(unescapeMdLabel(text))
+    if (r.kind === 'session') {
+      const label = shown || '未命名会话'
+      return `<span class="mention-chip m-session" data-mjump="session" data-msid="${esc(r.sid)}" title="${label}"><span class="mc-ic">${MENTION_SESSION_ICON}</span><span class="mc-t">${label}</span></span>`
+    }
+    if (r.kind === 'plugin' || r.kind === 'skill') {
+      const icon = customRefIcon(r.kind, r.name) || (r.kind === 'skill' ? I.dshSkill : I.dshPlugin)
+      const label = shown || esc(r.name)
+      return `<span class="mention-chip m-plugin" data-mjump="plugin" data-mname="${esc(r.name)}" title="${label}"><span class="mc-ic">${icon}</span><span class="mc-t">${label}</span></span>`
+    }
+    if (r.kind === 'dir') {
+      const label = shown || esc(String(r.path).split('/').pop())
+      return `<span class="mention-chip m-path" data-mjump="path" data-mname="${esc(r.path)}" data-mptype="dir" title="${esc(r.path)}"><span class="mc-ic">${I.dshFolder}</span><span class="mc-t">${label}</span></span>`
+    }
+    if (r.kind === 'pj15') {
+      const label = shown || esc(r.title || String(r.path || r.ref).split('/').pop())
+      const icon = r.ekind === 'dir' ? I.dshFolder : fileIcon(r.path || r.ref)
+      return `<span class="mention-chip m-path m-pj15" data-pj15="${esc(r.ref)}" title="${esc(r.path || r.ref)}"><span class="mc-ic">${icon}</span><span class="mc-t">${label}</span></span>`
+    }
+    if (r.kind === 'quote' && r.qkind === 'reply') {
+      const where = `引用自「${r.title || '本会话'}」· 第 ${r.idx} 条回复`
+      const body = esc(String(r.body || '').replace(/\s+/g, ' ').trim())
+      return `<span class="mention-chip m-ref${body ? ' m-quote' : ''}" data-qjump="reply" data-qidx="${r.idx}" title="${esc(where)}（点击跳转）"><span class="mc-ic">${MENTION_SESSION_ICON}</span><span class="mc-t">${body || esc(where)}</span></span>`
+    }
+    if (r.kind === 'quote' && r.qkind === 'pdf') {
+      const name = String(r.path || '').split('/').pop()
+      const pages = r.p0 ? ' · 第 ' + r.p0 + (r.p1 && r.p1 !== r.p0 ? '-' + r.p1 : '') + ' 页' : ''
+      const where = `引用自 ${name}${pages}`
+      const body = esc(String(r.body || '').replace(/\s+/g, ' ').trim())
+      return `<span class="mention-chip m-ref${body ? ' m-quote' : ''}" data-qjump="file" data-qpath="${esc(r.path)}" data-ql0="${r.p0 || ''}" title="${esc(where)}"><span class="mc-ic">${fileIcon(r.path)}</span><span class="mc-t">${body || esc(where)}</span></span>`
+    }
+    return ''
+  }
+  function collapse(s) { return String(s == null ? '' : s).replace(/\s+/g, ' ').trim() }
+  // @mirror:ref-end generated
   function mentionChipHtml(kind, name, ptype) {
     if (kind === 'path') {
       const full = unescapeMentionPath(name)
@@ -194,13 +288,16 @@
       // 子代理转录里 AI 生成图代号无法可靠解析项目根，保留原文
       return `![${alt}](${code})`
     })
-    s = s.replace(/\[([^\]]+)\]\(([^)\s]+)\)/g, (_, t, u) => {
+    s = s.replace(/\[((?:\\.|[^\]\\])+)\]\(((?:\\.|[^)\s])+)\)/g, (_, t, u) => {
       if (MD_ATT_CODE.test(u)) {
         const ph = /^\u0000(\d+)\u0000$/.exec(t)
         const raw = ph ? (codes[+ph[1]] || '') : t
         const label = CM.attLinkLabel ? CM.attLinkLabel(raw, u) : raw
-        return `<span class="mention-chip m-path m-att" title="${u}"><span class="mc-ic">${fileIcon(u)}</span><span class="mc-t">${label}</span></span>`
+        let shown = u
+        try { shown = decodeURI(u) } catch (_) { /* 非法编码原样 */ }
+        return `<span class="mention-chip m-path m-att" title="${shown}"><span class="mc-ic">${fileIcon(u)}</span><span class="mc-t">${label}</span></span>`
       }
+      if (parseRefUrl(u)) return refChipHtml(u, t)
       const fl = CM.parseFileLink ? CM.parseFileLink(u) : null
       if (fl) {
         const ph = /^\u0000(\d+)\u0000$/.exec(t)
@@ -212,12 +309,7 @@
       return MD_LINK_OK(u) ? `<a href="${u}" target="_blank" rel="noopener">${linkGlyph(u)}${t}</a>` : t
     })
     s = s.replace(/(^|[\s(])(https?:\/\/[^\s<)]+)/g, (_, p, u) => p + `<a href="${u}" target="_blank" rel="noopener">${linkGlyph(u)}${u}</a>`)
-    s = s.replace(MENTION_PLUGIN_RE, (_, n) => mentionChipHtml('plugin', n))
-      .replace(MENTION_SESSION_RE, (_, n) => mentionChipHtml('session', n))
-      .replace(MENTION_PATH_RE, (_, t, p) => mentionChipHtml('path', p, t === '目录' ? 'dir' : 'file'))
-      .replace(QUOTE_REF_RE, (_, p, a, b) => quoteRefChipHtml(p, a, b))
-      .replace(QUOTE_REPLY_RE, (_, i, t, b) => quoteReplyChipHtml(i, t, b))
-      .replace(QUOTE_PDF_RE, (_, p, a, b, q) => quotePdfChipHtml(p, a, b, q))
+    // 旧令牌彻底废弃：不再解析，按普通文本呈现。
     s = s.replace(/\u0000(\d+)\u0000/g, (_, i) => `<code>${codes[+i]}</code>`)
     return restoreMath(s)
   }

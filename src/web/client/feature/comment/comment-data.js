@@ -30,9 +30,8 @@ import { toast } from '../../core/util.js'
   function cmtHookOpenFile(path, id) { if (cmtOpenFile) cmtOpenFile(path, id) }
   function cmtHookEnsurePane() { if (cmtEnsurePane) cmtEnsurePane() }
 
-  // 渲染同步：面板 + 原文标记（work.js 阅读态按 cmtRangesFor 打标的唯一重绘入口）
+  // 原文标记同步（编辑器按 cmtRangesFor 打标的唯一重绘入口；评论面板已随单外壳移除）
   function cmtAfterChange() {
-    cmtRender()
     if (cmtRefreshMarks) cmtRefreshMarks()
   }
 
@@ -82,7 +81,6 @@ import { toast } from '../../core/util.js'
     }
     cmtLoading = true
     cmtErr = ''
-    cmtRender()
     try {
       const res = await fetch(apiUrl('/gateway/comments?label=' + encodeURIComponent(proj)))
       const data = await res.json().catch(() => ({}))
@@ -103,7 +101,6 @@ import { toast } from '../../core/util.js'
   async function cmtLoad(proj) {
     if (!proj) {
       cmtInvalidate()
-      cmtRender()
       return
     }
     if (cmtLoaded && proj === cmtProj) return

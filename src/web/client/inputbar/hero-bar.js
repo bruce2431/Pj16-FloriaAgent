@@ -1,50 +1,38 @@
-// 新建会话下栏（2026-12-05，用户参考 ChatGPT Work）：输入卡下方三个入口——
-// 选择项目 / 文件 / 插件。会话态隐藏（#input-wrap.docked），只在 #empty-hint 空态出现。
-// 本阶段只读渲染：项目选择复用 state.newProject 语义；文件列历史 .claude/file-cache
-// （GET /gateway/fs 只读列举，字节走 /gateway/file-cache/<会话>/<名>?sid=）；
-// 插件按目录 .disabled 标记（/gateway/plugins 的 en 字段）分「已启用」与「连接插件」两栏。
-// 不接挂载、启停、新建项目等动作，点击项仅渲染。
+// 新建会话下栏（2026-12-05）：输入卡下方三个入口——选择项目 / 文件 / 插件。
+// 会话态隐藏（#input-wrap.docked），只在 #empty-hint 空态出现。项目入口 = 当前项目（与侧栏同步）。
 import { I } from '../core/icons.js'
+import { iconHtml } from '../core/icon-spec.js'
+import { mentionIconHtml } from '../feature/mention-icons.js'
 import { apiUrl } from '../engine/gateway.js'
-import { state, ALL } from '../engine/state.js'
-import { esc, toast, newSessionProject } from '../core/util.js'
+import { esc, toast, newSessionProject, setNewSessionProject, sortedProjects } from '../core/util.js'
 import { loadMgrData, loadProjectPlugins } from '../sidebar/mgr-data.js'
+import { popLayer } from '../core/pop-layer.js'
 /* @module inputbar/hero-bar.js */
 
   const heroBar = $('hero-bar')
   const HERO_TABS = [...heroBar.querySelectorAll('[data-hb]')]
   const projTab = HERO_TABS.find((b) => b.dataset.hb === 'project')
 
-  // work 模式判据取 state.sbMode（不能看输入栏父节点：work 空态/未开文件时 #input-wrap 仍停在
-  // 空态台面 stage，不在 #work-editor 内，按父节点判会把工作项目误当 chat 目标项目）。
-  function inWorkMode() {
-    return state.sbMode === 'work'
-  }
-
-  // 项目 tab 字样 = 当前目标项目；chat = state.newProject，work = state.workProj；
-  // 未选（全局）回「选择项目」。state.newProject 有多处写入方（本弹层 / 侧栏项目 + /
-  // 发送消费），故除主动调用外，点击后补一次同步。
+  // 项目 tab 字样 = 新会话目标项目（state.newProject 优先，未选回退当前项目）；未选（全局）回「选择项目」。
   function refreshHeroProject() {
     if (!projTab) return
-    const work = inWorkMode()
-    const label = work ? state.workProj || '' : state.newProject || ''
+    const label = newSessionProject() || ''
     const txt = projTab.querySelector('.hb-txt')
     const next = label || '选择项目'
     if (txt && txt.textContent !== next) txt.textContent = next
-    projTab.title = work && label ? label + '（工作项目，在侧栏切换）' : next
+    projTab.title = next
     projTab.classList.toggle('has-proj', !!label)
-    projTab.classList.toggle('is-work', work)
   }
 
   // 弹层（挂 body + fixed 定位：输入卡内 overflow 会裁切；锚点取 tab 矩形）。
   const heroPop = document.createElement('div')
   heroPop.className = 'hb-pop'
   heroPop.hidden = true
-  document.body.appendChild(heroPop)
+  popLayer().appendChild(heroPop)
   const heroSub = document.createElement('div')
   heroSub.className = 'hb-pop hb-sub'
   heroSub.hidden = true
-  document.body.appendChild(heroSub)
+  popLayer().appendChild(heroSub)
   let heroFor = ''
   let heroAnchor = null
 
@@ -87,25 +75,6 @@ import { loadMgrData, loadProjectPlugins } from '../sidebar/mgr-data.js'
   }
 
   // ---------- 项目 ----------
-  // 排序与底栏项目选择器同口径：按项目最近会话时间降序，无会话的排末尾。
-  function projectLatestAt() {
-    const at = new Map()
-    for (const s of ALL) {
-      const label = s.projectLabel
-      if (!label) continue
-      const t = s.updatedAt || s.createdAt || 0
-      if (!(at.get(label) >= t)) at.set(label, t)
-    }
-    return at
-  }
-
-  function projectGroups() {
-    const at = projectLatestAt()
-    return (state.projects || [])
-      .filter((g) => g && g.label && g.scope === 'project')
-      .sort((a, b) => (at.get(b.label) || 0) - (at.get(a.label) || 0))
-  }
-
   function projectRowHtml(label, text) {
     const on = (newSessionProject() || '') === label
     return (
@@ -128,7 +97,7 @@ import { loadMgrData, loadProjectPlugins } from '../sidebar/mgr-data.js'
     const draw = (q) => {
       const kw = String(q || '').trim().toLowerCase()
       const rows = [projectRowHtml('', '全局（默认）')]
-      for (const g of projectGroups()) {
+      for (const g of sortedProjects()) {
         if (kw && !g.label.toLowerCase().includes(kw)) continue
         rows.push(projectRowHtml(g.label, g.label))
       }
@@ -141,7 +110,9 @@ import { loadMgrData, loadProjectPlugins } from '../sidebar/mgr-data.js'
     list.addEventListener('click', (e) => {
       const b = e.target.closest('[data-pk]')
       if (!b) return
-      state.newProject = b.dataset.pk || null
+      // 只记新会话目标项目，不切 workProj：侧栏会话列表/文件树不随底栏选择筛选。
+      setNewSessionProject(b.dataset.pk)
+      renderProjSeat()
       refreshHeroProject()
       closeHeroPop()
     })
@@ -320,7 +291,14 @@ import { loadMgrData, loadProjectPlugins } from '../sidebar/mgr-data.js'
       const n = x && (x.n || x.k)
       if (typeof n !== 'string' || !n || seen.has(n)) return
       seen.add(n)
-      out.push({ name: n, desc: x.d || '', enabled: x.en !== 0, scope })
+      // 条目自声明图标（与 chip/工具栏同判据）：项目件带项目 label 取图，全局件走便携根。
+      let ico = ''
+      if (x.icon) {
+        const dir = `.claude/plugins/${x.k || x.n}/`
+        const lab = scope === 'project' ? label : ''
+        ico = iconHtml(x.icon, `/gateway/file?label=${encodeURIComponent(lab)}&path=${encodeURIComponent(dir)}`)
+      }
+      out.push({ name: n, desc: x.d || '', enabled: x.en !== 0, scope, iconHtml: ico || mentionIconHtml('plugin', n) })
     }
     try {
       const proj = label ? await loadProjectPlugins(label) : { plugins: [] }
@@ -336,7 +314,7 @@ import { loadMgrData, loadProjectPlugins } from '../sidebar/mgr-data.js'
   function pluginRowHtml(p, withPlus) {
     return (
       '<button type="button" class="hb-row hb-plugin"' + (withPlus ? ' aria-disabled="true"' : '') + '>' +
-      '<span class="hb-row-ico">' + pluginIcon(p.name) + '</span>' +
+      '<span class="hb-row-ico">' + (p.iconHtml || pluginIcon(p.name)) + '</span>' +
       '<span class="hb-name">' + esc(p.name) + '</span>' +
       (withPlus ? '<span class="hb-plus">' + I.dshPlus + '</span>' : '') +
       '</button>'
@@ -386,8 +364,6 @@ import { loadMgrData, loadProjectPlugins } from '../sidebar/mgr-data.js'
 
   // ---------- 弹层开合 ----------
   function openHero(kind, anchor) {
-    // work 模式项目只读：工作项目只能从侧栏切换，此处不弹选择列表。
-    if (kind === 'project' && inWorkMode()) { refreshHeroProject(); toast('工作项目请在侧栏切换'); return }
     if (heroFor === kind && !heroPop.hidden) { closeHeroPop(); return }
     closeHeroPop()
     heroFor = kind

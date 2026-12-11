@@ -1,14 +1,15 @@
 // 消息区交互与用户气泡内容：复制/用量弹层/图表/大图 lightbox + userBodyHtml/图片/文件卡片 + 时长与旁白渲染
 import { mdHtml, messageMd, toggleCodeWrap } from '../../core/markdown.js'
-import { I, fileIcon } from '../../core/icons.js'
+import { I } from '../../core/icons.js'
 import { esc, toast } from '../../core/util.js'
 import { messagesEl, live, state } from '../../engine/state.js'
 import { findSession } from '../../engine/sessions.js'
-import { quoteBodiesAsMarkdown } from '../../inputbar/mention.js'
 import { composerAppendToken, composerFocus } from '../../inputbar/composer-cm.js'
-import { fileLinkMarkdown, mentionPathToken, unescapeMentionPath } from '../../core/mention-syntax.js'
+import { dirLink, fileLinkMarkdown, unescapeMentionPath } from '../../core/mention-syntax.js'
 import { activateMention, mentionAbsolutePath, mentionTargetFromChip, revealMentionPath } from '../../feature/mention-nav.js'
 import { ICON_COPY, writeClipboard } from './usage.js'
+import { viewportBottom } from '../../core/device.js'
+import { popLayer } from '../../core/pop-layer.js'
 /* @module chat/messages/msg-actions.js */
   // 消息复制（2026-10-09 定案：复制「原始 markdown 源码」，非渲染文本）：data-md 的生产与消费同处
   // core/markdown.js（mdAttr 挂载 / messageMd·selectionMd 消费），此处只做「复制按钮点击 → writeClipboard」。
@@ -82,7 +83,7 @@ import { ICON_COPY, writeClipboard } from './usage.js'
     }
     // raw 是已转义的令牌原文：先还原再走唯一的序列化口（文件 = Markdown 行内链接，目录 = 令牌），避免二次转义
     const p = unescapeMentionPath(raw)
-    composerAppendToken(ptype === 'dir' ? mentionPathToken(p, 'dir') : fileLinkMarkdown(p))
+    composerAppendToken(ptype === 'dir' ? dirLink(p) : fileLinkMarkdown(p))
     composerFocus()
   }
   function openChipMenu(chip, x, y) {
@@ -92,11 +93,10 @@ import { ICON_COPY, writeClipboard } from './usage.js'
     const pop = document.createElement('div')
     pop.className = 'row-menu-pop'
     pop.innerHTML = CHIP_MENU_ITEMS.map((it) => `<button type="button" class="rm-item" data-a="${it.a}">${esc(it.label)}</button>`).join('')
-    document.body.appendChild(pop)
+    popLayer().appendChild(pop)
     const w = pop.offsetWidth
     const h = pop.offsetHeight
-    const vv = window.visualViewport
-    const viewBottom = vv ? vv.offsetTop + vv.height : window.innerHeight
+    const viewBottom = viewportBottom()
     pop.style.left = Math.round(Math.max(8, Math.min(x, window.innerWidth - w - 8))) + 'px'
     pop.style.top = Math.round(Math.max(8, Math.min(y, viewBottom - h - 8))) + 'px'
     pop.addEventListener('mousedown', (e) => e.stopPropagation())
@@ -251,10 +251,8 @@ import { ICON_COPY, writeClipboard } from './usage.js'
     // 消息裸文本（用户实测 [Image #5] [Image #6] [Image #7]）。对应图片本体由 userImgsHtml 依图片块
     // imageId（无图片块时回落文本占位）另行渲染，与剥除无关、不重影。
     txt = txt.replace(/\s*\[Image #\d+\]/g, '')
-    // 文件占位（2026-09-12 文件上传）：[文件:<绝对路径>] 剥出渲染成文件卡片（userFilesHtml）
-    txt = txt.replace(/\s*\[文件:[^\]]*\]/g, '')
-    // 引用原文块 → 锚点胶囊 + 原文引用块（2026-10-21：原文照样显示，不再剥掉）
-    txt = quoteBodiesAsMarkdown(txt)
+    // 上传文件已是正文里的 md 链接（文件 chip 由 mdHtml 渲染），无独立占位可剥。
+    // 引用块（锚点链接 + `> 原文`）同样由 mdHtml 直接渲染，无需折叠。
     const hasImg = m.blocks.some((b) => b.kind === 'image')
     return mdHtml(hasImg && !ids.length && !txt.trim() ? '[图片]' : txt)
   }
@@ -293,29 +291,7 @@ import { ICON_COPY, writeClipboard } from './usage.js'
     return `<div class="msg-imgs">${imgs}</div>`
   }
 
-  // 文件卡片（2026-09-12 文件上传，用户定案「像图片一样有对应的 UI」）：与图片同构——消息文本里
-  // 的 [文件:<落盘绝对路径>] 占位剥出渲染成气泡外下方文件卡片（图标+文件名，title=完整路径，
-  // 点击复制路径供粘贴他用）。文件落 file-cache/<会话id>/（与粘贴图片同目录，随会话清理），
-  // 卡片形态与图片的 404/裸文本回落不共用。
-  function fileCardsHtml(paths) {
-    const cards = paths.map((p) => {
-      const name = String(p).replace(/[\\/]+$/, '').split(/[\\/]/).pop() || p
-      return `<span class="msg-file" role="button" data-path="${esc(p)}" title="${esc(p)}">${fileIcon(name)}<span class="mf-name">${esc(name)}</span></span>`
-    }).join('')
-    return `<div class="msg-files">${cards}</div>`
-  }
-  function userFilesHtml(m) {
-    const txt = m.blocks.filter((b) => b.kind === 'text').map((b) => b.text).join('')
-    const paths = []
-    txt.replace(/\[文件:([^\]]+)\]/g, (_, p) => { paths.push(p.trim()); return '' })
-    return paths.length ? fileCardsHtml(paths) : ''
-  }
-  // 文件卡片点击 = 复制落盘路径（事件委托，innerHTML 重建不受影响）
-  document.addEventListener('click', (e) => {
-    const c = e.target && e.target.closest ? e.target.closest('.msg-file') : null
-    if (!c || !messagesEl.contains(c)) return
-    writeClipboard(c.dataset.path || '').then((ok) => toast(ok ? '已复制路径' : '复制失败'))
-  })
+  // 文件卡片已退役：上传文件以上传时插入的 md 链接随消息上行，渲染为文件 chip。
 
   // 大图预览 lightbox（2026-08-30 用户定案：单击缩略图看大图）：单例覆盖层，
   // src 复用缩略图同 URL（网关 Cache-Control private 1d，字节已缓存零请求）；

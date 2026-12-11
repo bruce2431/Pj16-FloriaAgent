@@ -194,6 +194,15 @@ import { toast } from '../core/util.js'
           if (ev.session === live.curUuid) refreshSession()
         }
       }
+      else if (ev.type === 'retry-state') {
+        // 2026-12-11 空回合重试态：CLI 检出「只有 thinking、无正文无工具调用」的回合并自动重试
+        // → 网关 SSE 群发。Map 按会话存到达时刻（render 侧 2min TTL 防结束时信号丢失），结束即删。
+        if (typeof ev.session === 'string') {
+          if (ev.active) live.retryFlags.set(ev.session, Date.now())
+          else live.retryFlags.delete(ev.session)
+          if (ev.session === live.curUuid) refreshSession()
+        }
+      }
       else if (ev.type === 'turn-state') {
         // 2026-09-06 打断收口链：CLI onCancel → 网关 SSE（compact-state 同款链）。打断后 jsonl
         // 零写入 → SSE 'updated' 不来，本事件是「回合被中止」唯一实时源——记 per-session 时刻

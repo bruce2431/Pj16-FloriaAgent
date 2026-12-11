@@ -12,19 +12,32 @@ import { refreshCard } from '../engine/registry.js'
   // 结构镜像后端返回：{ plugins:{personal}, skills:{personal} }，每项 {n, d, v, k, en}。
   // 首次进入管理视图 fetch，刷新按钮 force 重新拉取；失败显示错误 + 重试（不回落假数据）。
   let MGR = null
+  let MGR_LABEL = '' // MGR 当前所属项目（'' = 工作区根）
   let MGR_LOADING = false
   let MGR_ERR = ''
+  // 按项目取清单：选中项目 → GET /gateway/plugins?label=（只扫 <Pj>/.claude/{plugins,skills}）；
+  // 全局（''）→ 工作区根清单。结构统一成 {plugins:{personal}, skills:{personal}} 供插件卡消费。
   async function loadMgrData(force) {
-    if (MGR && !force) return MGR
+    const label = state.workProj || ''
+    if (MGR && MGR_LABEL === label && !force) return MGR
     if (needToken()) return null // token 门锁定态：不发起数据请求（hideGate 解锁后刷新）
     MGR_LOADING = true
     MGR_ERR = ''
+    MGR = null // 换项目/强制刷新先清旧表，避免短暂展示别的项目条目
+    MGR_LABEL = label
     refreshCard('plugins')
     try {
-      const res = await fetch(apiUrl('/gateway/plugins'))
+      const res = await fetch(apiUrl('/gateway/plugins' + (label ? '?label=' + encodeURIComponent(label) : '')))
       const data = await res.json()
-      if (!data || !data.plugins || !data.skills) throw new Error(data.error || 'bad response')
-      MGR = data
+      if (label) {
+        if (!data || !Array.isArray(data.plugins) || !Array.isArray(data.skills)) {
+          throw new Error((data && data.error) || 'bad response')
+        }
+        MGR = { workspace: '', label, plugins: { personal: data.plugins }, skills: { personal: data.skills } }
+      } else {
+        if (!data || !data.plugins || !data.skills) throw new Error(data.error || 'bad response')
+        MGR = data
+      }
     } catch (e) {
       MGR_ERR = e.message || String(e)
     } finally {

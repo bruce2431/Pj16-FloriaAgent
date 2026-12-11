@@ -3,19 +3,23 @@
 // 已切出；本件只留弹窗外壳（打开/关闭/渲染/导航/落地）与项目 seat。
 
 import { I } from '../core/icons.js'
-import { findSession } from '../engine/sessions.js'
+import { loadSessions } from '../engine/sessions.js'
 import { state } from '../engine/state.js'
-import { esc, toast, isTouch, newSessionProject, sessionProjLabel } from '../core/util.js'
+import { esc, toast, newSessionProject } from '../core/util.js'
+import { popLayer } from '../core/pop-layer.js'
+import { isTouch } from '../core/device.js'
 import { createProjectPicker } from '../feature/project-picker/project-picker.js'
 import { MENTION_PLUGIN_ICON, MENTION_SESSION_ICON, MENTION_SKILL_ICON, MENTION_UP_ICON, closeMentionPop, enterMentionDir, mention, mentionChipIcon, openMentionPopPlus, resetMention, selectMentionItem } from './mention.js'
 import { MODEL_CUR, closeModelPop } from './model-select.js'
 import { syncGwSend } from './send.js'
-import { renderTaskDock } from './approval.js'
+import { renderTaskDock } from '../chat/task-dock.js'
 import { ensureProjectSkills, loadMgrData, MODELS } from '../sidebar/mgr-data.js'
 import { cmdEntries, cmdViewKey, groupOf, pickProgressRenders, projTag } from './toolbar/entries.js'
 import { ensureProjectElements } from './toolbar/elements.js'
 import { pickEnter, pickLabel, refreshPick } from './toolbar/pick.js'
+import { mentionIconHtml } from '../feature/mention-icons.js'
 import { pickHome } from './toolbar/scope.js'
+import { selectProject, setCurrentProject } from '../sidebar/work.js'
 /* @module inputbar/commands.js */
   // ---------- 命令菜单 + 模型选择（2026-08-21 dsh 输入栏逻辑移植）----------
   // ⚠️ 数据源 = 本地内置展示数据（⚠️ 非 dsh 真实注册表、非网关接口）：
@@ -56,56 +60,78 @@ import { pickHome } from './toolbar/scope.js'
   const modelPop = $('model-pop')
   const modelSeatEl = $('model-seat')
 
-  // ---- 项目选择器（2026-09-02；2026-11-06 与 work 侧栏同构）----
-  // 实现 = feature/project-picker/project-picker.js（唯一真源），数据源 = state.projects（后端 findProjects），
-  // 与 work 下拉同源同 UI；本处只注入差异：含「全局（默认）」行、选中 = 当前会话归属 / state.newProject、
-  // 选定后写 state.newProject（与侧栏项目「+」同链路：首条消息发送时 /gateway/wsession 带 project →
-  // 会话落该项目根）。全局行=清回默认（同 chip X）。仅初始界面显示（CSS：#empty-hint 内才 display:flex）。
-  const projPop = $('proj-pop')
+  // ---- 项目选择器 ----
+  // 唯一交互入口 = 左上角（侧栏顶栏）选择器，实现 = feature/project-picker/project-picker.js，
+  // 数据源 = state.projects（后端 findProjects）。底栏 #proj-seat 只在会话态显示只读工作文件夹
+  // 标识（CSS：#chat-area.in-session 门控），无弹层能力。
   const projSeatEl = $('proj-seat')
   projSeatEl.querySelector('.projIco').innerHTML = I.folder
   projSeatEl.querySelector('.chevron').innerHTML = I.dshChevDown
-  // seat 只读的两个态：①会话态（工作文件夹 = 该会话所属项目）②work 模式且已选工作项目——在项目中
-  // 工作就只能在该项目建会话，目标项目不可改（唯一判定点，seat 渲染与点击守卫共用）。
-  function projSeatLocked() {
-    return !!state.currentHash || (state.sbMode === 'work' && !!state.workProj)
+  // 左上角（侧栏顶栏）项目选择器：弹层挂 body（fixed），避开侧栏 overflow 裁切。
+  const hdrSeatEl = $('hdr-proj-seat')
+  hdrSeatEl.querySelector('.hdr-proj-ico').innerHTML = I.folder
+  hdrSeatEl.querySelector('.hdr-proj-chev').innerHTML = I.dshChevDown
+  const hdrPop = document.createElement('div')
+  hdrPop.className = 'hdr-proj-pop'
+  hdrPop.hidden = true
+  popLayer().appendChild(hdrPop)
+  function placeHdrPop() {
+    const r = hdrSeatEl.getBoundingClientRect()
+    const w = Math.min(280, window.innerWidth - 16)
+    hdrPop.style.width = w + 'px'
+    hdrPop.style.left = Math.max(8, Math.min(r.left, window.innerWidth - w - 8)) + 'px'
+    hdrPop.style.top = r.bottom + 6 + 'px'
   }
-  const projPicker = createProjectPicker({
-    pop: projPop,
-    seat: projSeatEl,
+  const hdrPicker = createProjectPicker({
+    pop: hdrPop,
+    seat: hdrSeatEl,
     allowGlobal: true,
-    canOpen: () => !projSeatLocked(),
-    beforeOpen: () => {
-      // 打开前收起同一位置上的其它浮层（命令菜单 / 模型菜单 / @ 提及），与原 seat 点击链同口径。
+    // 顶栏选择器恒可展开（会话态也允许切到别的项目 → 离开当前会话）。
+    canOpen: () => true,
+    beforeOpen: async () => {
       if (cmd.open) closeCmdPop()
       if (msel.open) closeModelPop()
       closeMentionPop()
+      // 列表未拉到时先补一次，避免只显示「全局（默认）」行。
+      if (!state.projects.length) { try { await loadSessions() } catch { /* 空态呈现 */ } }
+      placeHdrPop()
     },
-    getSelected: () =>
-      state.currentHash ? sessionProjLabel(findSession(state.currentHash)) : newSessionProject() || '',
+    // 顶栏 = 侧栏筛选项目（workProj），不随底栏新会话目标变化（2026-12-09 用户定案）。
+    getSelected: () => state.workProj || '',
     onPick: (label) => {
-      state.newProject = label || null
-      renderProjSeat()
+      // 渲染由 selectProject 链内的 renderWorkChrome/navigate 落定后触发（selectProject 为 async，此处勿抢跑）。
+      if (state.currentHash) selectProject(label || '') // 会话态：切项目 = 离开当前会话
+      else setCurrentProject(label || '')
     },
   })
-  // 对外只读的弹层状态（ctx-meter 的外点关闭用）；开/关语义统一收在组件里。
-  const psel = { get open() { return projPicker.isOpen() } }
   function renderProjSeat() {
-    const locked = projSeatLocked()
-    // 锁定态收口：已展开的选择层即刻收起——否则切到 work 模式（或进会话）时残留的浮层仍可点，
-    // 选中的目标项目在锁定态根本不生效，读起来像「改了没反应」。
-    if (locked) closeProjPop()
-    const s = state.currentHash ? findSession(state.currentHash) : null
-    const label = state.currentHash
-      ? (s && sessionProjLabel(s) || '全局')
-      : (newSessionProject() || '全局')
-    projSeatEl.querySelector('.projLabel').textContent = label
-    projSeatEl.title = locked ? '工作文件夹：' + label : (newSessionProject() ? '目标项目：' + newSessionProject() : '目标项目：全局（默认）')
+    // 会话态 = 只读（工作文件夹标识）
+    const locked = !!state.currentHash
+    // 会话态标签 = 该会话所属项目；非会话态 = 新会话目标项目（workProj / state.newProject）。
+    // （2026-12-09 用户定案：底栏随所选会话显示其项目，顶栏只随筛选项目 workProj 变化。）
+    const target = locked ? state.sessionProject || '' : newSessionProject()
+    const label = target || '全局'
+    const title = locked ? '工作文件夹：' + label : (target ? '目标项目：' + target : '目标项目：全局（默认）')
+    const seatLabel = projSeatEl.querySelector('.projLabel')
+    if (seatLabel.textContent !== label) seatLabel.textContent = label
+    if (projSeatEl.title !== title) projSeatEl.title = title
     projSeatEl.classList.toggle('locked', locked)
+    // 顶栏 = 侧栏筛选项目（workProj）；底栏选目标项目不改这里（会话态切项目 = 离开当前会话）。
+    const hdrLabel = state.workProj || '全局'
+    const hdrLabelEl = hdrSeatEl.querySelector('.hdr-proj-label')
+    if (hdrLabelEl.textContent !== hdrLabel) hdrLabelEl.textContent = hdrLabel
+    const hdrTitle = state.currentHash ? '切换项目' : '当前项目：' + (state.workProj || '全局（默认）')
+    if (hdrSeatEl.title !== hdrTitle) hdrSeatEl.title = hdrTitle
+    if (hdrPicker.isOpen()) hdrPicker.render() // 项目增删后下拉就地刷新（行快照）
   }
-  function renderProjPop() { projPicker.render() }
-  function openProjPop() { projPicker.open() }
-  function closeProjPop() { projPicker.close() }
+  function closeHdrPop() { hdrPicker.close() }
+  // 顶栏弹层外点关闭（弹层挂 body，不在 ctx-meter 的底栏外点链里）。
+  document.addEventListener('pointerdown', (e) => {
+    if (!hdrPicker.isOpen()) return
+    if (hdrPop.contains(e.target) || hdrSeatEl.contains(e.target)) return
+    closeHdrPop()
+  }, true)
+  renderProjSeat()
 
   // 逐命令字形（同 dsh ui-commands presentation.ts 的 HOST_FACES 语义：每个内置命令各有图标，
   // 不是整列共用一个「+」）。表外命令回落 dshPlus。字形来源与说明见 core/icons.js 同段注释。
@@ -212,7 +238,9 @@ import { pickHome } from './toolbar/scope.js'
         const gh = flat || it.kind === 'back' || grp === lastGrp ? '' : `<div class="grp">${esc(grp)}</div>`
         if (it.kind !== 'back') lastGrp = grp
         const on = i === cmd.active ? ' rowActive' : ''
-        const ico = it.kind === 'entry' ? it.icon : it.kind === 'element' ? (I[it.el.icon] || I.chip) : it.kind === 'back' ? MENTION_UP_ICON :it.kind === 'attref' ? (it.attKind === 'img' ? I.dshImage : I.dshPaperclip) : it.kind === 'imgpick' ? I.dshImage : it.kind === 'filepick' ? I.dshPaperclip : it.kind === 'plugin' ? MENTION_PLUGIN_ICON : it.kind === 'skill' ? MENTION_SKILL_ICON : it.kind === 'session' ? MENTION_SESSION_ICON : it.kind === 'pathup' ? MENTION_UP_ICON : it.kind === 'path' ? mentionChipIcon('path', it.ptype, it.path) : it.kind === 'pathwait' ? mentionChipIcon('path', 'file', '') : (CMD_ICON[it.name] || I.dshPlus)
+        // 插件/技能行：条目自声明图标优先（与管理列表同源），未声明回落通用字形。
+        const customIco = it.kind === 'plugin' || it.kind === 'skill' ? mentionIconHtml(it.kind, it.name) : ''
+        const ico = it.kind === 'entry' ? it.icon : it.kind === 'element' ? (I[it.el.icon] || I.chip) : it.kind === 'back' ? MENTION_UP_ICON :it.kind === 'attref' ? (it.attKind === 'img' ? I.dshImage : I.dshPaperclip) : it.kind === 'imgpick' ? I.dshImage : it.kind === 'filepick' ? I.dshPaperclip : it.kind === 'plugin' ? (customIco || MENTION_PLUGIN_ICON) : it.kind === 'skill' ? (customIco || MENTION_SKILL_ICON) : it.kind === 'session' ? MENTION_SESSION_ICON : it.kind === 'pathup' ? MENTION_UP_ICON : it.kind === 'path' ? mentionChipIcon('path', it.ptype, it.path) : it.kind === 'pathwait' ? mentionChipIcon('path', 'file', '') : (CMD_ICON[it.name] || I.dshPlus)
         const label = it.kind === 'cmd' ? `/${it.name}` : it.name
         const detail = it.kind === 'path' ? it.path : it.desc
         const tag = it.proj ? `<span class="projTag">${esc(projTag(it.proj))}</span>` : ''
@@ -360,7 +388,7 @@ export {
   EFFORT_LEVELS,
   MOCK_COMMANDS,
   closeCmdPop,
-  closeProjPop,
+  closeHdrPop,
   closeRiskModal,
   cmd,
   cmdAck,
@@ -373,13 +401,7 @@ export {
   modelPop,
   modelSeatEl,
   msel,
-  openProjPop,
-  projSeatLocked,
-  projPop,
-  projSeatEl,
-  psel,
   renderCmdPop,
-  renderProjPop,
   renderProjSeat,
   renderRiskModal,
   setInputText,

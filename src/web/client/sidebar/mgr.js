@@ -7,9 +7,9 @@ import { clearSessionSlots, navigate } from '../chat/route.js'
 import { stageRelease } from '../chat/stage.js'
 import { I } from '../core/icons.js'
 import { stopLiveFoldTimer } from '../engine/live.js'
-import { sessCmp, sorted } from '../engine/sessions.js'
+import { hashOf, sessCmp, sorted } from '../engine/sessions.js'
 import { ALL, bodyEl, state } from '../engine/state.js'
-import { esc, isMobile, sessionProjLabel } from '../core/util.js'
+import { esc, isMobile, sessionInWork, sessionProjLabel, setNewSessionProject } from '../core/util.js'
 import { closeMentionPop } from '../inputbar/mention.js'
 import { openCard } from '../engine/registry.js'
 import { bindSessionRows, itemHtml, setPanel } from './recent.js'
@@ -30,10 +30,19 @@ import { bindSessionRows, itemHtml, setPanel } from './recent.js'
     openCard(state.mgr)
   }
 
+  // 置顶排序：命中 state.wkPins 的会话恒排在前面，组内仍按 sessCmp。
+  const pinRank = (s) => (state.wkPins.includes(hashOf(s)) ? 0 : 1)
+
+  // 项目筛选：选中项目只列该项目会话；全局（workProj = ''）不筛，列全部。
+  const inWorkScope = (s) => !state.workProj || sessionInWork(s, state.workProj)
+
   function renderList() {
     const box = document.createElement('div')
     // 2026-08-25「在一个列表中」堆叠视图：项目会话显示所属项目短编号气泡（Pj16），根会话无气泡
-    box.innerHTML = sorted().map((s) => itemHtml(s, true)).join('')
+    const rows = sorted().filter(inWorkScope).sort((a, b) => pinRank(a) - pinRank(b))
+    box.innerHTML = rows.length
+      ? rows.map((s) => itemHtml(s, true, true)).join('')
+      : `<div class="no-hit" style="padding:10px">${state.workProj ? '该项目暂无会话' : '暂无会话'}</div>`
     bindSessionRows(box)
     bodyEl.appendChild(box)
   }
@@ -59,13 +68,13 @@ import { bindSessionRows, itemHtml, setPanel } from './recent.js'
       const box = document.createElement('div')
       box.innerHTML = labels
         .map((label) => {
-          const chats = [...byProject[label]].sort(sessCmp)
+          const chats = [...byProject[label]].sort((a, b) => pinRank(a) - pinRank(b) || sessCmp(a, b))
           // 2026-08-24 项目新建会话：项目文件夹行 + 按钮 → 在指定项目下新建 web 会话
           // （与「笔」新建会话并存，两者指向不同 exe——见 newWebSession 注释）
           return `<div class="folder" data-f="${esc(label)}"><button class="folder-head">
             <span class="chev">▶</span><span class="ficon">${I.folder}</span><span class="fname">${esc(label)}</span>
             <span class="fcount">${chats.length}</span>
-            <span class="folder-add" role="button" tabindex="-1" title="在 ${esc(label)} 新建会话">${I.dshPlus}</span></button><div class="folder-body">${chats.map(itemHtml).join('')}</div></div>`
+            <span class="folder-add" role="button" tabindex="-1" title="在 ${esc(label)} 新建会话">${I.dshPlus}</span></button><div class="folder-body">${chats.map((s) => itemHtml(s, false, true)).join('')}</div></div>`
         })
         .join('')
       box.querySelectorAll('.folder-head').forEach((h) => h.addEventListener('click', () => h.parentElement.classList.toggle('open')))
@@ -77,7 +86,8 @@ import { bindSessionRows, itemHtml, setPanel } from './recent.js'
           e.stopPropagation()
           const f = a.closest('.folder')
           if (f && f.dataset.f) {
-            state.newProject = f.dataset.f
+            // 只定新会话目标项目（同底栏语义），不切 workProj——筛选只由左上角项目选择器触发。
+            setNewSessionProject(f.dataset.f)
             navigate('#/')
             if (isMobile()) setPanel(false)
           }

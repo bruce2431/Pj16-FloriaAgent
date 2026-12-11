@@ -4,8 +4,9 @@ import { absorbPending } from './messages.js'
 import { renderHome, renderSession } from './route.js'
 import { messagesEl, live, state } from '../engine/state.js'
 import { cardBus } from '../engine/card-bus.js'
-import { renderTransient } from '../inputbar/approval.js'
+import { renderTransient } from './transient.js'
 import { activateSession } from '../sidebar/recent.js'
+import { bindTouchScrollHold } from '../core/device.js'
 /* @module chat/stage.js */
   function scrollBottom() {
     // 占位在场（回合展示期）→ 两层跟随接管（让位/手势中由 stageFollow 自判）；否则普通吸底
@@ -44,10 +45,24 @@ import { activateSession } from '../sidebar/recent.js'
   // touchHold=触摸手势持有中（含惯性）：手势进行中程序滚动/删除占位 = scrollHeight 骤减 =
   // WebKit 触摸滚动基准断裂（2026-09-08 用户实测「iPad 滑动就死」）→ 持有期冻结程序跟随。
   // yielded=用户滚动输入（滚轮/触摸/滚动条/键盘）后跟随永久让位（用户已接管视口；stageStart 复位）。
-  const stage = { active: false, key: null, el: null, bubble: null, touchHold: false, releaseT: null, yielded: false }
+  const stage = { active: false, key: null, el: null, bubble: null, touchHold: false, yielded: false }
   // 程序滚动窗口：此时刻前的 scroll 事件不算用户操作（跟随/动画自身写入 scrollTop 会触发 scroll）
   let progScrollUntil = 0
   function progScroll() { progScrollUntil = Date.now() + 80 }
+
+  // 触摸持有状态机见 core/device.js 的 bindTouchScrollHold：手势/惯性期冻结程序跟随，
+  // 静默后 yielded 永久让位；tap（拖拽位移 ≤6px）不让位。
+  const touchHold = bindTouchScrollHold($('chat-scroll'), {
+    onHold: (v) => { stage.touchHold = v },
+    onSettled: () => { stage.yielded = true },
+    // 非程序滚动（progScrollUntil 窗外）= 用户拖滚动条/键盘滚动 → 只让位，永不摘占位
+    onUserScroll: () => { if (stage.active && Date.now() >= progScrollUntil) stage.yielded = true },
+  })
+  // 视图级退出（stageRelease / stageStart）经此撤销触摸持有窗
+  function resetTouchHold() { touchHold.reset() }
+  $('chat-scroll').addEventListener('wheel', () => {
+    if (stage.active && !touchHold.holding()) stage.yielded = true
+  }, { passive: true })
 
   // 元素顶边在滚动内容坐标系中的 y（贴视口顶对应的 scrollTop）。旧体系 msg-pin 是 sticky，
   // 吸附时 offsetTop 变吸附位须用兄弟几何推算；新体系无 sticky，offsetTop 恒自然流位可直接用。
@@ -85,16 +100,16 @@ import { activateSession } from '../sidebar/recent.js'
       },
       scroll: (a) => scrollToMsgLine(a && a.line),
       locate: () => ({ messages: messagesEl.querySelectorAll('.msg').length }),
-      state: () => ({ mode: state.sbMode || 'chat', messages: messagesEl.querySelectorAll('.msg').length }),
+      state: () => ({ mode: 'chat', messages: messagesEl.querySelectorAll('.msg').length }),
     },
   })
 
   // 拆收：撤占位块+清状态。仅视图级退出触发（切会话 renderSession/回首页 renderHome/
-  // 管理视图 renderMgr/项目预览 openProjectPreview）——用户滚动输入不进入此函数（2026-09-09
+  // 管理视图 renderMgr）——用户滚动输入不进入此函数（2026-09-09
   // 释放链铲除定案，滚动输入只让位）。remove 瞬间 scrollHeight 骤减一屏，浏览器 clamp 把
   // scrollTop 拉回合法值——视口在内容区则纹丝不动，内容连续零跳动（无需手动补偿）。
   function stageRelease() {
-    if (stage.releaseT) { clearTimeout(stage.releaseT); stage.releaseT = null }
+    resetTouchHold()
     stage.touchHold = false
     stage.yielded = false
     if (stage.el) stage.el.remove()
@@ -137,7 +152,7 @@ import { activateSession } from '../sidebar/recent.js'
     stage.active = true
     stage.key = key
     stage.bubble = bubbleEl
-    if (stage.releaseT) { clearTimeout(stage.releaseT); stage.releaseT = null }
+    resetTouchHold()
     stage.touchHold = false
     stage.yielded = false
     // 脚印无需重置：实时读取（stageSync 每趟按当前几何量），换参照气泡即自动跟随新几何

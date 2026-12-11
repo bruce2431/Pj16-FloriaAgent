@@ -1,5 +1,7 @@
 // 乐观/暂态区：首条消息暂存补投、排队主张收编、absorbPending 接管
-import { renderTransient, clearTakeover, takeover } from '../../inputbar/approval.js'
+import { renderTransient } from '../transient.js'
+import { clearTakeover } from '../takeover.js'
+import { takeover } from '../approval-state.js'
 import { state, live, messagesEl } from '../../engine/state.js'
 import { stageStart, scrollBottom } from '../stage.js'
 import { firstSendHash } from '../../sidebar/recent.js'

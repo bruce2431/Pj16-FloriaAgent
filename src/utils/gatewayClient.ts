@@ -665,6 +665,21 @@ export function notifyCompactProgress(active: boolean): void {
 }
 
 /**
+ * 2026-12-11 空回合重试态：上游只回 thinking、无正文无工具调用的回合自动重试一次
+ * → /clients WS {type:'retry-state', active} → 网关 SSE 群发 → web 状态行显示
+ * 「模型空回合，正在重试……」。非关键路径，失败全静默。
+ */
+export function notifyRetryState(active: boolean): void {
+  if (ws && ws.readyState === WebSocket.OPEN) {
+    try {
+      ws.send(JSON.stringify({ type: 'retry-state', active }))
+    } catch {
+      /* 断开忽略 */
+    }
+  }
+}
+
+/**
  * 2026-09-06 web 打断收口链：REPL onCancel → /clients WS {type:'turn-state', live:false} →
  * 网关 SSE 群发 → web 收口「正在处理/正在思考」运行态。打断后 jsonl 零写入（SSE 'updated'
  * 不来），web 判定回合结束只认 end_turn 回复落盘——无本信号则运行态永挂。与 compact-state
@@ -919,6 +934,8 @@ export async function createSessionAndSend(
   project: string,
   text: string,
   from: SessionSource,
+  /** 新会话标题（必填）——网关写入 custom-title/agent-name 并路由 rename 给新会话。 */
+  title: string,
   /** 2026-10-13（待办 14）：可选模型（池内全名）——随帧透传，网关 spawn --model 落地；
    *  未指定 = 新会话跟随全局默认（行为不变）。 */
   model?: string,
@@ -939,6 +956,7 @@ export async function createSessionAndSend(
           type: 'session-create',
           requestId,
           project,
+          title,
           text,
           from: { sid: from.sid, title: from.title },
           ...(model && model.trim() ? { model: model.trim() } : {}),

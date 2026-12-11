@@ -14,7 +14,7 @@
 import { iconHtml } from '../core/icon-spec.js'
 import { chatArea, sessionCard, state } from './state.js'
 import { esc } from '../core/util.js'
-import { appTabs, extLabel, extTabs, isGlobalLabel, setTabRefresh } from './ext-runtime.js'
+import { appTabs, extLabel, extTabs, setTabRefresh } from './ext-runtime.js'
 /* @module engine/registry.js */
 
   // ---------- 第一方卡片注册表 ----------
@@ -44,8 +44,8 @@ import { appTabs, extLabel, extTabs, isGlobalLabel, setTabRefresh } from './ext-
     if (typeof id !== 'string' || !id) return false
     if (CARDS.some((c) => c.id === id)) return true
     const m = typeof st.mgr === 'string' ? st.mgr : ''
-    const raw = (st.sbMode === 'work' ? st.workProj : st.preview) || ''
-    if (id.startsWith('app:')) return st.sbMode !== 'work' || m.startsWith('app:') || isGlobalLabel(raw)
+    const raw = st.preview || ''
+    if (id.startsWith('app:')) return true
     if (id.startsWith('ext:')) {
       const label = id.slice(4, id.lastIndexOf(':'))
       if (!label || extLabel() !== label) return false
@@ -64,7 +64,7 @@ import { appTabs, extLabel, extTabs, isGlobalLabel, setTabRefresh } from './ext-
   // app.js 的点击**委托**在 #mgr-tabs 容器上（本函数重渲不清事件）、route.js syncMgrTabs 按 state.mgr 切 .on。
   // 取集 = 三表合流后**过同一个域判据**（显示与可切入必须同一条：显示过而切入不过 = 串域）。
   // 表变更后的重渲由 ext-runtime 经 setTabRefresh 回调本函数（见文件末的模块体注入）；**语境变更**由
-  // 变更点显式调用本函数（applySbMode 的模式切换 / route 末尾 / 切项目），硬性不变量：不得由卡片注册
+  // 变更点显式调用本函数（route 末尾 / 切项目），硬性不变量：不得由卡片注册
   // 或应用目录同步直接触发全局重渲，一律经本函数按当前语境取集。
   // mgrTabsHtml 缓存：算出的 HTML 无变化则零写 DOM——冗余调用（路由/5s 对账）不清掉 .on 高亮与焦点。
   let mgrTabsHtml = ''

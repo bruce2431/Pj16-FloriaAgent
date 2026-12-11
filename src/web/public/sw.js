@@ -1,11 +1,14 @@
 /* 遥测 · 会话查看器 — Service Worker（静态资源缓存 + 离线兜底） */
 /* 2026-08-28 CORE 改绝对路径：SPA 路径路由（/session/<hash>）下 SW scope=/，相对路径等价但显式绝对防歧义 */
-const CACHE = 'floria-v881'
+const CACHE = 'floria-v917'
+// 一次性整页重载：仅此版本 SW 激活且检测到旧缓存（= 老客户端升级）时，导航所有受控窗口。
+const FORCE_RELOAD_ONCE = 'floria-v917'
 // /vendor/katex/*（2026-10-06 公式渲染）：js+css+woff2 字体一并预缓存，保证离线时公式仍可排版
 // /cm6/*（2026-10-24）：@floria/cm6 全局 IIFE（CM6 依赖全内联）随包预缓存，离线编辑可用
 const CORE = ['/', '/index.html', '/styles.css', '/app.js', '/manifest.json', '/icon.ico',
   '/cm6/floria-cm6.iife.js',
-  // 侧边浏览器（GUI 形态）：样式 + 内部页编辑卡（浏览器脚本已并入 /app.js）
+  // 侧边浏览器（GUI 形态）：组件 IIFE + 样式 + 内部页编辑卡
+  '/browser/floria-side-browser.iife.js',
   '/browser/floria-sidebar-browser.css',
   '/browser/Config/EditCard/index.html', '/browser/Config/EditCard/edit-card.js', '/browser/Config/EditCard/edit-card.css',
   '/browser/Config/SubagentCard/index.html', '/browser/Config/SubagentCard/subagent-card.js', '/browser/Config/SubagentCard/subagent-card.css',
@@ -42,10 +45,25 @@ self.addEventListener('install', (e) => {
 
 self.addEventListener('activate', (e) => {
   e.waitUntil(
-    caches
-      .keys()
-      .then((keys) => Promise.all(keys.filter((k) => k !== CACHE).map((k) => caches.delete(k))))
-      .then(() => self.clients.claim()),
+    (async () => {
+      const keys = await caches.keys()
+      const upgraded = keys.some((k) => k !== CACHE)
+      await Promise.all(keys.filter((k) => k !== CACHE).map((k) => caches.delete(k)))
+      await self.clients.claim()
+      if (CACHE !== FORCE_RELOAD_ONCE || !upgraded) return
+      // 老客户端仍在跑旧 app.js（没有 rebuild 处理器）：这里替它做一次整页重载，
+      // 加载新 app.js 后由 preview-changed 重建扩展帧。新装客户端无旧缓存，不触发。
+      const wins = await self.clients.matchAll({ type: 'window', includeUncontrolled: true })
+      await Promise.all(
+        wins.map(async (c) => {
+          try {
+            await c.navigate(c.url)
+          } catch {
+            /* 个别客户端不支持 navigate，忽略 */
+          }
+        }),
+      )
+    })(),
   )
 })
 

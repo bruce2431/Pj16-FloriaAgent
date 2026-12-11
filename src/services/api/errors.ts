@@ -128,6 +128,7 @@ export function isMediaSizeError(raw: string): boolean {
   return (
     (raw.includes('image exceeds') && raw.includes('maximum')) ||
     (raw.includes('image dimensions exceed') && raw.includes('many-image')) ||
+    raw.includes('unsupported image') ||
     /maximum of \d+ PDF pages/.test(raw)
   )
 }
@@ -208,6 +209,12 @@ export function getImageTooLargeErrorMessage(): string {
     ? 'Image was too large. Try resizing the image or using a different approach.'
     : 'Image was too large. Double press esc to go back and try again with a smaller image.'
 }
+export function getInvalidImageErrorMessage(): string {
+  return getIsNonInteractiveSession()
+    ? 'The image was not valid or in a supported format. Use a PNG, JPEG, GIF, or WebP file.'
+    : 'The image was not valid or in a supported format. Double press esc to remove it, or use a PNG, JPEG, GIF, or WebP file.'
+}
+
 export function getRequestTooLargeErrorMessage(): string {
   const limits = `max ${formatFileSize(PDF_TARGET_RAW_SIZE)}`
   return getIsNonInteractiveSession()
@@ -623,6 +630,21 @@ export function getAssistantMessageFromError(
   ) {
     return createAssistantAPIErrorMessage({
       content: getImageTooLargeErrorMessage(),
+      errorDetails: error.message,
+    })
+  }
+
+  // Invalid / unsupported image data (e.g. a non-image file renamed to .png).
+  // Left unclassified this 400 repeats on every turn; errorDetails lets
+  // reactive compact strip the offending block in memory and retry.
+  if (
+    error instanceof APIError &&
+    error.status === 400 &&
+    error.message.includes('unsupported image')
+  ) {
+    return createAssistantAPIErrorMessage({
+      content: getInvalidImageErrorMessage(),
+      error: 'invalid_request',
       errorDetails: error.message,
     })
   }

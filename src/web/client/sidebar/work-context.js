@@ -24,8 +24,6 @@ import { WORK_SLOT_DEF } from './work-state.js'
       kind: projectKey ? 'project' : 'workspace',
       projectKey,
       projectLabel: projectKey, // 槽键 = 项目 label（/gateway/sessions 的 groups label）
-      mode: state.sbMode, // 'chat' | 'work'
-      selectedTab: state.wkTab, // 'files' | 'chat'
     }
   }
 
@@ -47,7 +45,6 @@ import { WORK_SLOT_DEF } from './work-state.js'
     const isLive = c.kind === 'project' && c.projectKey === state.workSlotKey
     const slot = c.kind !== 'project' ? null : (isLive ? state : getWorkProjectSlot(c.projectKey))
     return {
-      tab: c.selectedTab,
       chats: slot && Array.isArray(slot.wkChats) ? slot.wkChats.slice() : [],
       files: slot && Array.isArray(slot.wkFiles) ? slot.wkFiles.slice() : [],
       activeFile: slot ? slot.workFile || '' : '',

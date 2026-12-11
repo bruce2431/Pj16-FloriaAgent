@@ -4,7 +4,8 @@
 
 import { GATEWAY, gateAwait } from '../engine/gateway.js'
 import { I, fileIcon } from '../core/icons.js'
-import { MENTION_PATH_RE, MENTION_PLUGIN_RE, MENTION_SESSION_ICON, MENTION_SESSION_RE, QUOTE_PDF_RE, QUOTE_REF_RE, QUOTE_REPLY_RE, fileLinkMarkdown, foldQuoteBodies, mentionChipHtml, mentionPathToken, pdfLinkMarkdown, quoteBlockMarkdown, quotePdfChipHtml, quoteRefChipHtml, quoteReplyChipHtml, splitSessionToken, unfoldQuoteBodies, unescapeMentionPath } from '../core/mention-syntax.js'
+import { MENTION_SESSION_ICON, dirLink, fileLinkMarkdown, pluginLink, quotePdfLink, quoteReplyLink, sessionLink, skillLink, unescapeMentionPath, unfoldQuoteBodies } from '../core/mention-syntax.js'
+import { mdHtml } from '../core/markdown.js'
 import { sessionCwd } from '../engine/sessions.js'
 import { state } from '../engine/state.js'
 import { esc } from '../core/util.js'
@@ -63,15 +64,13 @@ import { pickEnter } from './toolbar/pick.js'
   //    PDF = 引用块原文 + 来源链接 `[\`a.pdf · 第 7 页\`](路径#p7)`（原文必须进消息，PDF 无行号）；
   //  回复引用（非文件）= 原文必须进消息、没有文件位置可查，保持令牌块（`QUOTE_REPLY_BODY_RE`）。
   //  首尾不留多余换行（留了会撑出多余行距，2026-09-28 用户实报「自带一个换行」）。
+  // 引用落地 = 标准 md 链接（唯一来源格式）：PDF/回复把原文放进链接地址的 body 字段（折叠），
+  // 发送时 unfoldQuoteBodies 还原成「锚点链接 + 引用块」，模型读原文而不是百分号编码。
   function refToken(d) {
-    if (d.rkind === 'pdf') {
-      const link = pdfLinkMarkdown(refPath(d.file, d.proj), d.p0, d.p1)
-      const body = quoteBlockMarkdown(d.quote)
-      return body ? body + '\n\n' + link : link
-    }
+    if (d.rkind === 'pdf') return quotePdfLink(refPath(d.file, d.proj), d.p0, d.p1, d.quote)
     if (d.rkind !== 'file') {
       const title = String(d.title || '本会话').replace(/[\]|\r\n]/g, ' ').trim() || '本会话'
-      return `[@引用回复:${d.idx || 0}|${title}]\n${String(d.quote || '')}\n[/引用回复]`
+      return quoteReplyLink(d.idx || 0, title, d.quote)
     }
     return fileLinkMarkdown(refPath(d.file, d.proj), d.l0, d.l1)
   }
@@ -84,23 +83,12 @@ import { pickEnter } from './toolbar/pick.js'
     return proj ? proj + '/' + file : file
   }
 
-  // 引用**原文块**在气泡里的形态（2026-10-21 用户定案）：原文并进锚点令牌的第三个字段（百分号编码），
-  // 由 core/mention-syntax.js 的 chip 构造器渲染成「图标 + 原文」的蓝色引用胶囊（不再有 blockquote 的
-  // margin/padding = 与正文上下对齐，也不再显示「引用自…第 N 条回复」标签）。模型侧原文不动（令牌块原样上行）。
-  // **折叠后不补换行**（2026-10-24 用户实报「引用发送后后面总有莫名其妙的换行」）：胶囊是行内元素，
-  // 用户话术紧接其后自然流动；补 `\n` 会被 mdHtml 拆成下一段并落 `<br>`，表现为「引用后凭空换行」。
-  // 三个渲染入口（messages.js userBodyHtml / approval.js renderTransient 的 bodyText 与队列 txt）共用本收口。
-  const quoteBodiesAsMarkdown = foldQuoteBodies
+  // 引用块（锚点链接 + `> 原文`）由 mdHtml 直接渲染，发送/渲染两侧不再需要折叠改写。
 
   // 实时回显的用户消息：把令牌转 chip（与离线 messagesHtml 的 mdInline 一致）
+  // 实时回显 = 消息区同一渲染口（mdHtml）：链接/chip/引用块只有一套解析，两处不分叉。
   function renderUserText(text) {
-    return esc(text)
-      .replace(MENTION_PLUGIN_RE, (_, n) => mentionChipHtml('plugin', n))
-      .replace(MENTION_SESSION_RE, (_, n) => mentionChipHtml('session', n))
-      .replace(MENTION_PATH_RE, (_, t, p) => mentionChipHtml('path', p, t === '目录' ? 'dir' : 'file'))
-      .replace(QUOTE_REF_RE, (_, p, a, b) => quoteRefChipHtml(p, a, b))
-      .replace(QUOTE_REPLY_RE, (_, i, t, b) => quoteReplyChipHtml(i, t, b))
-      .replace(QUOTE_PDF_RE, (_, p, a, b, q) => quotePdfChipHtml(p, a, b, q))
+    return mdHtml(text)
   }
 
   // 序列化 = CM doc 原文（2026-10-14 CM6 接管）：令牌文本本就是序列化形态、chip 是它的装饰视图。
@@ -115,10 +103,8 @@ import { pickEnter } from './toolbar/pick.js'
   // 整串（含令牌）都进了 `match` 过滤 ⇒ 任何搜索一律零命中（用户实报「底栏存在一个链接的时候，
   // 再次搜索则什么都搜索不出来」）。剥离后连续空白压成一个，避免残留分隔影响匹配。
   const CHIP_STRIP_RES = [
-    MENTION_SESSION_RE, MENTION_PLUGIN_RE, MENTION_PATH_RE,
-    QUOTE_REF_RE, QUOTE_REPLY_RE, QUOTE_PDF_RE,
-    /\[[^\]\n]*\]\(uploads\/[^)\s]+\)/g, // 上传附件正文引用（CM6 CM_ATT_LINK 同文法）
-    /\s*\[文件:[^\]]*\]/g,               // 上传文件占位（发送期拼入）
+    /!?\[(?:\\.|[^\]\\])*\]\((?:\\.|[^)\s])+\)/g, // md 链接/图片（文件、附件、floria: 引用同文法）
+    /\s*\[文件:[^\]]*\]/g,                        // 上传文件占位（发送期拼入，内部传输令牌）
   ]
   function stripChipTokens(text) {
     let s = String(text == null ? '' : text)
@@ -193,7 +179,7 @@ import { pickEnter } from './toolbar/pick.js'
       const ins = it.el && it.el.insert
       if (!ins) return
       const text = ins.type === 'path'
-        ? (ins.pathType === 'dir' ? mentionPathToken(ins.path, 'dir') : fileLinkMarkdown(ins.path))
+        ? (ins.pathType === 'dir' ? dirLink(ins.path) : fileLinkMarkdown(ins.path))
         : ins.type === 'token' ? ins.token : ins.text
       if (!text) return
       const pos = cmView ? cmView.state.selection.main.from : mention.anchor
@@ -225,14 +211,16 @@ import { pickEnter } from './toolbar/pick.js'
     if (it) selectMentionItem(it)
   }
 
-  // 选中项 → 令牌 + 尾随空格替换 @查询区间（[mention.anchor, 光标]），光标到空格后。sid 仅会话
-  // chip 有（寻址键，序列化为 `[会话:标题|sid]`；插件/技能无 sid）。
+  // 选中项 → md 链接 + 尾随空格替换 @查询区间（[mention.anchor, 光标]），光标到空格后。
+  // 地址承载类型与寻址键（sid 进 session 地址），显示文字只放名字/标题。
   function insertMention(kind, name, sid, ptype) {
     const token = kind === 'session'
-      ? (sid ? `[会话:${name}|${sid}]` : `[会话:${name}]`)
-      : kind === 'path'
-        ? (ptype === 'dir' ? mentionPathToken(name, 'dir') : fileLinkMarkdown(name))
-        : `[插件:${name}]`
+      ? sessionLink(name, sid)
+      : kind === 'skill'
+        ? skillLink(name)
+        : kind === 'path'
+          ? (ptype === 'dir' ? dirLink(name) : fileLinkMarkdown(name))
+          : pluginLink(name)
     const pos = cmView ? cmView.state.selection.main.from : mention.anchor
     composerReplaceRange(mention.anchor, pos, token + ' ')
     closeMentionPop()
@@ -284,22 +272,15 @@ import { pickEnter } from './toolbar/pick.js'
   }
 
 export {
-  MENTION_PATH_RE,
   MENTION_PLUGIN_ICON,
-  MENTION_PLUGIN_RE,
   MENTION_SESSION_ICON,
-  MENTION_SESSION_RE,
   MENTION_SKILL_ICON,
   MENTION_UP_ICON,
-  QUOTE_PDF_RE,
-  QUOTE_REF_RE,
-  QUOTE_REPLY_RE,
   buildMentionChip,
   closeMentionPop,
   enterMentionDir,
   insertMention,
   mention,
-  mentionChipHtml,
   mentionChipIcon,
   moveMentionSel,
   onCompositionEnd,
@@ -307,15 +288,11 @@ export {
   onInputMention,
   openMentionPopAtCaret,
   openMentionPopPlus,
-  quotePdfChipHtml,
-  quoteRefChipHtml,
-  stripChipTokens,
-  toolbarQueryText,
-  quoteReplyChipHtml,
   renderUserText,
   resetMention,
   selectMention,
   selectMentionItem,
   serializeInput,
-  quoteBodiesAsMarkdown,
+  stripChipTokens,
+  toolbarQueryText,
 }

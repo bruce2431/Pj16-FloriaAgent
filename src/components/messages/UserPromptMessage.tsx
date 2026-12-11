@@ -68,9 +68,11 @@ export function UserPromptMessage({
     // 来源单独成行；包装与 LLM 实际收到的文本都不动，仅显示层转换。
     const parsed = parseSessionMessage(text);
     const body = parsed ? parsed.body : text;
-    // @提及令牌（遥测端输入的 `[插件:X]`/`[会话:X]`）在 CLI 终端渲染为 `[X]`；会话令牌可带 sid
-    // 精确寻址（`[会话:标题|sid]`，@ 提及 chip 序列化）→ 显示只留标题。
-    const t = body.replace(/\[(?:插件|会话):([^\]|]+)(?:\|[^\]]*)?\]/g, '[$1]');
+    // @ 提及 = md 链接 `[文字](floria:…)`：终端只显示方括号文字，地址不上屏；
+    // 旧令牌 `[插件:X]`/`[会话:X|sid]` 仅作历史消息只读兼容。
+    const t = body
+      .replace(/\[((?:\\.|[^\]\\])*)\]\(floria:[^)\s]+\)/g, '[$1]')
+      .replace(/\[(?:插件|会话):([^\]|]+)(?:\|[^\]]*)?\]/g, '[$1]');
     const from = parsed?.source;
     if (t.length <= MAX_DISPLAY_CHARS) return { displayText: t, fromSession: from };
     const head = t.slice(0, TRUNCATE_HEAD_CHARS);
