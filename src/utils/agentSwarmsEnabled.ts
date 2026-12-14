@@ -2,24 +2,14 @@ import { getFeatureValue_CACHED_MAY_BE_STALE } from '../services/analytics/growt
 import { isEnvTruthy } from './envUtils.js'
 
 /**
- * Check if --agent-teams flag is provided via CLI.
- * Checks process.argv directly to avoid import cycles with bootstrap/state.
- * Note: The flag is only shown in help for ant users, but if external users
- * pass it anyway, it will work (subject to the killswitch).
- */
-function isAgentTeamsFlagSet(): boolean {
-  return process.argv.includes('--agent-teams')
-}
-
-/**
  * Centralized runtime check for agent teams/teammate features.
  * This is the single gate that should be checked everywhere teammates
  * are referenced (prompts, code, tools isEnabled, UI, etc.).
  *
  * Ant builds: always enabled.
- * External builds require both:
- * 1. Opt-in via CLAUDE_CODE_EXPERIMENTAL_AGENT_TEAMS env var OR --agent-teams flag
- * 2. GrowthBook gate 'tengu_amber_flint' enabled (killswitch)
+ * External builds: enabled by default（Floria 定案）；显式把
+ * CLAUDE_CODE_EXPERIMENTAL_AGENT_TEAMS 设为 0/false 才关闭，仍受 GrowthBook
+ * gate 'tengu_amber_flint' killswitch 约束。
  */
 export function isAgentSwarmsEnabled(): boolean {
   // Ant: always on
@@ -27,11 +17,9 @@ export function isAgentSwarmsEnabled(): boolean {
     return true
   }
 
-  // External: require opt-in via env var or --agent-teams flag
-  if (
-    !isEnvTruthy(process.env.CLAUDE_CODE_EXPERIMENTAL_AGENT_TEAMS) &&
-    !isAgentTeamsFlagSet()
-  ) {
+  // External: 默认开启；仅显式关闭值生效
+  const optIn = process.env.CLAUDE_CODE_EXPERIMENTAL_AGENT_TEAMS
+  if (optIn !== undefined && !isEnvTruthy(optIn)) {
     return false
   }
 

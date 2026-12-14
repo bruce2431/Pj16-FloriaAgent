@@ -13,6 +13,7 @@ import {
   AUTOCOMPACT_BUFFER_TOKENS,
   getEffectiveContextWindowSize,
 } from '../services/compact/autoCompact.js'
+import { BASH_STDERR_TAG, BASH_STDOUT_TAG } from '../constants/xml.js'
 import {
   roughTokenCountEstimation,
   roughTokenCountEstimationForMessage,
@@ -28,6 +29,7 @@ import {
 } from '../cost-tracker.js'
 import type { Message } from '../types/message.js'
 import { getContextWindowForModel } from './context.js'
+import { calculateUSDCost } from './modelCost.js'
 import { getUsdCnyRate } from './modelPricing.js'
 import { getTokenUsage } from './tokens.js'
 
@@ -53,6 +55,14 @@ export type SessionCostSnapshot = {
   unpriced: boolean
 }
 
+/** 单回合消耗：turn = 该 API 响应在会话内的序号（1 起），tokens = 输入 + 缓存 + 输出 */
+export type TurnUsagePoint = {
+  turn: number
+  tokens: number
+  /** 该回合计价（USD，与 cost-tracker 同一 calculateUSDCost 口径） */
+  costUsd: number
+}
+
 export type SessionUsageSnapshot = {
   total: number
   input: number
@@ -62,6 +72,7 @@ export type SessionUsageSnapshot = {
   cacheHit: number | null
   model: string | null
   cost: SessionCostSnapshot
+  turns: TurnUsagePoint[]
 }
 
 export type ContextSnapshot = {
@@ -73,12 +84,32 @@ export type ContextSnapshot = {
   usage: { input: number; cacheCreate: number; cacheRead: number; output: number }
   breakdown: UsageBreakdown
   topTools: Array<{ name: string; tokens: number }>
+  /** 按工具名拆分的调用/结果 token（转录估算） */
+  toolDetail: Array<{ name: string; call: number; result: number }>
+  /** 系统提示词 token（CLI 侧按当前 prompt 估算；未就绪时缺省） */
+  systemPrompt?: number
+  /** 各工具 schema token（CLI 侧按工具定义估算；未就绪时缺省） */
+  toolSchemas?: Array<{ name: string; tokens: number }>
   topAttachments: Array<{ name: string; tokens: number }>
+}
+
+/** 系统提示与工具 schema 的估算结果（REPL 按 tools/model 异步算一次后写入） */
+export type SystemBreakdown = {
+  systemPrompt: number
+  tools: Array<{ name: string; tokens: number }>
+}
+
+let systemBreakdown: SystemBreakdown | null = null
+
+export function setSystemBreakdown(v: SystemBreakdown | null): void {
+  systemBreakdown = v
 }
 
 type MsgEstimate = {
   breakdown: UsageBreakdown
   tools: Map<string, number>
+  toolCalls: Map<string, number>
+  toolResults: Map<string, number>
   attachments: Map<string, number>
 }
 
@@ -101,11 +132,24 @@ const toolNames = new Map<string, string>()
 // 每条消息的估算结果（消息对象稳定引用：流式只替换末条，历史消息命中缓存）。
 const estimateCache = new WeakMap<object, MsgEstimate>()
 
-function estimateContent(content: unknown): { breakdown: UsageBreakdown; tools: Map<string, number> } {
+function estimateContent(
+  content: unknown,
+  bucket: 'user' | 'assistant' = 'user',
+): {
+  breakdown: UsageBreakdown
+  tools: Map<string, number>
+  toolCalls: Map<string, number>
+  toolResults: Map<string, number>
+} {
   const breakdown = zeroBreakdown()
   const tools = new Map<string, number>()
+  const toolCalls = new Map<string, number>()
+  const toolResults = new Map<string, number>()
   const addTool = (name: string, tokens: number): void => {
     tools.set(name, (tools.get(name) ?? 0) + tokens)
+  }
+  const add = (m: Map<string, number>, name: string, tokens: number): void => {
+    m.set(name, (m.get(name) ?? 0) + tokens)
   }
   const walk = (c: unknown, bucket: 'user' | 'assistant'): void => {
     if (typeof c === 'string') {
@@ -132,12 +176,14 @@ function estimateContent(content: unknown): { breakdown: UsageBreakdown; tools: 
         const tokens = roughTokenCountEstimation(name + input)
         breakdown.toolCall += tokens
         addTool(name, tokens)
+        add(toolCalls, name, tokens)
       } else if (type === 'tool_result') {
         const name =
           typeof b.tool_use_id === 'string' ? (toolNames.get(b.tool_use_id) ?? 'unknown') : 'unknown'
         const tokens = estimateResultTokens(b.content)
         breakdown.toolResult += tokens
         addTool(name, tokens)
+        add(toolResults, name, tokens)
       } else if (type === 'thinking') {
         breakdown.thinking += roughTokenCountEstimation(
           typeof b.thinking === 'string' ? b.thinking : '',
@@ -160,7 +206,8 @@ function estimateContent(content: unknown): { breakdown: UsageBreakdown; tools: 
       }
     }
   }
-  return { breakdown, tools }
+  walk(content, bucket)
+  return { breakdown, tools, toolCalls, toolResults }
 }
 
 function estimateResultTokens(content: unknown): number {
@@ -199,12 +246,18 @@ function estimateMessage(m: Message): MsgEstimate {
     const attachments = new Map<string, number>()
     const att = (m as { attachment?: { type?: unknown } }).attachment
     attachments.set(typeof att?.type === 'string' ? att.type : 'unknown', tokens)
-    est = { breakdown, tools: new Map(), attachments }
+    est = {
+      breakdown,
+      tools: new Map(),
+      toolCalls: new Map(),
+      toolResults: new Map(),
+      attachments,
+    }
   } else {
     const content = (m as { message?: { content?: unknown } }).message?.content
     const role = m.type === 'user' ? 'user' : 'assistant'
-    const { breakdown, tools } = estimateContent(content)
-    est = { breakdown, tools, attachments: new Map() }
+    const { breakdown, tools, toolCalls, toolResults } = estimateContent(content, role)
+    est = { breakdown, tools, toolCalls, toolResults, attachments: new Map() }
   }
   estimateCache.set(m as object, est)
   return est
@@ -234,7 +287,112 @@ export function buildSessionCost(): SessionCostSnapshot {
   }
 }
 
-export function buildSessionUsage(model: string | null): SessionUsageSnapshot {
+const MAX_TURN_POINTS = 300
+
+type TurnAttempt = {
+  input: number
+  cacheRead: number
+  cacheWrite: number
+  output: number
+  model: string | null
+}
+
+/**
+ * 回合口径与 conversationDisplay 的 turnUsage 一致：真实用户消息切回合，回合内每次 API 响应
+ * 都计入（工具循环会多次调用）；同响应的拆分记录按 message.id 逐字段取最大去重。
+ * 流式/末回合在每次快照时即时结算。
+ */
+function buildTurnUsage(
+  messages: readonly Message[],
+  fallbackModel: string | null,
+): TurnUsagePoint[] {
+  const points: TurnUsagePoint[] = []
+  let attempts = new Map<string, TurnAttempt>()
+  let turn = 0
+  let hasStart = false
+
+  const closeTurn = (): void => {
+    if (!hasStart) return
+    let input = 0
+    let cacheRead = 0
+    let cacheWrite = 0
+    let output = 0
+    let costUsd = 0
+    for (const a of attempts.values()) {
+      input += a.input
+      cacheRead += a.cacheRead
+      cacheWrite += a.cacheWrite
+      output += a.output
+      const model = a.model || fallbackModel
+      if (model) {
+        costUsd += calculateUSDCost(model, {
+          input_tokens: a.input,
+          output_tokens: a.output,
+          cache_read_input_tokens: a.cacheRead,
+          cache_creation_input_tokens: a.cacheWrite,
+        } as never)
+      }
+    }
+    const tokens = input + cacheRead + cacheWrite + output
+    if (tokens > 0) points.push({ turn, tokens, costUsd })
+    attempts = new Map()
+    hasStart = false
+  }
+
+  for (let i = 0; i < messages.length; i++) {
+    const m = messages[i]!
+    if (m.type === 'user' && isRealUserMessage(m)) {
+      closeTurn()
+      turn++
+      hasStart = true
+      continue
+    }
+    const u = getTokenUsage(m)
+    if (!u) continue
+    const meta = (m as { message?: { id?: unknown; model?: unknown }; uuid?: string }).message
+    const id = String((meta as { id?: unknown } | undefined)?.id ?? (m as { uuid?: string }).uuid ?? '#' + i)
+    const cur = attempts.get(id) ?? {
+      input: 0,
+      cacheRead: 0,
+      cacheWrite: 0,
+      output: 0,
+      model: null,
+    }
+    cur.input = Math.max(cur.input, Number(u.input_tokens) || 0)
+    cur.cacheRead = Math.max(cur.cacheRead, Number(u.cache_read_input_tokens) || 0)
+    cur.cacheWrite = Math.max(cur.cacheWrite, Number(u.cache_creation_input_tokens) || 0)
+    cur.output = Math.max(cur.output, Number(u.output_tokens) || 0)
+    if (typeof meta?.model === 'string' && meta.model) cur.model = meta.model
+    attempts.set(id, cur)
+  }
+  closeTurn()
+  return points.slice(-MAX_TURN_POINTS)
+}
+
+/** 真实用户输入才切回合：tool_result 回填、!bash 输出、injected 引导都是回合内记录 */
+function isRealUserMessage(m: Message): boolean {
+  if ((m as { injected?: boolean }).injected === true) return false
+  const content = (m as { message?: { content?: unknown } }).message?.content
+  if (Array.isArray(content)) {
+    if (content.some((b) => (b as { type?: string })?.type === 'tool_result')) return false
+    const isBashOutput = content.some((b) => {
+      const t = (b as { type?: string; text?: unknown })
+      return (
+        t?.type === 'text' &&
+        typeof t.text === 'string' &&
+        (t.text.trimStart().startsWith(`<${BASH_STDOUT_TAG}>`) ||
+          t.text.trimStart().startsWith(`<${BASH_STDERR_TAG}>`))
+      )
+    })
+    if (isBashOutput) return false
+  }
+  return true
+}
+
+export function buildSessionUsage(
+  model: string | null,
+  messages: readonly Message[] = [],
+): SessionUsageSnapshot {
   const input = getTotalInputTokens()
   const cacheRead = getTotalCacheReadInputTokens()
   const cacheWrite = getTotalCacheCreationInputTokens()
@@ -249,6 +407,7 @@ export function buildSessionUsage(model: string | null): SessionUsageSnapshot {
     cacheHit: billedInput > 0 ? Math.round((cacheRead / billedInput) * 1000) / 10 : null,
     model,
     cost: buildSessionCost(),
+    turns: buildTurnUsage(messages, model),
   }
 }
 
@@ -280,14 +439,21 @@ function buildContext(messages: readonly Message[], fallbackModel: string): Cont
 
   const breakdown = zeroBreakdown()
   const tools = new Map<string, number>()
+  const toolCalls = new Map<string, number>()
+  const toolResults = new Map<string, number>()
   const attachments = new Map<string, number>()
+  const addTo = (m: Map<string, number>, k: string, v: number): void => {
+    m.set(k, (m.get(k) ?? 0) + v)
+  }
   for (const m of messages) {
     const est = estimateMessage(m)
     for (const key of Object.keys(breakdown) as Array<keyof UsageBreakdown>) {
       breakdown[key] += est.breakdown[key]
     }
-    for (const [k, v] of est.tools) tools.set(k, (tools.get(k) ?? 0) + v)
-    for (const [k, v] of est.attachments) attachments.set(k, (attachments.get(k) ?? 0) + v)
+    for (const [k, v] of est.tools) addTo(tools, k, v)
+    for (const [k, v] of est.toolCalls) addTo(toolCalls, k, v)
+    for (const [k, v] of est.toolResults) addTo(toolResults, k, v)
+    for (const [k, v] of est.attachments) addTo(attachments, k, v)
   }
   const estimated =
     breakdown.user +
@@ -296,7 +462,13 @@ function buildContext(messages: readonly Message[], fallbackModel: string): Cont
     breakdown.toolCall +
     breakdown.toolResult +
     breakdown.attachment
-  breakdown.fixed = Math.max(0, usedTokens - estimated)
+  const sb = systemBreakdown
+  const systemPromptTokens = sb ? sb.systemPrompt : 0
+  const toolSchemas = sb
+    ? sb.tools.filter((t) => t.tokens > 0).sort((a, b) => b.tokens - a.tokens)
+    : []
+  const toolSchemaTotal = toolSchemas.reduce((sum, t) => sum + t.tokens, 0)
+  breakdown.fixed = Math.max(0, usedTokens - estimated - systemPromptTokens - toolSchemaTotal)
 
   const top = (m: Map<string, number>): Array<{ name: string; tokens: number }> =>
     [...m.entries()]
@@ -323,7 +495,20 @@ function buildContext(messages: readonly Message[], fallbackModel: string): Cont
       output: Number(usage.output_tokens) || 0,
     },
     breakdown,
+    systemPrompt: systemPromptTokens,
+    toolSchemas,
     topTools: top(tools),
+    toolDetail: [...tools.entries()]
+      .map(([name, tokens]) => ({
+        name,
+        call: toolCalls.get(name) ?? 0,
+        result: toolResults.get(name) ?? 0,
+        tokens,
+      }))
+      .filter((t) => t.tokens > 0)
+      .sort((a, b) => b.tokens - a.tokens)
+      .slice(0, 10)
+      .map(({ name, call, result }) => ({ name, call, result })),
     topAttachments: top(attachments),
   }
 }
@@ -331,10 +516,12 @@ function buildContext(messages: readonly Message[], fallbackModel: string): Cont
 export function buildUsageState(
   messages: readonly Message[],
   fallbackModel: string,
+  /** 全量历史（REPL 渲染态 messages 只保留尾部窗口，回合图需全量才能覆盖整段会话） */
+  historyMessages?: readonly Message[],
 ): { usage: SessionUsageSnapshot; context: ContextSnapshot | null } {
   const model = lastModelOf(messages) ?? (fallbackModel || null)
   return {
-    usage: buildSessionUsage(model),
+    usage: buildSessionUsage(model, historyMessages ?? messages),
     context: buildContext(messages, fallbackModel),
   }
 }

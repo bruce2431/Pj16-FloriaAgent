@@ -139,7 +139,8 @@ import { logEvent, type AnalyticsMetadata_I_VERIFIED_THIS_IS_NOT_CODE_OR_FILEPAT
 import { getFeatureValue_CACHED_MAY_BE_STALE } from 'src/services/analytics/growthbook.js';
 import { textForResubmit, handleMessageFromStream, type StreamingToolUse, type StreamingThinking, isCompactBoundaryMessage, getMessagesAfterCompactBoundary, getContentText, createUserMessage, createAssistantMessage, createTurnDurationMessage, createAgentsKilledMessage, createApiMetricsMessage, createSystemMessage, createCommandInputMessage, formatCommandInputTags } from '../utils/messages.js';
 import { buildDisplayDelta, exportConversationToServer, sendSessionActivity } from '../utils/conversationDisplay.js';
-import { buildUsageState } from '../utils/gatewayUsageSnapshot.js';
+import { buildUsageState, setSystemBreakdown } from '../utils/gatewayUsageSnapshot.js';
+import { roughTokenCountEstimation } from '../services/tokenEstimation.js';
 import { buildFilesState, readTeammateTranscriptFromTasks, teammateProjectSubagentsDirs } from '../utils/gatewayFilesSnapshot.js';
 import { getCwd } from '../utils/cwd.js';
 import { generateSessionTitle } from '../utils/sessionTitle.js';
@@ -850,6 +851,50 @@ export function REPL({
       allowedAgentTypes: resolved.allowedAgentTypes
     };
   }, [mainThreadAgentDefinition, mergedTools]);
+
+  // 系统提示与工具 schema 的 token 估算（上下文饼图分类用）：tools/model/权限变化时重算一次。
+  // prompt() 可能较慢，非关键路径失败保持旧值。
+  useEffect(() => {
+    let cancelled = false
+    const getToolPermissionContext = async () => toolPermissionContext
+    void (async () => {
+      try {
+        const agents = agentDefinitions?.activeAgents ?? []
+        const [sections, schemas] = await Promise.all([
+          getSystemPrompt(
+            tools,
+            mainLoopModel,
+            Array.from(toolPermissionContext.additionalWorkingDirectories.keys()),
+            mcpClients,
+          ),
+          Promise.all(
+            tools.map(async (t) => {
+              let description = ''
+              try {
+                description = await t.prompt({ getToolPermissionContext, tools, agents })
+              } catch {
+                /* 估不到按空描述计 */
+              }
+              const tokens = roughTokenCountEstimation(
+                JSON.stringify({ name: t.name, description, input_schema: t.inputJSONSchema ?? {} }),
+              )
+              return { name: t.name, tokens }
+            }),
+          ),
+        ])
+        if (cancelled) return
+        setSystemBreakdown({
+          systemPrompt: roughTokenCountEstimation(sections.join('\n\n')),
+          tools: schemas,
+        })
+      } catch {
+        /* 非关键路径，忽略 */
+      }
+    })()
+    return () => {
+      cancelled = true
+    }
+  }, [tools, mainLoopModel, agentDefinitions, toolPermissionContext, mcpClients])
 
   // Merge commands from local state, plugins, and MCP
   const commandsWithPlugins = useMergedCommands(localCommands, plugins.commands as Command[]);
@@ -1613,9 +1658,9 @@ export function REPL({
       const d = buildDisplayDelta(messages, exportSessionId, mode)
       // 2026-11-28 用量/上下文快照（网关只做传输）：与 delta 同拍上报，web 底栏 token 胶囊 +
       // 上下文环的唯一数据源；估算带每条消息 WeakMap 缓存，流式只重算末条。
-      const usageState = buildUsageState(messages, mainLoopModel)
-      // 2026-11-28 摘要浮层快照（与 usage 同拍）：粘贴/上传文件（会话 file-cache 目录）+ 变更文件
-      // （/diff 同源，web 只渲染 isNew）。网关只做传输。
+      const usageState = buildUsageState(messages, mainLoopModel, messagesRef.current)
+      // 2026-11-28 摘要浮层快照（与 usage 同拍）：粘贴/上传文件（会话 file-cache 目录）+ send_user_file
+      // 投递的新建文件。网关只做传输。
       // 2026-12-04 插件列：本回合模型可见的技能/插件命令（SkillTool 清单口径：prompt 命令、非内置、
       // 非仅用户调用），名字原样上报。
       const exposedPlugins = commands

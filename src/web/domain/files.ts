@@ -281,22 +281,24 @@ function revealLibsOf(): RevealLibs | null {
   }
 }
 
-export function revealInExplorer(abs: string, isDirFlag: boolean): void {
+export type RevealResult = { ok: boolean; error?: string }
+
+export function revealInExplorer(abs: string, isDirFlag: boolean): RevealResult {
   const libs = revealLibsOf()
-  if (!libs) return
+  if (!libs) return { ok: false, error: '资源管理器调用不可用（FFI 初始化失败）' }
   const before = new Map(libs.windows().map((w) => [String(w.hwnd), w.visible]))
   const wbuf = Buffer.from(abs + '\0', 'utf16le')
   const pidlOut = new BigUint64Array(1)
   const hrParse = libs.parse(wbuf, pidlOut)
   if (hrParse !== 0 || !pidlOut[0]) {
     console.log(`[gateway] 资源管理器定位失败：SHParseDisplayName hr=${hrParse}`)
-    return
+    return { ok: false, error: `定位失败（SHParseDisplayName hr=${hrParse}）` }
   }
   const hrOpen = libs.open(pidlOut[0])
   libs.free(pidlOut[0])
   if (hrOpen !== 0) {
     console.log(`[gateway] 资源管理器定位失败：SHOpenFolderAndSelectItems hr=${hrOpen}`)
-    return
+    return { ok: false, error: `打开失败（SHOpenFolderAndSelectItems hr=${hrOpen}）` }
   }
   const folderName = isDirFlag ? basename(abs) : basename(dirname(abs))
   const deadline = Date.now() + 1600
@@ -318,6 +320,7 @@ export function revealInExplorer(abs: string, isDirFlag: boolean): void {
     if (Date.now() < deadline) setTimeout(tick, 50)
   }
   setTimeout(tick, 30)
+  return { ok: true }
 }
 
 const FILE_HISTORY_CONTEXT = 3

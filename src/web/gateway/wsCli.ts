@@ -19,6 +19,7 @@ import {
   sessionModels,
   sessionQueues,
   sessionTasks,
+  sessionTurnPoints,
   sessionUsageState,
   sockets,
   sseClients,
@@ -30,6 +31,7 @@ import {
 import { isPidAlive, normalizeGatewayTasks } from '../core/utils.js'
 import { applyPendingModelSwitch } from '../domain/models.js'
 import { ensureSseWatches, scheduleSseFlush } from '../domain/sse.js'
+import { absorbTurnPoints } from './core/turnPoints.js'
 import {
   cliHelloPids,
   flushPendingDeliveries,
@@ -101,7 +103,7 @@ export function attachCliSocket(ws: WebSocket, sid: string, root: string): void 
             usage?: unknown
             context?: unknown
             files?: unknown
-            changed?: unknown
+            newFiles?: unknown
             subagents?: unknown
             agentId?: unknown
             agentType?: unknown
@@ -169,9 +171,19 @@ export function attachCliSocket(ws: WebSocket, sid: string, root: string): void 
             return
           }
           if (m.type === 'usage-state') {
-            // 2026-11-28：用量/上下文快照（CLI gatewayUsageSnapshot 算，网关不解释字段，只存转发）。
-            const usage = m.usage && typeof m.usage === 'object' ? m.usage : null
+            // 2026-11-28：用量/上下文快照（CLI gatewayUsageSnapshot 算，网关只存转发）。
+            // 2026-12-13：老 CLI 不带 turns → 用网关按转录/增量累计的回合点补全组合图数据。
+            let usage = m.usage && typeof m.usage === 'object' ? m.usage : null
             const context = m.context && typeof m.context === 'object' ? m.context : null
+            if (usage && !Array.isArray((usage as { turns?: unknown }).turns)) {
+              const rec = sessionTurnPoints.get(sid)
+              if (rec?.points.length) {
+                usage = {
+                  ...(usage as Record<string, unknown>),
+                  turns: rec.points.map(({ turn, tokens, costUsd }) => ({ turn, tokens, costUsd })),
+                }
+              }
+            }
             sessionUsageState.set(sid, { usage, context, updatedAt: Date.now() })
             sweepStaleMaps()
             const s = `data: ${JSON.stringify({ type: 'usage-state', session: sid, usage, context })}\n\n`
@@ -184,7 +196,7 @@ export function attachCliSocket(ws: WebSocket, sid: string, root: string): void 
             // 2026-11-28：摘要浮层快照（CLI gatewayFilesSnapshot 算，网关不解释字段，只存转发）。
             // 2026-11-30：subagents 为子代理清单，teammates 为组员清单（agentId/name/type/status），转录另行按需拉取。
             const pasted = Array.isArray(m.pasted) ? m.pasted : []
-            const changed = Array.isArray(m.changed) ? m.changed : []
+            const newFiles = Array.isArray(m.newFiles) ? m.newFiles.filter((p) => typeof p === 'string' && p) : []
             const teammates = Array.isArray(m.teammates) ? m.teammates : []
             // 2026-12-04 插件列：本回合模型可见的插件/技能命令名（CLI 派生，网关只转发）。
             const plugins = Array.isArray(m.plugins) ? m.plugins.filter((p) => typeof p === 'string' && p) : []
@@ -209,9 +221,9 @@ export function attachCliSocket(ws: WebSocket, sid: string, root: string): void 
                 (description === '' || description === undefined)
               )
             })
-            sessionFilesState.set(sid, { pasted, changed, subagents, teammates, shells, plugins, updatedAt: Date.now() })
+            sessionFilesState.set(sid, { pasted, newFiles, subagents, teammates, shells, plugins, updatedAt: Date.now() })
             sweepStaleMaps()
-            const s = `data: ${JSON.stringify({ type: 'files-state', session: sid, pasted, changed, subagents, teammates, shells, plugins })}\n\n`
+            const s = `data: ${JSON.stringify({ type: 'files-state', session: sid, pasted, newFiles, subagents, teammates, shells, plugins })}\n\n`
             sendAll(sseClients, (c) => {
               c.res.write(s)
             })
@@ -422,6 +434,7 @@ export function attachCliSocket(ws: WebSocket, sid: string, root: string): void 
             const msgs = Array.isArray(m.messages)
               ? m.messages.filter((x) => x && typeof x === 'object').slice(0, 220)
               : []
+            absorbTurnPoints(sid, msgs)
             const s = `data: ${JSON.stringify({ type: 'session-delta', session: sid, seq, anchorSid, messages: msgs })}\n\n`
             sendAll(sseClients, (c) => {
               c.res.write(s)

@@ -45,7 +45,7 @@ const MonitorTool = feature('MONITOR_TOOL')
 const ReviewArtifactTool = feature('REVIEW_ARTIFACT')
   ? require('./tools/ReviewArtifactTool/ReviewArtifactTool.js').ReviewArtifactTool
   : null
-const SendUserFileTool = feature('KAIROS')
+const SendUserFileTool = feature('KAIROS') || feature('KAIROS_BRIEF')
   ? require('./tools/SendUserFileTool/SendUserFileTool.js').SendUserFileTool
   : null
 const PushNotificationTool =

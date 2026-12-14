@@ -30,7 +30,14 @@ import {
   repoVersionCache,
 } from '../../domain/github.js'
 import { listModels, listProviderCatalog } from '../../domain/models.js'
-import { listPlugins, readPluginDir, readSkillDir } from '../../domain/plugins.js'
+import {
+  listPlugins,
+  readConfigItem,
+  readConfigItems,
+  readPluginDir,
+  readSkillDir,
+  saveConfigItem,
+} from '../../domain/plugins.js'
 import { mentionElementsFor } from '../../domain/preview.js'
 import { findProjects, gatewayNeuronRoots } from '../../domain/projects.js'
 import { buildNeuronGraph, listNeuronsForGateway } from '../../neuronViz.js'
@@ -77,6 +84,7 @@ export async function handleCatalogRoutes(ctx: RouteContext): Promise<boolean> {
           label: plLabel,
           plugins: readPluginDir(join(plDir, '.claude', 'plugins')),
           skills: readSkillDir(join(plDir, '.claude', 'skills')),
+          ...readConfigItems(plDir, plLabel),
         })
         return true
       }
@@ -147,6 +155,80 @@ export async function handleCatalogRoutes(ctx: RouteContext): Promise<boolean> {
       sendJson(res, 200, { ok: true, kind, name, enabled })
     } catch (e) {
       sendError(res, e)
+    }
+    return true
+  }
+
+  if (req.method === 'GET' && url.pathname === '/gateway/config/item') {
+    const kind = (url.searchParams.get('kind') || '').trim()
+    const key = (url.searchParams.get('key') || '').trim()
+    const cLabel = (url.searchParams.get('label') || '').trim()
+    try {
+      if (!['agents', 'commands', 'hooks', 'mcp'].includes(kind) || !key) {
+        sendJson(res, 400, { error: '参数非法' })
+        return true
+      }
+      let cBase = root
+      if (cLabel) {
+        const proj = findProjects(root).find((g) => g.label === cLabel)
+        if (!proj) {
+          sendJson(res, 404, { error: 'project not found' })
+          return true
+        }
+        cBase = resolve(proj.dir, '..', '..')
+      }
+      const item = readConfigItem(cBase, kind, key, cLabel)
+      if (!item) {
+        sendJson(res, 404, { error: '条目不存在' })
+        return true
+      }
+      sendJson(res, 200, { item })
+    } catch (e) {
+      sendError(res, e)
+    }
+    return true
+  }
+
+  if (req.method === 'POST' && url.pathname === '/gateway/config/save') {
+    try {
+      let body: unknown
+      try {
+        body = JSON.parse((await readBodyWithLimit(req, 256 * 1024)).toString('utf8') || '{}')
+      } catch (e) {
+        if (e instanceof ReportBodyTooLargeError) {
+          sendJson(res, 413, { error: 'too large' })
+          return true
+        }
+        throw e
+      }
+      if (!body || typeof body !== 'object' || Array.isArray(body)) {
+        sendJson(res, 400, { error: 'invalid body' })
+        return true
+      }
+      const b = body as Record<string, unknown>
+      const kind = typeof b.kind === 'string' ? b.kind : ''
+      const key = typeof b.key === 'string' ? b.key : ''
+      const cLabel = typeof b.label === 'string' ? b.label.trim() : ''
+      const fields = b.fields && typeof b.fields === 'object' && !Array.isArray(b.fields)
+        ? (b.fields as Record<string, unknown>)
+        : null
+      if (!['agents', 'commands', 'hooks', 'mcp'].includes(kind) || !fields) {
+        sendJson(res, 400, { error: 'kind/fields 非法' })
+        return true
+      }
+      let cBase = root
+      if (cLabel) {
+        const proj = findProjects(root).find((g) => g.label === cLabel)
+        if (!proj) {
+          sendJson(res, 404, { error: 'project not found' })
+          return true
+        }
+        cBase = resolve(proj.dir, '..', '..')
+      }
+      const saved = saveConfigItem(cBase, kind, key, fields)
+      sendJson(res, 200, { ok: true, ...saved })
+    } catch (e) {
+      sendJson(res, 400, { error: e instanceof Error ? e.message : String(e) })
     }
     return true
   }

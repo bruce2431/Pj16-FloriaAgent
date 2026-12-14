@@ -5,6 +5,7 @@ import { join } from 'node:path'
 import { findModelProvider, getGlobalActiveModel, isModelInProvider } from '../../../utils/credentials/pool.js'
 import { modelSupportsVision } from '../../../utils/model/vision.js'
 import { saveAgentName, saveCustomTitle } from '../../../utils/sessionStorage.js'
+import { rebuildTurnPoints } from '../core/turnPoints.js'
 import {
   cliClients,
   conversationDisplays,
@@ -88,14 +89,12 @@ export async function handleSessionRoutes(ctx: RouteContext): Promise<boolean> {
         launchModel = m
       }
       const sid = resume ?? randomUUID()
-      // Team 模式（2026-11-30）：严格布尔门，仅 agentTeams === true 时给子进程注入 Teams 环境变量。
-      const agentTeams = parsed.agentTeams === true
       if (launchModel) recordSessionModelLaunch(sid, launchModel, launchProvider)
       spawnWebSession(
         resume,
         project,
         sid,
-        launchModel || agentTeams ? { model: launchModel, provider: launchProvider, agentTeams } : undefined,
+        launchModel ? { model: launchModel, provider: launchProvider } : undefined,
       ).catch((e) => {
         console.error(`[gateway] wsession: 后台启动失败 sid=${sid}`, e)
         pendingDeliveries.delete(sid)
@@ -313,16 +312,26 @@ export async function handleSessionRoutes(ctx: RouteContext): Promise<boolean> {
       data.queued = sessionQueues.get(uuid)?.items ?? []
       data.tasks = sessionTasks.get(uuid)?.tasks ?? []
       data.deltaSeq = sessionDeltaSeq.get(uuid) ?? 0
-      // 2026-11-28 用量/上下文：CLI usage-state 快照原样附带（网关不算不猜；无活动 CLI → null）。
+      // 2026-11-28 用量/上下文：CLI usage-state 快照原样附带（无活动 CLI → null）。
+      // 2026-12-13：老 CLI 不带 turns 时，用完整转录里的 DisplayMessage.turnUsage 重建每回合点并回写快照。
       const us = sessionUsageState.get(uuid)
-      data.usage = us?.usage ?? null
+      let usageOut = us?.usage ?? null
+      if (usageOut && typeof usageOut === 'object' && !Array.isArray((usageOut as { turns?: unknown }).turns)) {
+        const display = Array.isArray(data.display) ? data.display : data.messages
+        const turns = rebuildTurnPoints(uuid, Array.isArray(display) ? display : [])
+        if (turns.length) {
+          usageOut = { ...(usageOut as Record<string, unknown>), turns }
+          sessionUsageState.set(uuid, { usage: usageOut, context: us?.context ?? null, updatedAt: Date.now() })
+        }
+      }
+      data.usage = usageOut
       data.context = us?.context ?? null
       // 2026-11-28 摘要浮层：CLI files-state 快照原样附带（无活动 CLI → 空）。
       const fs = sessionFilesState.get(uuid)
       data.filesState = fs
         ? {
             pasted: fs.pasted,
-            changed: fs.changed,
+            newFiles: fs.newFiles,
             subagents: fs.subagents,
             teammates: fs.teammates,
             shells: fs.shells,

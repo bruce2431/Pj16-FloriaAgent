@@ -10,6 +10,9 @@
  */
 
 import {
+  BASH_INPUT_TAG,
+  BASH_STDERR_TAG,
+  BASH_STDOUT_TAG,
   COMMAND_ARGS_TAG,
   COMMAND_MESSAGE_TAG,
   COMMAND_NAME_TAG,
@@ -101,6 +104,14 @@ export type DisplayMessage = {
    * 来源单独走本字段 → 消费端渲染为气泡外一行灰字（来自 会话：X）。留空则渲染与本地用户消息无异。
    */
   fromSession?: SessionSource
+  /**
+   * 终端输出（!bash 命令历史）：CLI 把 `!cmd` 的执行结果落成
+   * `<bash-stdout>…</bash-stdout><bash-stderr>…</bash-stderr>` 的 user 记录，
+   * 仅是为了喂模型——它不是用户发言。投影时转成 role:'system' + terminal，
+   * web 渲染为终端块（命令回显 + 等宽输出），不进入回合切段。
+   * input = 前一条 `<bash-input>` 的命令原文（跨消息配对后清空）。
+   */
+  terminal?: { input?: string; stdout: string; stderr: string }
 }
 
 export type DisplayMode = 'prompt' | 'transcript' | 'prompt-tail-think'
@@ -556,6 +567,8 @@ export function filterConversationForDisplay(
   // 例外（2026-09-09 用户定案）：后台任务通知恒显示、不受本开关管辖——通知唤醒续跑的
   // 回合里两次正式发言之间的空隙需原位可见（web 渲染为居中浅灰气泡，按时序堆叠）。
   const SHOW_NON_INTERRUPT_HINTS = false
+  // !bash 命令与输出跨两条 user 记录：命令记这里，下一条 <bash-stdout> 投影时取走（消费即清空）。
+  let lastBashInput: string | null = null
   for (const msg of normalized) {
     const timestamp = tsMs(msg.timestamp)
 
@@ -658,8 +671,18 @@ export function filterConversationForDisplay(
       // tool_result 的 user 记录是回合内的工具回填（同一回合仍可能有后续请求），不是真实输入，不切回合；
       // 观众席插话（injected）同理——它是当前回合内的引导，不开新回合。
       const isToolResultRecord = Array.isArray(content) && content.some((b) => b?.type === 'tool_result')
+      // !bash 输出记录不是人发输入，不切回合（其终端块由后续块循环投影）
+      const isBashOutputRecord =
+        Array.isArray(content) &&
+        content.some(
+          (b) =>
+            b?.type === 'text' &&
+            typeof b.text === 'string' &&
+            (b.text.trimStart().startsWith(`<${BASH_STDOUT_TAG}>`) ||
+              b.text.trimStart().startsWith(`<${BASH_STDERR_TAG}>`)),
+        )
       const isInjectedUser = msg.injected === true
-      if (!isToolResultRecord && !isInjectedUser) {
+      if (!isToolResultRecord && !isBashOutputRecord && !isInjectedUser) {
         closeTurnUsage()
         turnHasStart = true
       }
@@ -743,11 +766,34 @@ export function filterConversationForDisplay(
           }
           continue
         }
-        if (db?.kind === 'text' && db.text && db.text.includes('<bash-input>')) {
+        if (db?.kind === 'text' && db.text && db.text.includes(`<${BASH_INPUT_TAG}>`)) {
+          const cmd = extractXmlTag(db.text, BASH_INPUT_TAG)
+          if (cmd?.trim()) lastBashInput = cmd.trim()
           if (SHOW_NON_INTERRUPT_HINTS) {
-            const cmd = extractXmlTag(db.text, 'bash-input')
             if (cmd?.trim()) pushSystemHint(`$ ${cmd.trim()}`, timestamp, msg.uuid)
           }
+          continue
+        }
+        // !bash 执行结果（非用户发言）：CLI 落盘 `<bash-stdout>…</bash-stdout><bash-stderr>…</bash-stderr>`，
+        // 转成 role:'system' + terminal 由 web 渲染终端块；不进入回合切段/计时。
+        if (
+          db?.kind === 'text' &&
+          db.text &&
+          (db.text.trimStart().startsWith(`<${BASH_STDOUT_TAG}>`) ||
+            db.text.trimStart().startsWith(`<${BASH_STDERR_TAG}>`))
+        ) {
+          const rawStdout = extractXmlTag(db.text, BASH_STDOUT_TAG) ?? ''
+          // 大输出被 CLI 持久化到文件时外包 <persisted-output>，取内层（文件路径 + 预览），与 CLI 展示一致
+          const stdout = extractXmlTag(rawStdout, 'persisted-output') ?? rawStdout
+          const stderr = extractXmlTag(db.text, BASH_STDERR_TAG) ?? ''
+          out.push({
+            role: 'system',
+            blocks: [{ kind: 'text', text: stdout }],
+            timestamp,
+            ...(msg.uuid ? { uuid: msg.uuid } : {}),
+            terminal: { ...(lastBashInput ? { input: lastBashInput } : {}), stdout, stderr },
+          })
+          lastBashInput = null
           continue
         }
         if (db) blocks.push(db)

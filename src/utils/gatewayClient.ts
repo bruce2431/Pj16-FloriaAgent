@@ -805,7 +805,7 @@ function resendUsageState(): void {
 
 /**
  * 摘要浮层快照通道（2026-11-28，同 usage-state：网关只做传输）：
- * REPL messages 变化 → gatewayFilesSnapshot 算 {pasted, changed} → {type:'files-state'} →
+ * REPL messages 变化 → gatewayFilesSnapshot 算 {pasted, newFiles} → {type:'files-state'} →
  * 网关按会话存快照 + SSE 群发 → web 摘要浮层。整份快照无状态、乱序无害；重连补发一次。
  */
 let lastFilesStateJson = ''
@@ -820,7 +820,7 @@ function sendFilesState(payload: string): void {
 }
 export function notifyFilesState(state: {
   pasted: unknown[]
-  changed: unknown[]
+  newFiles: unknown[]
   subagents?: unknown[]
   teammates?: unknown[]
   shells?: unknown[]

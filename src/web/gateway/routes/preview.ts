@@ -196,12 +196,19 @@ export async function handlePreviewRoutes(ctx: RouteContext): Promise<boolean> {
       return true
     }
     try {
-      const cDir = resolve(cProj.dir, '..', 'preview')
+      const cDir = previewDirOf(cProj)
+      // 网关单点归一：项目级 backend 存在时，该项目全部卡都视为 backend 卡（卡内 api/* 只有
+      // /backend 代理链可达），前端不再各自推断。
+      const projBackendName = cProj.backendCfg ? String(cProj.backendCfg.name || '') : ''
+      const withBackend = <T extends { backend?: boolean; backendName?: string }>(c: T): T =>
+        cProj.hasBackend ? { ...c, backend: true, backendName: c.backendName || projBackendName } : c
       sendJson(res, 200, {
         label: cLabel,
-        cards: readPreviewCards(cDir).map(publicPreviewCard),
+        cards: readPreviewCards(cDir).map(publicPreviewCard).map(withBackend),
         quoteActions: readPreviewQuoteActions(cDir),
-        previewCards: readPreviewPaneCards(cDir).map(publicPreviewCard),
+        previewCards: readPreviewPaneCards(cDir).map(publicPreviewCard).map(withBackend),
+        hasBackend: !!cProj.hasBackend,
+        backendName: projBackendName,
         hasIndex: existsSync(join(cDir, 'index.html')),
         indexEnabled: !existsSync(join(cDir, CUSTOMIZATION_DISABLED_MARKER)),
       })

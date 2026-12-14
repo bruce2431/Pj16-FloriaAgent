@@ -1,30 +1,22 @@
 /**
  * web 摘要浮层数据源（与 usage-state 同链：CLI 算、网关只传输）：
  * - pasted = 本会话用户粘贴/上传的文件（<会话根>/.claude/file-cache/<会话 id>/ 下的文件）
- * - changed = 本会话文件变更（转录 toolUseResult 聚合，与 /diff 回合视图同一套抽取规则；
- *   web 只渲染 isNew = 新建文件）
+ * - newFiles = 本会话通过 send_user_file 投递给用户的文件（新建文件组）
  * - subagents = 本会话子代理清单（subagents/** 落盘的 .meta.json + 运行中任务）
  * 路径统一转成相对 cwd，web 直接展示。整份快照无状态，重连补发一次即可。
  * 子代理转录不随快照下发：web 点开某条时按需经网关 GET /gateway/subagent 向本进程拉取。
  */
 import { createHash } from 'crypto'
 import { closeSync, existsSync, openSync, readFileSync, readSync, readdirSync, statSync } from 'fs'
-import { basename, dirname, join, relative, resolve } from 'path'
+import { basename, dirname, isAbsolute, join, relative, resolve } from 'path'
 import { getSessionId } from '../bootstrap/state.js'
-import { collectChangedFiles } from '../hooks/useTurnDiffs.js'
+import { SEND_USER_FILE_TOOL_NAME } from '../tools/SendUserFileTool/prompt.js'
 import type { Message } from '../types/message.js'
 import { getCwd } from './cwd.js'
 import { filterConversationForDisplay } from './conversationDisplay.js'
 import { getSessionFileCacheDir } from './fileCache.js'
 import type { FileStateCache } from './fileStateCache.js'
 import { getAgentTranscriptPath, getProjectDir, getTranscriptPath } from './sessionStorage.js'
-
-export type FilesStateChanged = {
-  path: string
-  added: number
-  removed: number
-  isNew: boolean
-}
 
 export type FilesStateSubagent = {
   agentId: string
@@ -65,7 +57,7 @@ export type FilesStateShell = {
 
 export type FilesState = {
   pasted: string[]
-  changed: FilesStateChanged[]
+  newFiles: string[]
   subagents: FilesStateSubagent[]
   teammates: FilesStateTeammate[]
   shells: FilesStateShell[]
@@ -105,9 +97,13 @@ export type FilesStateTeamContextLike = {
   >
 }
 
-function toRelative(cwd: string, p: string): string {
-  // Windows 相对路径回退为 /（与消息流文件 chip / @ 提及同一写法）
-  return (relative(cwd, p) || '.').replace(/\\/g, '/')
+/** 路径相对基准根；越界（../ 或绝对路径）返回 null——web 按项目根解析必触 403，直接不收录。 */
+function toRelativeInRoot(base: string, p: string): string | null {
+  const rel = relative(base, p).replace(/\\/g, '/')
+  if (!rel || rel === '.' || rel === '..' || rel.startsWith('../') || /^[A-Za-z]:\//.test(rel) || rel.startsWith('/')) {
+    return null
+  }
+  return rel
 }
 
 function subagentsDir(): string {
@@ -454,7 +450,83 @@ function collectPastedFiles(cwd: string): string[] {
       kept[kept.indexOf(prev)] = f
     }
   }
-  return kept.map((f) => toRelative(cwd, f.abs)).sort((a, b) => a.localeCompare(b))
+  return kept
+    .map((f) => toRelativeInRoot(cwd, f.abs))
+    .filter((p): p is string => !!p)
+    .sort((a, b) => a.localeCompare(b))
+}
+
+/** 摘要/编辑页路径基准 = 会话所属项目根（<项目根>/.claude/projects 的上三级），与 web 侧 label 口径一致；
+ *  会话 cwd 可能深于项目根（如 <项目>/Floria/src/...），cwd 相对路径在 web 按项目根解析会越界。 */
+function transcriptProjectRoot(): string | null {
+  try {
+    return dirname(dirname(dirname(getTranscriptPath())))
+  } catch {
+    return null
+  }
+}
+
+/**
+ * 摘要「新建文件」：转录里成功执行的 send_user_file 调用 input.files。
+ * 只认已配对且未报错的 tool_result；路径按工具调用时 cwd 绝对化后转项目根相对路径。
+ */
+function collectSentFiles(
+  messages: readonly Message[],
+  cwd: string,
+  base: string,
+): string[] {
+  const uses = new Map<string, string[]>()
+  const results = new Map<string, boolean>()
+  for (const raw of messages as unknown[]) {
+    if (!raw || typeof raw !== 'object') continue
+    const msg = raw as {
+      type?: unknown
+      message?: { content?: unknown }
+    }
+    const content = msg.message?.content
+    if (!Array.isArray(content)) continue
+    for (const b of content) {
+      if (!b || typeof b !== 'object') continue
+      const block = b as {
+        type?: unknown
+        id?: unknown
+        name?: unknown
+        input?: unknown
+        tool_use_id?: unknown
+        is_error?: unknown
+      }
+      if (
+        msg.type === 'assistant' &&
+        block.type === 'tool_use' &&
+        block.name === SEND_USER_FILE_TOOL_NAME &&
+        typeof block.id === 'string'
+      ) {
+        const files = (block.input as { files?: unknown } | undefined)?.files
+        if (Array.isArray(files)) {
+          uses.set(
+            block.id,
+            files.filter((f): f is string => typeof f === 'string' && !!f),
+          )
+        }
+      } else if (
+        msg.type === 'user' &&
+        block.type === 'tool_result' &&
+        typeof block.tool_use_id === 'string'
+      ) {
+        results.set(block.tool_use_id, block.is_error === true)
+      }
+    }
+  }
+  const byPath = new Set<string>()
+  for (const [id, files] of uses) {
+    if (!results.has(id) || results.get(id) === true) continue
+    for (const f of files) {
+      const abs = isAbsolute(f) ? f : resolve(cwd, f)
+      const path = toRelativeInRoot(base, abs)
+      if (path) byPath.add(path)
+    }
+  }
+  return [...byPath].sort((a, b) => a.localeCompare(b))
 }
 
 export function buildFilesState(
@@ -464,15 +536,9 @@ export function buildFilesState(
   teamContext?: FilesStateTeamContextLike,
   plugins?: readonly string[],
 ): FilesState {
-  const pasted = collectPastedFiles(cwd)
-  const changed = collectChangedFiles(messages)
-    .map((c) => ({
-      path: toRelative(cwd, c.filePath),
-      added: c.linesAdded,
-      removed: c.linesRemoved,
-      isNew: c.isNewFile,
-    }))
-    .sort((a, b) => a.path.localeCompare(b.path))
+  const base = transcriptProjectRoot() || cwd
+  const pasted = collectPastedFiles(base)
+  const newFiles = collectSentFiles(messages, cwd, base)
   const disk = collectDiskSubagents(teammateProjectSubagentsDirs(teamContext))
   const teammates = collectTeammates(disk, tasks, teamContext)
   const teammateNames = new Set(teammates.map((t) => t.name).filter((n): n is string => !!n))
@@ -481,7 +547,7 @@ export function buildFilesState(
   )
   return {
     pasted,
-    changed,
+    newFiles,
     subagents: collectSubagents(disk, tasks, teammateNames),
     teammates,
     shells: collectShells(tasks),

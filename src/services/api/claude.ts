@@ -3063,6 +3063,105 @@ type CachedMCPinnedEdits = {
   block: CachedMCEditsBlock
 }
 
+/** tool_use_id → file path for Read image results, so omitted images can name
+ *  the file the model should re-read. */
+function buildToolUsePathMap(
+  messages: (UserMessage | AssistantMessage)[],
+): Map<string, string> {
+  const map = new Map<string, string>()
+  for (const message of messages) {
+    if (message.type !== 'assistant' || !Array.isArray(message.message.content)) {
+      continue
+    }
+    for (const block of message.message.content) {
+      if (block.type !== 'tool_use') continue
+      const input = block.input as Record<string, unknown> | undefined
+      const path = input?.file_path ?? input?.path
+      if (typeof path === 'string') map.set(block.id, path)
+    }
+  }
+  return map
+}
+
+function imagePlaceholderText(
+  toolUseId: unknown,
+  mediaType: unknown,
+  paths: Map<string, string>,
+): string {
+  const path = typeof toolUseId === 'string' ? paths.get(toolUseId) : undefined
+  return path
+    ? `[image omitted: ${path}; re-Read the file to view it]`
+    : `[image omitted (${typeof mediaType === 'string' ? mediaType : 'image'}); re-Read the file to view it]`
+}
+
+function contentHasImage(content: unknown[]): boolean {
+  return content.some(block => {
+    if (!block || typeof block !== 'object') return false
+    const b = block as Record<string, unknown>
+    if (b.type === 'image') return true
+    return (
+      b.type === 'tool_result' &&
+      Array.isArray(b.content) &&
+      contentHasImage(b.content as unknown[])
+    )
+  })
+}
+
+function projectImageBlock(
+  block: Record<string, unknown>,
+  toolUseId: unknown,
+  paths: Map<string, string>,
+): Record<string, unknown> {
+  const source = block.source as Record<string, unknown> | undefined
+  return {
+    type: 'text',
+    text: imagePlaceholderText(toolUseId, source?.media_type, paths),
+  }
+}
+
+/**
+ * Replace image blocks from every message except the latest image-bearing one
+ * with a stable text placeholder. Base64 images in history are never re-billed
+ * and no longer fork the prompt prefix (each image variant used to evict the
+ * provider's prefix cache); the model re-Reads the file when it needs pixels.
+ */
+function projectStaleImages(
+  messages: MessageParam[],
+  paths: Map<string, string>,
+): MessageParam[] {
+  let lastImageMsg = -1
+  for (let i = 0; i < messages.length; i++) {
+    const content = messages[i]!.content
+    if (Array.isArray(content) && contentHasImage(content)) lastImageMsg = i
+  }
+  if (lastImageMsg <= 0) return messages
+
+  for (let i = 0; i < lastImageMsg; i++) {
+    const msg = messages[i]!
+    if (!Array.isArray(msg.content) || !contentHasImage(msg.content)) continue
+    msg.content = msg.content.map(block => {
+      if (!block || typeof block !== 'object') return block
+      const b = block as Record<string, unknown>
+      if (b.type === 'image') return projectImageBlock(b, undefined, paths)
+      if (b.type === 'tool_result' && Array.isArray(b.content)) {
+        if (!contentHasImage(b.content as unknown[])) return block
+        return {
+          ...b,
+          content: (b.content as unknown[]).map(inner => {
+            if (!inner || typeof inner !== 'object') return inner
+            const ib = inner as Record<string, unknown>
+            return ib.type === 'image'
+              ? projectImageBlock(ib, b.tool_use_id, paths)
+              : inner
+          }),
+        }
+      }
+      return block
+    })
+  }
+  return messages
+}
+
 // Exported for testing cache_reference placement constraints
 export function addCacheBreakpoints(
   messages: (UserMessage | AssistantMessage)[],
@@ -3109,8 +3208,10 @@ export function addCacheBreakpoints(
     )
   })
 
+  const projected = projectStaleImages(result, buildToolUsePathMap(messages))
+
   if (!useCachedMC) {
-    return result
+    return projected
   }
 
   // Track all cache_references being deleted to prevent duplicates across blocks.

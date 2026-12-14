@@ -522,7 +522,12 @@ export async function handleFileRoutes(ctx: RouteContext): Promise<boolean> {
       console.log(
         `[gateway] 资源管理器定位 ${vBase.name} → ${vAbs}（${isDirFlag ? '目录' : '文件'} · 请求到发起 ${Date.now() - tRevealIn}ms）`,
       )
-      revealInExplorer(vAbs, isDirFlag)
+      const reveal = revealInExplorer(vAbs, isDirFlag)
+      if (!reveal.ok) {
+        // 不暴露完整路径，只回失败原因（不含路径的 hr 码）；前端 toast 直接呈现。
+        sendJson(res, 500, { ok: false, error: reveal.error || '资源管理器打开失败' })
+        return true
+      }
       sendJson(res, 200, { ok: true })
     } catch (e) {
       sendError(res, e)
