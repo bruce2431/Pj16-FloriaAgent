@@ -3,9 +3,11 @@
 // 消息、.pin-stage 与底栏按同一 --summary-w 同步重排（强绑定，切换时禁用底栏过渡）。无拖拽、无分隔线。
 // 侧边浏览器开启（.has-browser）时改为悬浮覆盖：不右缩消息流与底栏，不参与滚动锚定（CSS 放宽 + 本文件跳过）。
 // 开合常驻：只有再点圆钮才收起，点外部 / Esc 不收；状态存 localStorage，换会话与刷新后保持。
-// 数据 = CLI files-state 快照（粘贴/上传文件 / 新建文件 / 子代理 / 组员 / 后台任务 / 本回合插件技能名；网关只做传输，
+// 数据 = CLI files-state 快照（参考文件 / 新建文件 / 子代理 / 组员 / 后台任务 / 本回合插件技能名；网关只做传输，
 // 见 gatewayFilesSnapshot.ts）。有快照即出现，「新建文件」「插件」两组常驻；work 模式与 token 门隐藏（CSS 门）。
-// 文件行 = 子代理同款 tab（路径 + 行尾计数，浅灰字）；新建行不带类型标签，粘贴/上传行保留类型标签。只渲染 md 链接之外的文本。
+// 「网页」组（2026-12-14）：自动列当前项目预览页（预览卡 + 项目主页，同起始页磁贴口径），点击在侧边浏览器打开。
+// 每组可折叠（2026-12-14）：标题左侧箭头 + 网格展开，仿侧栏文件树；默认展开，按会话 + 组名记 localStorage。
+// 文件行 = 子代理同款 tab（路径 + 行尾计数，浅灰字）；新建行不带类型标签，参考文件行保留类型标签。只渲染 md 链接之外的文本。
 // 子代理行点击 → 侧边浏览器内部页 subagent（只读转录，主对话不变）。
 // 新建文件行点击 → 侧边浏览器内部页 edit（文件预览/本轮 diff，同文件链接口径）。
 // 插件组（2026-12-05）：清单由「插件」标题右侧 + 浮窗点选加入（按会话存 localStorage）；发送每条消息时
@@ -18,8 +20,9 @@ import { findSession } from '../engine/sessions.js'
 import { I } from '../core/icons.js'
 import { sessionProjLabel, toast } from '../core/util.js'
 import { popLayer } from '../core/pop-layer.js'
-import { loadMgrData, loadProjectPlugins } from '../sidebar/mgr-data.js'
+import { ensureProjectCatalog, loadGlobalMgrData } from '../sidebar/mgr-data.js'
 import { openRenameDialog } from '../sidebar/recent.js'
+import { projectPreviewLinks } from '../feature/side-browser/side-browser-host.js'
 import { stageSync } from './stage.js'
 /* @module chat/summary.js */
   const summaryRoot = $('summary-root')
@@ -33,6 +36,34 @@ import { stageSync } from './stage.js'
   const SUMMARY_OPEN_KEY = 'floria.summary.open'
   let summaryWanted = false
   try { summaryWanted = localStorage.getItem(SUMMARY_OPEN_KEY) === '1' } catch { /* 私密模式忽略 */ }
+
+  // ---------- 摘要分组折叠（默认展开，按会话 + 组名记忆）----------
+  // { [sessionHash]: { [组名]: true } }；只记已收起项，缺省即展开。
+  const SUMMARY_FOLD_KEY = 'floria.summary.fold'
+  let summaryWeb = { label: '', sig: '', links: [] }
+
+  function readAllSummaryFold() {
+    try {
+      const all = JSON.parse(localStorage.getItem(SUMMARY_FOLD_KEY) || '{}')
+      return all && typeof all === 'object' && !Array.isArray(all) ? all : {}
+    } catch { return {} }
+  }
+
+  function isSummaryGroupCollapsed(hash, group) {
+    const per = hash ? readAllSummaryFold()[hash] : null
+    return !!(per && typeof per === 'object' && per[group] === true)
+  }
+
+  function setSummaryGroupCollapsed(hash, group, collapsed) {
+    if (!hash) return
+    const all = readAllSummaryFold()
+    const cur = all[hash] && typeof all[hash] === 'object' && !Array.isArray(all[hash]) ? all[hash] : {}
+    if (collapsed) cur[group] = true
+    else delete cur[group]
+    if (Object.keys(cur).length) all[hash] = cur
+    else delete all[hash]
+    try { localStorage.setItem(SUMMARY_FOLD_KEY, JSON.stringify(all)) } catch { /* 私密模式忽略 */ }
+  }
 
   // ---------- 摘要插件清单（按会话，2026-12-05）----------
   // { [sessionHash]: [{n,k,l}] }；n = 名称，k = 'plugin'|'skill'（插件信息页用），l = 项目 label（'' = 全局）。
@@ -182,41 +213,63 @@ import { stageSync } from './stage.js'
     )
   }
 
-  // 粘贴/上传行同样可点：与新建文件同一条目预览（编辑标签页看当前内容）。
+  // 参考文件行（原粘贴/上传行）同样可点：与新建文件同一条目预览（编辑标签页看当前内容）。
   // 只显示文件名；完整相对路径留在 data-file（打开用）与 title（悬停）。
   function pastedRowHtml(p) {
     const name = p.split(/[\\/]/).pop() || p
     return (
       '<button type="button" class="summary-row summary-file summary-file-open" data-file="' + escHtml(p) + '" title="' + escHtml(p) + '">' +
-      '<span class="summary-file-kind">粘贴</span>' +
+      '<span class="summary-file-kind">参考</span>' +
+      '<span class="summary-file-path">' + escHtml(name) + '</span>' +
+      '</button>'
+    )
+  }
+
+  // 网页行（2026-12-14）：当前项目预览页，点击在侧边浏览器打开对应 URL。
+  function webRowHtml(w) {
+    const name = String(w.name || w.localName || w.url || '')
+    return (
+      '<button type="button" class="summary-row summary-file summary-file-open" data-web-url="' + escHtml(w.url || '') + '"' +
+      ' data-web-label="' + escHtml(w.localName || '') + '" title="' + escHtml(w.url || '') + '">' +
       '<span class="summary-file-path">' + escHtml(name) + '</span>' +
       '</button>'
     )
   }
 
   // 新建文件行可点：同子代理行打开侧边浏览器，落 edit 内部页看当前内容/本轮改动。
+  // 右键 = 侧栏文件树同一套行操作浮窗（summary-newfile 由 registerWorkRows 注册）。
   // 只显示文件名；完整相对路径留在 data-file（打开用）与 title（悬停）。
-  function newFileRowHtml(c) {
-    const added = Number(c.added) || 0
-    const name = String(c.path).split(/[\\/]/).pop() || c.path
+  function newFileRowHtml(p) {
+    const name = String(p).split(/[\\/]/).pop() || String(p)
     return (
-      '<button type="button" class="summary-row summary-file summary-file-open" data-file="' + escHtml(c.path) + '" title="' + escHtml(c.path) + '">' +
+      '<button type="button" class="summary-row summary-file summary-file-open summary-newfile" data-file="' + escHtml(p) + '" title="' + escHtml(p) + '">' +
       '<span class="summary-file-path">' + escHtml(name) + '</span>' +
-      (added > 0 ? '<span class="summary-stat">+' + added + '</span>' : '') +
       '</button>'
     )
   }
 
   // always = 该组常驻：无条目时仍渲染标题（新建文件 / 插件），其余组照旧整组省略。
   // add = 标题右侧「+」浮窗归属（'files' 新建/上传菜单 · 'plugins' 项目插件清单）。
-  function groupHtml(title, rows, always, add) {
+  // 折叠：标题行左侧箭头仿侧栏文件树（网格展开动画），默认展开，收起态按会话 + 组名记忆。
+  function groupHtml(title, rows, always, add, hash) {
     if (!rows.length && !always) return ''
+    const collapsed = isSummaryGroupCollapsed(hash || '', title)
     const btn = add
       ? '<button type="button" class="summary-add" data-add="' + add + '" title="' +
         (add === 'files' ? '新建 / 上传' : '项目插件清单') + '" aria-label="' +
         (add === 'files' ? '新建 / 上传' : '项目插件清单') + '">' + I.dshPlus + '</button>'
       : ''
-    return '<div class="summary-group-title"><span class="summary-group-name">' + title + '</span>' + btn + '</div>' + rows.join('')
+    return (
+      '<div class="summary-group' + (collapsed ? ' is-collapsed' : '') + '" data-group="' + escHtml(title) + '">' +
+      '<div class="summary-group-title">' +
+      '<button type="button" class="summary-group-toggle" data-summary-fold="' + escHtml(title) + '"' +
+      ' aria-expanded="' + (collapsed ? 'false' : 'true') + '">' +
+      '<span class="summary-chev">' + (collapsed ? I.dshChevRight : I.dshChevDown) + '</span>' +
+      '<span class="summary-group-name">' + escHtml(title) + '</span></button>' + btn +
+      '</div>' +
+      '<div class="summary-group-body"><div class="summary-group-body-in"><div class="summary-group-list">' + rows.join('') + '</div></div></div>' +
+      '</div>'
+    )
   }
 
   // 插件行（2026-12-05）：清单内条目，点名称打开插件信息页，右侧 × 从清单移除（不改磁盘启停）。
@@ -325,12 +378,11 @@ import { stageSync } from './stage.js'
     try {
       const groups = []
       // 项目本地清单（该项目的插件/技能）在前；全局（工作区根）清单在后，本项目没有本地项时仍有内容可看。
+      const [local, m] = await Promise.all([ensureProjectCatalog(label), loadGlobalMgrData()])
       if (label) {
-        const p = await loadProjectPlugins(label)
-        groups.push({ title: '项目插件', list: p.plugins, kind: 'plugin', label })
-        groups.push({ title: '项目技能', list: p.skills, kind: 'skill', label })
+        groups.push({ title: '项目插件', list: local.plugins, kind: 'plugin', label })
+        groups.push({ title: '项目技能', list: local.skills, kind: 'skill', label })
       }
-      const m = await loadMgrData()
       const per = (k) => (m && m[k] && m[k].personal) || []
       groups.push({ title: label ? '全局插件' : '插件', list: per('plugins'), kind: 'plugin', label: '' })
       groups.push({ title: label ? '全局技能' : '技能', list: per('skills'), kind: 'skill', label: '' })
@@ -523,7 +575,7 @@ import { stageSync } from './stage.js'
 
   // 快照整份替换：null（无会话/无 CLI 快照）→ 圆钮与浮层整体隐藏。
   // 有快照即显示：「新建文件」「插件」两组常驻（无条目也显示标题），其余组有数据才出现。
-  // 文件只列两类：粘贴/上传（pasted）与新建（changed 里 isNew 的）；改动已有文件不进摘要。
+  // 文件只列两类：粘贴/上传（pasted）与 send_user_file 投递的新建文件（newFiles）。
   function renderSummary(fs) {
     if (!fs) {
       lastSummaryFs = null
@@ -541,9 +593,9 @@ import { stageSync } from './stage.js'
     }
     const keepAddFor = addPop.hidden ? '' : addPopFor
     const pasted = Array.isArray(fs.pasted) ? fs.pasted.filter((p) => typeof p === 'string' && p) : []
-    const newFiles = Array.isArray(fs.changed)
-      ? fs.changed.filter(
-          (c) => c && c.isNew === true && typeof c.path === 'string' && c.path && !TMP_SEG_RE.test(c.path),
+    const newFiles = Array.isArray(fs.newFiles)
+      ? fs.newFiles.filter(
+          (p) => typeof p === 'string' && p && !TMP_SEG_RE.test(p),
         )
       : []
     const subagents = Array.isArray(fs.subagents)
@@ -556,14 +608,29 @@ import { stageSync } from './stage.js'
       ? fs.shells.filter((s) => s && typeof s === 'object' && typeof s.taskId === 'string' && s.taskId)
       : []
     const plugins = readSummaryPlugins(hash)
+    // 网页组：自动列当前项目预览页（起始页磁贴同口径）；异步取回后仅在签名变化时重渲。
+    const webLabel = currentProjLabel()
+    const webLinks = webLabel && summaryWeb.label === webLabel ? summaryWeb.links : []
+    if (webLabel) {
+      Promise.resolve(projectPreviewLinks(webLabel)).then((links) => {
+        const list = Array.isArray(links) ? links : []
+        const sig = webLabel + '\n' + list.map((w) => (w && w.url) || '').join('\n')
+        if (summaryWeb.label === webLabel && summaryWeb.sig === sig) return
+        summaryWeb = { label: webLabel, sig, links: list }
+        if (lastSummaryFs && (state.currentHash || '') === hash) renderSummary(lastSummaryFs)
+      }).catch(() => { /* 取预览清单失败：保持空组 */ })
+    } else if (summaryWeb.label) {
+      summaryWeb = { label: '', sig: '', links: [] }
+    }
     summaryRoot.hidden = false
     summaryPop.innerHTML =
-      groupHtml('新建文件', newFiles.map(newFileRowHtml), true, 'files') +
-      groupHtml('插件', plugins.map(summaryPluginRowHtml), true, 'plugins') +
-      groupHtml('粘贴文件', pasted.map(pastedRowHtml)) +
-      groupHtml('后台任务', shells.map(shellRowHtml)) +
-      groupHtml('组员', teammates.map(teammateRowHtml)) +
-      groupHtml('子代理', subagents.map(subagentRowHtml)) +
+      groupHtml('新建文件', newFiles.map(newFileRowHtml), true, 'files', hash) +
+      groupHtml('网页', webLinks.map(webRowHtml), false, null, hash) +
+      groupHtml('插件', plugins.map(summaryPluginRowHtml), true, 'plugins', hash) +
+      groupHtml('参考文件', pasted.map(pastedRowHtml), false, null, hash) +
+      groupHtml('后台任务', shells.map(shellRowHtml), false, null, hash) +
+      groupHtml('组员', teammates.map(teammateRowHtml), false, null, hash) +
+      groupHtml('子代理', subagents.map(subagentRowHtml), false, null, hash) +
       sideChatGroupHtml()
     if (keepAddFor) {
       const anchor = summaryPop.querySelector('[data-add="' + keepAddFor + '"]')
@@ -592,6 +659,30 @@ import { stageSync } from './stage.js'
     const addBtn = e.target && e.target.closest ? e.target.closest('[data-add]') : null
     if (addBtn) {
       onAddClick(addBtn, addBtn.getAttribute('data-add') || '')
+      return
+    }
+    // 分组折叠：切换 .is-collapsed、箭头图标与 aria，按会话 + 组名记忆。
+    const foldBtn = e.target && e.target.closest ? e.target.closest('[data-summary-fold]') : null
+    if (foldBtn) {
+      const grp = foldBtn.closest('.summary-group')
+      if (grp) {
+        const collapsed = !grp.classList.contains('is-collapsed')
+        grp.classList.toggle('is-collapsed', collapsed)
+        foldBtn.setAttribute('aria-expanded', collapsed ? 'false' : 'true')
+        const chev = foldBtn.querySelector('.summary-chev')
+        if (chev) chev.innerHTML = collapsed ? I.dshChevRight : I.dshChevDown
+        setSummaryGroupCollapsed(state.currentHash || '', foldBtn.getAttribute('data-summary-fold') || '', collapsed)
+      }
+      return
+    }
+    // 网页行 → 侧边浏览器打开项目预览页（同起始页磁贴）。
+    const webRow = e.target && e.target.closest ? e.target.closest('[data-web-url]') : null
+    if (webRow) {
+      const url = webRow.getAttribute('data-web-url') || ''
+      if (url) {
+        const localName = webRow.getAttribute('data-web-label') || currentProjLabel()
+        cardBus.callCard({ instanceId: 'floria-side-browser' }, 'open', { url, localName }).catch(() => { /* 卡不在场时静默 */ })
+      }
       return
     }
     // 后台任务行 → 侧边浏览器 shell标签页（自动刷新输出；摘要保持常驻）。

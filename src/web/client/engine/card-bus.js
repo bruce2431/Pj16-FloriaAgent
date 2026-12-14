@@ -20,7 +20,7 @@
 // 既有 20+ 模块顶层名撞车）。唯一手改处，web/app.js 为生成物。
 
 import { state } from './state.js'
-import { toast } from '../core/util.js'
+import { activeWorkLabel, toast } from '../core/util.js'
 /* @module engine/card-bus.js */
 
 const cardBus = (function () {
@@ -250,7 +250,9 @@ const cardBus = (function () {
     if (!sourceOpener) return
     const path = typeof d.path === 'string' ? d.path : ''
     if (!path) return
-    if (!state.workProj || f.label !== state.workProj) {
+    // 门禁口径：workProj 优先；尚未绑槽时回退当前会话项目（openWorkFile 会据路径/会话补绑 workProj）。
+    const activeLabel = activeWorkLabel()
+    if (!activeLabel || f.label !== activeLabel) {
       toast('该卡片不属于当前项目，已忽略跳转请求')
       return
     }
@@ -269,7 +271,8 @@ const cardBus = (function () {
     if (!sourceMarker) return
     const path = typeof d.path === 'string' ? d.path : ''
     if (!path) return
-    if (!state.workProj || f.label !== state.workProj) return
+    const activeLabel = activeWorkLabel()
+    if (!activeLabel || f.label !== activeLabel) return
     // 归一化：只保留 l0/l1 均为有限数字且 l0<=l1 的条目（1 基行号）；去重/上限 50 由上报侧保证。
     // 每条可带 color（自定义标记色）与 msg（悬停文案）：color 非法/缺省 = 空串 ⇒ 渲染侧回落默认红。
     const marks = (Array.isArray(d.marks) ? d.marks : [])

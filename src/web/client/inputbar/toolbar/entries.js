@@ -6,7 +6,7 @@ import { relTime } from '../../core/markdown.js'
 import { sessionProjLabel } from '../../core/util.js'
 import { hashOf } from '../../engine/sessions.js'
 import { ALL } from '../../engine/state.js'
-import { MGR, projSkillsOf } from '../../sidebar/mgr-data.js'
+import { GLOBAL_MGR, projCatalogOf } from '../../sidebar/mgr-data.js'
 import { pendingImages, uploadedMentionItems } from '../images.js'
 import { MENTION_PLUGIN_ICON, MENTION_SESSION_ICON, MENTION_SKILL_ICON, mention } from '../mention.js'
 import { MOCK_COMMANDS, cmd } from '../commands.js'
@@ -24,9 +24,9 @@ import { matchScore, pickHome, sessionOwn, sortSessions } from './scope.js'
   // 「+」浮窗的入口视图（2026-10-25 用户定案：扁平分组的工具栏太乱，改为入口形式——首屏只列
   // 上传动作 + 四类入口，点进某一类后展示该类**全部**条目，不截断；底栏有查询词时退回跨类搜索）。
   const CMD_VIEWS = [
+    { view: 'skill', name: '技能', desc: '引用插件或技能', icon: MENTION_SKILL_ICON },
     { view: 'session', name: '会话', desc: '引用一个会话', icon: MENTION_SESSION_ICON },
     { view: 'file', name: '文件', desc: '浏览工作区文件与目录', icon: I.dshFolder },
-    { view: 'skill', name: '技能', desc: '引用插件或技能', icon: MENTION_SKILL_ICON },
     { view: 'cmd', name: '指令', desc: '运行斜杠命令', icon: I.dshPlus },
   ]
   // 元素入口只在当前上下文确有声明时出现（2026-11-13）：声明来自预览页（preview.json / card.json
@@ -93,25 +93,9 @@ import { matchScore, pickHome, sessionOwn, sortSessions } from './scope.js'
       // sid = 会话转录文件名主干，与会话间协作的寻址键同源（engine/sessions.js hashOf = 路由 hash）
       items.push({ kind: 'session', name: s.title || '未命名会话', sid: hashOf(s), desc: relTime(s.updatedAt), t: s.updatedAt, own, proj: own ? '' : sessionProjLabel(s) })
     }
-    // 技能 = 当前项目自己的（项目根 .claude/skills，行尾标项目编号）+ 便携根全局技能，两种上下文都列：
-    // 技能是跨项目通用能力，项目没有自己的技能时（如 Pj18）入口不能空着。同名时项目件优先、不重复列。
-    const proj = home
-    // 启用态只控制会话启动时是否加载（agent 可见面）；@ 入口不受它约束——停用件照常可搜可插，
-    // 用户主动 @ 即视为显式指定该项（用户定案）。
-    const skillNames = new Set()
-    for (const s of projSkillsOf(proj).list) {
-      if (!match(s.n) && !match(s.d)) continue
-      skillNames.add(s.n)
-      items.push({ kind: 'skill', name: s.n, desc: s.d, proj, t: 0 })
-    }
-    if (MGR) {
-      // 插件是便携根安装件、无项目归属，两种上下文都列。
-      for (const p of (MGR.plugins && MGR.plugins.personal) || []) if (match(p.n)) items.push({ kind: 'plugin', name: p.n, desc: p.d, t: 0 })
-      for (const s of (MGR.skills && MGR.skills.personal) || []) {
-        if (skillNames.has(s.n) || (!match(s.n) && !match(s.d))) continue
-        items.push({ kind: 'skill', name: s.n, desc: s.d, t: 0 })
-      }
-    }
+    // 技能/插件 = 项目件 + 便携根全局件（同名项目件优先）。启用态只控制会话加载，
+    // @ 入口不受它约束——停用件照常可搜可插，用户主动 @ 即视为显式指定该项。
+    for (const r of catalogRows(home, match)) items.push({ ...r, t: 0 })
     // 元素 = 当前上下文的预览声明（2026-11-13，与「+ → 元素」同源）：@ 搜索可直接命中。
     const elGrp = elementTitle()
     for (const el of projElementsOf(home).list) {
@@ -120,9 +104,12 @@ import { matchScore, pickHome, sessionOwn, sortSessions } from './scope.js'
     }
     items.push(...pickItems(q))
     // 跨类搜索排序（2026-11-08 用户定案）：匹配度优先；同分本项目会话在前；再按时间倒序。
+    // 技能/插件无时间戳，同分时曾沉到数百条文件之后（用户实测 @D 搜不到 Dreaming）——
+    // 同分档内技能/插件优先，再走原时间序。
     if (globalSearch) {
+      const kindRank = (it) => (it.kind === 'skill' || it.kind === 'plugin' ? 1 : 0)
       for (const it of items) it.ms = matchScore(it.name, ql)
-      items.sort((a, b) => (b.ms || 0) - (a.ms || 0) || (b.own || 0) - (a.own || 0) || (b.t || 0) - (a.t || 0))
+      items.sort((a, b) => (b.ms || 0) - (a.ms || 0) || kindRank(b) - kindRank(a) || (b.own || 0) - (a.own || 0) || (b.t || 0) - (a.t || 0))
     }
     return items
   }
@@ -145,29 +132,29 @@ import { matchScore, pickHome, sessionOwn, sortSessions } from './scope.js'
     const m = /^((?:Sub)?Pj\d+)/i.exec(String(label || ''))
     return m ? m[1] : String(label || '')
   }
-  // 技能行 = 插件（便携根）+ 便携根全局技能 + **当前项目自己的技能**（项目根 .claude/skills，行尾标项目名）。
-  // 项目判定与 + 浮窗文件组同一处（pickHome：会话所属项目 / work 工作项目，空串 = 无项目上下文）。
-  // 技能两种上下文都列（跨项目通用能力，项目没有自己的技能时入口不能空着）；同名时项目件优先。
-  function cmdSkillRows(match, grp) {
+  // 技能/插件行 = 项目件（项目根 .claude/{skills,plugins}，行尾标项目名）+ 便携根全局件。
+  // 项目判定与文件组同一处（pickHome）；同名项目件优先。@ 搜索与 + 入口共用这一份装配。
+  function catalogRows(proj, match) {
     const out = []
-    const proj = pickHome()
-    const seen = new Set()
-    // 启用态只控制会话加载，不约束入口：停用件照常列（用户可主动选用，见 mentionItems 同条）。
+    const seen = { skill: new Set(), plugin: new Set() }
+    const push = (kind, x, xProj) => {
+      if (seen[kind].has(x.n) || (match && !match(x.n) && !match(x.d))) return
+      seen[kind].add(x.n)
+      out.push({ kind, name: x.n, desc: x.d, ...(xProj ? { proj: xProj } : {}) })
+    }
     if (proj) {
-      for (const s of projSkillsOf(proj).list) {
-        if (match && !match(s.n) && !match(s.d)) continue
-        seen.add(s.n)
-        out.push({ kind: 'skill', name: s.n, desc: s.d, grp, proj })
-      }
+      const local = projCatalogOf(proj)
+      for (const s of local.skills) push('skill', s, proj)
+      for (const p of local.plugins) push('plugin', p, proj)
     }
-    if (!MGR) return out
-    for (const s of (MGR.skills && MGR.skills.personal) || []) {
-      if (seen.has(s.n) || (match && !match(s.n) && !match(s.d))) continue
-      out.push({ kind: 'skill', name: s.n, desc: s.d, grp })
+    if (GLOBAL_MGR) {
+      for (const s of (GLOBAL_MGR.skills && GLOBAL_MGR.skills.personal) || []) push('skill', s, '')
+      for (const p of (GLOBAL_MGR.plugins && GLOBAL_MGR.plugins.personal) || []) push('plugin', p, '')
     }
-    // 插件是便携根安装件、无项目归属，两种上下文都列（与技能不同源）
-    for (const p of (MGR.plugins && MGR.plugins.personal) || []) if (!match || match(p.n) || match(p.d)) out.push({ kind: 'plugin', name: p.n, desc: p.d, grp })
     return out
+  }
+  function cmdSkillRows(match, grp) {
+    return catalogRows(pickHome(), match).map((r) => ({ ...r, grp }))
   }
   // 元素行 = 当前上下文（pickHome，'' = 全局预览根）的预览声明；选中后按声明 insert 落地，
   // 前端不解释元素语义。数据层与 @ 跨类搜索同源（toolbar/elements.js 的 projElementsOf）。

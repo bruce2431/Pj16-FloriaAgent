@@ -28,7 +28,7 @@ import { loadMgrData } from '../mgr-data.js'
     expandClear()
     peekClear()
     body.innerHTML = html
-    bindRowPeek(body, '.wk-row')
+    bindRowPeek(body, '.wk-row', { onlyOverflow: true })
     reliftAfterRebuild(body)
   }
 
@@ -40,26 +40,32 @@ import { loadMgrData } from '../mgr-data.js'
     return wkTreeHtml(wkTree, 0, '') || `<div class="wk-empty">${empty}</div>`
   }
 
+  // 树形结构取自 Uiverse「Super Awesome File Structure」（嵌套 ul/li + 引导线 + 网格行展开）。
+  // 侧栏按项目规范不着色、不加卡壳：只移植行高、图标切换与展开动画，颜色走主题变量。
+  // From Uiverse.io by ashif_6672 - https://uiverse.io/ashif_6672/nice-warthog-84
+  // MIT License, Copyright (c) ashif_6672 (Ashif)
   function wkTreeHtml(nodes, depth, prefix) {
-    // 每层缩进 13px，并在子行左侧画出父级目录的竖向引导线（对齐父级箭头中心）。
-    const ind = depth ? `<span class="wk-indent" aria-hidden="true">${'<i></i>'.repeat(depth)}</span>` : ''
-    let h = ''
+    let h = '<ul class="wk-tree">'
     for (const n of nodes || []) {
       const p = prefix ? `${prefix}/${n.name}` : n.name
       if (n.type === 'dir') {
         const open = wkOpen.has(p)
-        h += `<button class="wk-row dir${open ? ' open' : ''}" data-wkdir="${esc(p)}" draggable="true" title="${esc(p)}">`
-        h += `${ind}<span class="wk-chev">${open ? I.dshChevDown : I.dshChevRight}</span><span class="wk-fic">${I.folder}</span>`
+        h += `<li class="wk-li${open ? ' open' : ''}">`
+        h += `<button class="wk-row dir" data-wkdir="${esc(p)}" draggable="true">`
+        h += `<span class="wk-chev">${open ? I.dshChevDown : I.dshChevRight}</span>`
+        h += `<span class="wk-fic wk-fic-closed">${I.folder}</span><span class="wk-fic wk-fic-open">${I.dshFolder}</span>`
         h += `<span class="wk-name">${esc(n.name)}</span></button>`
+        h += '<div class="wk-children"><div class="wk-children-in">'
         if (open) h += wkTreeHtml(n.children, depth + 1, p)
+        h += '</div></div></li>'
       } else {
         const on = p === state.workFile ? ' on' : ''
-        h += `<button class="wk-row file${on}" data-wkfile="${esc(p)}" draggable="true" title="${esc(p)}">`
-        h += `${ind}<span class="wk-chec"></span><span class="wk-fic">${I.dshFile}</span>`
-        h += `<span class="wk-name">${esc(n.name)}</span></button>`
+        h += `<li class="wk-li"><button class="wk-row file${on}" data-wkfile="${esc(p)}" draggable="true">`
+        h += `<span class="wk-chec"></span><span class="wk-fic">${I.dshFile}</span>`
+        h += `<span class="wk-name">${esc(n.name)}</span></button></li>`
       }
     }
-    return h
+    return h + '</ul>'
   }
 
   // 会话 / 文件 内容区互斥切换（唯一落地口）。
@@ -231,6 +237,8 @@ import { loadMgrData } from '../mgr-data.js'
     renderTopbar()
     await loadProjectTree(state.workProj, silent)
     if (body && sc && body.scrollTop !== sc) body.scrollTop = sc
+    // 会话列表刷新会清掉行延展层（peekClear）；文件树本步未重渲时按光标落点补回。
+    if (body && state.sbTab === 'files') reliftAfterRebuild(body)
   }
 
   // ---------- 自动刷新 ----------

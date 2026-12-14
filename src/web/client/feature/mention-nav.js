@@ -9,8 +9,8 @@
 import { cardBus } from '../engine/card-bus.js'
 import { apiUrl } from '../engine/gateway.js'
 import { ALL, state } from '../engine/state.js'
-import { findSession, hashOf, loadSessions } from '../engine/sessions.js'
-import { unescapeMentionPath } from '../core/mention-syntax.js'
+import { findSession, hashOf, loadSessions, sessionCwd } from '../engine/sessions.js'
+import { joinFsPath, unescapeMentionPath } from '../core/mention-syntax.js'
 import { sessionProjLabel, toast } from '../core/util.js'
 import { setCurrentProject } from '../sidebar/work.js'
 /* @module feature/mention-nav.js */
@@ -64,17 +64,34 @@ import { setCurrentProject } from '../sidebar/work.js'
 
   // 路径口径与 @ 提及一致（inputbar/mention.js refPath）：会话 cwd 就是项目本身时是项目内相对路径，
   // 跨项目时带 `<项目 label>/` 前缀。解析 = 归一分隔符 + 剥工作区根 + 按**最长项目 label 前缀**匹配
-  // （避免 Pj1 误命中 Pj10-*）；无项目前缀时归到当前会话项目。
+  // （避免 Pj1 误命中 Pj10-*）；cwd 可深于项目根（如 <项目>/Floria/src/...），相对路径含 ../ 或子目录段，
+  // 须先按 sessionCwd 绝对化再剥工作区根；最后才归到当前会话项目。换算用 core 的 joinFsPath。
   function resolveMentionPath(raw) {
     let full = unescapeMentionPath(raw).replace(/\\/g, '/').replace(/^\.\//, '').replace(/\/+$/, '')
     if (!full) throw new Error('缺少路径')
     const ws = String(state.workspace || '').replace(/\\/g, '/').replace(/\/+$/, '')
-    if (ws && full.startsWith(ws + '/')) full = full.slice(ws.length + 1)
-    let best = ''
-    for (const l of mentionProjectLabels()) {
-      if ((full === l || full.startsWith(l + '/')) && l.length > best.length) best = l
+    const stripWs = (p) => (ws && (p === ws || p.startsWith(ws + '/')))
+      ? (p === ws ? '' : p.slice(ws.length + 1))
+      : p
+    const matchProject = (p) => {
+      let best = ''
+      for (const l of mentionProjectLabels()) {
+        if ((p === l || p.startsWith(l + '/')) && l.length > best.length) best = l
+      }
+      return best ? { project: best, rel: p === best ? '' : p.slice(best.length + 1) } : null
     }
-    if (best) return { project: best, rel: full === best ? '' : full.slice(best.length + 1) }
+    full = stripWs(full)
+    const direct = matchProject(full)
+    if (direct) return direct
+    const cwd = String(sessionCwd || '').replace(/\\/g, '/').replace(/\/+$/, '')
+    if (cwd && !/^[A-Za-z]:\//.test(full) && !full.startsWith('/')) {
+      const abs = joinFsPath(cwd, full)
+      const rel = stripWs(abs)
+      if (rel !== abs) {
+        const viaCwd = matchProject(rel)
+        if (viaCwd) return viaCwd
+      }
+    }
     const cur = mentionCurrentProject()
     if (!cur) throw new Error('无法确定该路径所属项目：' + full)
     return { project: cur, rel: full }

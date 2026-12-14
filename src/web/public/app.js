@@ -37,6 +37,10 @@
   // 结构镜像后端返回：{ plugins:{personal}, skills:{personal} }，每项 {n, d, v, k, en}。
   // 首次进入管理视图 fetch，刷新按钮 force 重新拉取；失败显示错误 + 重试（不回落假数据）。
   let MGR = null
+  // 工作区根清单（不带 label）：@ 搜索、hero 插件行、chip 图标只认全局件，与项目管理视图的 MGR 分离——
+  // 否则进入项目上下文后 MGR 只含项目件，全局技能（如 Dreaming）会被顶掉、搜索不可见。
+  let GLOBAL_MGR = null
+  let GLOBAL_MGR_LOADING = false
   let MGR_LABEL = '' // MGR 当前所属项目（'' = 工作区根）
   let MGR_LOADING = false
   let MGR_ERR = ''
@@ -58,7 +62,17 @@
         if (!data || !Array.isArray(data.plugins) || !Array.isArray(data.skills)) {
           throw new Error((data && data.error) || 'bad response')
         }
-        MGR = { workspace: '', label, plugins: { personal: data.plugins }, skills: { personal: data.skills } }
+        const personal = (arr) => ({ personal: Array.isArray(arr) ? arr : [] })
+        MGR = {
+          workspace: '',
+          label,
+          plugins: { personal: data.plugins },
+          skills: { personal: data.skills },
+          agents: personal(data.agents),
+          commands: personal(data.commands),
+          hooks: personal(data.hooks),
+          mcp: personal(data.mcp),
+        }
       } else {
         if (!data || !data.plugins || !data.skills) throw new Error(data.error || 'bad response')
         MGR = data
@@ -71,17 +85,25 @@
     }
     return MGR
   }
-  // 项目级技能清单（GET /gateway/plugins?label=<项目>）：项目根 .claude/skills/*/SKILL.md 的 frontmatter，
-  // 返回 [{n, d, inst}]。与 MGR（便携根清单）分离——按项目 label 各自缓存，切项目不串。
-  async function loadProjectSkills(label) {
-    if (!label) return []
-    const res = await fetch(apiUrl('/gateway/plugins?label=' + encodeURIComponent(label)))
-    const data = await res.json()
-    if (!data || !Array.isArray(data.skills)) throw new Error((data && data.error) || 'bad response')
-    return data.skills
+  // 工作区根清单：始终不带 label，一次拉取进程内复用（force 重取）。失败记空表，下次重试。
+  async function loadGlobalMgrData(force) {
+    if (GLOBAL_MGR && !force) return GLOBAL_MGR
+    if (GLOBAL_MGR_LOADING) return GLOBAL_MGR
+    if (needToken()) return null // token 门锁定态：hideGate 后补拉
+    GLOBAL_MGR_LOADING = true
+    try {
+      const res = await fetch(apiUrl('/gateway/plugins'))
+      const data = await res.json()
+      if (!data || !data.plugins || !data.skills) throw new Error((data && data.error) || 'bad response')
+      GLOBAL_MGR = data
+    } catch {
+      // 保持 null；调用方按空表渲染，下次打开工具栏再试
+    } finally {
+      GLOBAL_MGR_LOADING = false
+    }
+    return GLOBAL_MGR
   }
-  // 项目插件清单（work 插件 tab）：与技能同一个端点，一次返回 {plugins, skills}（均只含已安装个人项）。
-  // 不做模块内缓存——work tab 每次项目切换由 work-plugins 自行持有并刷新（启停后要拿服务端真值）。
+  // 项目插件/技能清单（work 插件 tab 直用，不缓存——启停后要拿服务端真值）。
   async function loadProjectPlugins(label) {
     if (!label) return { plugins: [], skills: [] }
     const res = await fetch(apiUrl('/gateway/plugins?label=' + encodeURIComponent(label)))
@@ -91,24 +113,25 @@
     }
     return { plugins: data.plugins, skills: data.skills }
   }
-  // 项目技能按 label 的进程内缓存（+ 工具栏与 @ 搜索共用一份）：{list, loaded, loading, err}。
-  // ensureProjectSkills 同一 label 只发一次请求（在途期间复用同一 Promise），失败记 err 并在下次调用时重试。
-  const PROJ_SKILLS = new Map()
-  function projSkillsOf(label) {
-    if (!label) return { list: [], loaded: true, loading: false, err: '' }
-    let r = PROJ_SKILLS.get(label)
-    if (!r) { r = { list: [], loaded: false, loading: false, err: '' }; PROJ_SKILLS.set(label, r) }
+  // 项目插件/技能按 label 的进程内缓存（@ 搜索、+ 工具栏、hero 行、摘要共用一份）：
+  // {plugins, skills, loaded, loading, err}。一次请求同时填两类，避免同端点重复拉取。
+  const PROJ_CATALOG = new Map()
+  function projCatalogOf(label) {
+    if (!label) return { plugins: [], skills: [], loaded: true, loading: false, err: '' }
+    let r = PROJ_CATALOG.get(label)
+    if (!r) { r = { plugins: [], skills: [], loaded: false, loading: false, err: '' }; PROJ_CATALOG.set(label, r) }
     return r
   }
-  function ensureProjectSkills(label) {
-    const r = projSkillsOf(label)
-    if (!label || r.loaded || r.loading) return Promise.resolve(r.list)
+  // 同一 label 只发一次请求（在途期间复用同一 Promise），失败记 err 并在下次调用时重试。
+  function ensureProjectCatalog(label) {
+    const r = projCatalogOf(label)
+    if (!label || r.loaded || r.loading) return Promise.resolve(r)
     r.loading = true
     r.err = ''
-    return loadProjectSkills(label)
-      .then((list) => { r.list = list; r.loaded = true; return r.list })
-      .catch((e) => { r.err = (e && e.message) || String(e); return r.list })
-      .then((list) => { r.loading = false; return list })
+    return loadProjectPlugins(label)
+      .then((data) => { r.plugins = data.plugins; r.skills = data.skills; r.loaded = true })
+      .catch((e) => { r.err = (e && e.message) || String(e) })
+      .then(() => { r.loading = false; return r })
   }
   // 模型配置数据源（/gateway/models：便携根 settings.json 的 model + 模型类环境变量；只读展示）
   let MODELS = null
@@ -367,9 +390,10 @@ function popLayer() {
       const d = JSON.parse(raw)
       if (!d || !d.mgrView) return
       const m = { ...state.mgrView, ...d.mgrView }
-      // 枚举边界归一（持久化区 = 外部边界）：kind∈{plugins,skills,apps}，脏值回落缺省；
+      // 枚举边界归一（持久化区 = 外部边界）：kind 取插件卡 KINDS 全集，脏值回落缺省；
       // 旧版本的 cat（公开/个人）已随市场入口移除，读盘时丢弃。
-      if (m.kind !== 'plugins' && m.kind !== 'skills' && m.kind !== 'apps') m.kind = 'plugins'
+      const KINDS = ['plugins', 'skills', 'agents', 'commands', 'hooks', 'mcp', 'apps', 'models']
+      if (!KINDS.includes(m.kind)) m.kind = 'plugins'
       delete m.cat
       state.mgrView = m
     } catch { /* 忽略 */ }
@@ -507,6 +531,11 @@ function setConnUp(v) { connUp = v }
   function iconBaseForCardDir(label, cardId) {
     if (!label || !cardId) return ''
     return `/preview/${encodeURIComponent(label)}/${encodeURIComponent(cardId)}/`
+  }
+  // 插件/技能条目目录（.claude/<plugins|skills>/<key>/）→ 取图前缀（label 空 = 便携根）。
+  function pluginIconBase(kind, key, label) {
+    const dir = `.claude/${kind === 'skill' ? 'skills' : 'plugins'}/${key}/`
+    return `/gateway/file?label=${encodeURIComponent(label || '')}&path=${encodeURIComponent(dir)}`
   }
 
   // 一元素一所有者：本模块自持 #char 句柄（原取 engine/state.js ⇒ core→engine 逆向边）。
@@ -831,34 +860,60 @@ function setConnUp(v) { connUp = v }
         return body ? anchor + '\n\n' + quoteBlockMarkdown(body) : anchor
       })
   }
+  // 路径换算唯一实现（2026-12-14）：joinFsPath = 基址 + 相对路径拼接并折叠 . / ..（保留盘符）；
+  // relPathBetween = 目标相对基址的 ../ 形态（跨盘符原样返回绝对路径）。mention-nav / send 共用。
+  function joinFsPath(base, rel) {
+    const b = String(base || '').replace(/\\/g, '/').replace(/\/+$/, '')
+    const r = String(rel || '').replace(/\\/g, '/').replace(/^\/+/, '')
+    if (/^[A-Za-z]:\//.test(r) || r.startsWith('/')) return r
+    const combined = b ? b + '/' + r : r
+    const m = /^([A-Za-z]:)\//.exec(combined)
+    const rest = combined.slice(m ? m[0].length : (combined.startsWith('/') ? 1 : 0))
+    const segs = []
+    for (const seg of rest.split('/')) {
+      if (!seg || seg === '.') continue
+      if (seg === '..') { if (segs.length) segs.pop(); continue }
+      segs.push(seg)
+    }
+    return (m ? m[1] + '/' : '/') + segs.join('/')
+  }
+
+  function relPathBetween(fromDir, toPath) {
+    const seg = (p) => String(p).replace(/\\/g, '/').split('/').filter((s) => s.length > 0)
+    const a = seg(fromDir)
+    const b = seg(toPath)
+    if (a[0] && b[0] && /^[a-z]:$/i.test(a[0]) && /^[a-z]:$/i.test(b[0]) && a[0].toLowerCase() !== b[0].toLowerCase()) return String(toPath)
+    let i = 0
+    while (i < a.length && i < b.length && a[i].toLowerCase() === b[i].toLowerCase()) i++
+    return '../'.repeat(Math.max(0, a.length - i)) + b.slice(i).join('/')
+  }
+
   // 底栏 doc 存折叠形态；发送时展开。setText 保持原样（新格式无需块→折叠改写）。
   function foldQuoteBodies(text) { return String(text == null ? '' : text) }
 
 
-  const DIR_OF = { plugin: 'plugins', skill: 'skills' }
+  const KEY_OF = { plugin: 'plugins', skill: 'skills' }
 
-  // 按 kind + 名称找条目：便携根清单优先，项目技能次之（与 @ 落地/插件跳转同序）。
+  // 按 kind + 名称找条目：项目件优先（与 @ 列表同名遮蔽一致），便携根清单次之。
   function findItem(kind, name) {
-    const key = DIR_OF[kind]
+    const key = KEY_OF[kind]
     const n = String(name || '').trim()
     if (!key || !n) return null
-    const personal = (MGR && MGR[key] && MGR[key].personal) || []
-    const hit = personal.find((x) => x && x.n === n)
-    if (hit) return { x: hit, label: '' }
-    if (kind === 'skill') {
-      const p = projSkillsOf(state.workProj || '').list.find((x) => x && x.n === n)
-      if (p) return { x: p, label: state.workProj || '' }
+    const label = state.workProj || ''
+    if (label) {
+      const p = projCatalogOf(label)[key === 'skills' ? 'skills' : 'plugins'].find((x) => x && x.n === n)
+      if (p) return { x: p, label }
     }
-    return null
+    const personal = (GLOBAL_MGR && GLOBAL_MGR[key] && GLOBAL_MGR[key].personal) || []
+    const hit = personal.find((x) => x && x.n === n)
+    return hit ? { x: hit, label: '' } : null
   }
 
   // 返回图标 HTML（SVG 表键或 <img>）；条目无声明 → ''（调用方回落通用字形）。
   function mentionIconHtml(kind, name) {
     const hit = findItem(kind, name)
     if (!hit || !hit.x.icon) return ''
-    const dir = `.claude/${DIR_OF[kind]}/${hit.x.k || hit.x.n}/`
-    const base = `/gateway/file?label=${encodeURIComponent(hit.label)}&path=${encodeURIComponent(dir)}`
-    return iconHtml(hit.x.icon, base)
+    return iconHtml(hit.x.icon, pluginIconBase(kind, hit.x.k || hit.x.n, hit.label))
   }
 
   setRefIconResolver((kind, name) => mentionIconHtml(kind, name))
@@ -1346,6 +1401,11 @@ function setConnUp(v) { connUp = v }
   // 优先；未选则回退当前项目 state.workProj（侧栏项目选择器的筛选目标）。所有建会话/上传的
   // 落项目判定都读本函数。临时项目例外：返回空串（= 全局根），否则新会话带临时项目 label，
   // 会从「展示全局会话」的列表里消失。
+  // 当前项目口径唯一真源：显式工作项目优先，未绑槽时回退当前路由会话所属项目。
+  function activeWorkLabel() {
+    return state.workProj || state.sessionProject || ''
+  }
+
   function newSessionProject() {
     const label = state.newProject != null ? state.newProject : state.workProj
     if (!label) return null
@@ -1605,7 +1665,9 @@ const cardBus = (function () {
     if (!sourceOpener) return
     const path = typeof d.path === 'string' ? d.path : ''
     if (!path) return
-    if (!state.workProj || f.label !== state.workProj) {
+    // 门禁口径：workProj 优先；尚未绑槽时回退当前会话项目（openWorkFile 会据路径/会话补绑 workProj）。
+    const activeLabel = activeWorkLabel()
+    if (!activeLabel || f.label !== activeLabel) {
       toast('该卡片不属于当前项目，已忽略跳转请求')
       return
     }
@@ -1624,7 +1686,8 @@ const cardBus = (function () {
     if (!sourceMarker) return
     const path = typeof d.path === 'string' ? d.path : ''
     if (!path) return
-    if (!state.workProj || f.label !== state.workProj) return
+    const activeLabel = activeWorkLabel()
+    if (!activeLabel || f.label !== activeLabel) return
     // 归一化：只保留 l0/l1 均为有限数字且 l0<=l1 的条目（1 基行号）；去重/上限 50 由上报侧保证。
     // 每条可带 color（自定义标记色）与 msg（悬停文案）：color 非法/缺省 = 空串 ⇒ 渲染侧回落默认红。
     const marks = (Array.isArray(d.marks) ? d.marks : [])
@@ -1850,7 +1913,7 @@ const cardBus = (function () {
     // file = jsonl 文件名（uuid），供 SSE queue-state / task-state 事件按会话精确匹配。
     // effort（2026-11-06 每会话思考等级）：网关有该会话档位镜像才给键——缺键 = 该会话没改过档
     // （web 回落全局默认），null = 明确 Off。
-    // filesState = 摘要浮层快照（CLI files-state 上报：粘贴/上传文件 + 变更文件），无则 null。
+    // filesState = 摘要浮层快照（CLI files-state 上报：粘贴/上传文件 + send_user_file 新建文件），无则 null。
     return { messages: data.display || data.messages, context: data.context || null, usage: data.usage || null, filesState: data.filesState || null, model: data.model || null, modelTs: data.modelTs || null, effort: data.effort, vision: !!data.vision, cwd: data.cwd || null, queued: Array.isArray(data.queued) ? data.queued : [], tasks: Array.isArray(data.tasks) ? data.tasks : [], file: typeof data.file === 'string' ? data.file : null, deltaSeq: typeof data.deltaSeq === 'number' ? data.deltaSeq : null }
   }
   // 模型 seat 校准（applySessionModel）已于 2026-10-10 分层治理 4B 迁入 inputbar/model-select.js——
@@ -1989,7 +2052,7 @@ function setSessionCwd(v) { sessionCwd = v }
       else if (ev.type === 'files-state') {
         // 2026-11-28 摘要浮层实时链（CLI 算、网关只转发）：粘贴文件/新建文件变化即时重渲，仅当前会话采纳。
         if (live.curUuid && ev.session === live.curUuid) {
-          liveUiPort.renderSummary({ pasted: ev.pasted, changed: ev.changed, subagents: ev.subagents, teammates: ev.teammates, shells: ev.shells, plugins: ev.plugins })
+          liveUiPort.renderSummary({ pasted: ev.pasted, newFiles: ev.newFiles, subagents: ev.subagents, teammates: ev.teammates, shells: ev.shells, plugins: ev.plugins })
         }
       }
       else if (ev.type === 'session-delta') {
@@ -4036,6 +4099,80 @@ function setLastNavHash(v) { lastNavHash = v }
     return c.label
   }
 
+  // 每回合组合图：柱 = 该回合 token，线 = 该回合花费（eCharts 组合图同构，双序列各自归一）。
+  // 数据 = CLI usage-state 的 turns 数组，每点 = 一条 assistant API 响应（并发工具块按响应 id 去重）。
+  const CHART_W = 256
+  const CHART_H = 84
+  const CHART_PAD = 4
+  const CHART_VIEW_MAX = 60
+  function fmtTurnCost(costUsd, rate) {
+    const n = costUsd * (rate || 1)
+    const sym = rate ? '¥' : '$'
+    if (!(n > 0)) return sym + '0'
+    if (n >= 1) return sym + n.toFixed(2)
+    if (n >= 0.01) return sym + n.toFixed(4)
+    return sym + n.toFixed(6)
+  }
+  function usageChartHtml(u) {
+    const turns = u.turns
+    if (!Array.isArray(turns)) return ''
+    const all = turns
+      .map((p) => ({
+        turn: Number(p.turn) || 0,
+        tokens: Number(p.tokens) || 0,
+        costUsd: Number(p.costUsd) || 0,
+      }))
+      .filter((p) => p.tokens > 0)
+    if (!all.length) return ''
+    const pts = all.slice(-CHART_VIEW_MAX)
+    const rate = Number(u.cost && u.cost.usd) > 0 && Number(u.cost && u.cost.cny) > 0
+      ? Number(u.cost.cny) / Number(u.cost.usd)
+      : null
+    const maxTok = Math.max(...pts.map((p) => p.tokens))
+    const maxCost = Math.max(...pts.map((p) => p.costUsd))
+    const n = pts.length
+    const slot = (CHART_W - CHART_PAD * 2) / n
+    const barW = Math.max(2, Math.min(8, slot * 0.7))
+    const baseY = CHART_H - CHART_PAD
+    const plotH = CHART_H - CHART_PAD * 2
+    const xAt = (i) => CHART_PAD + slot * (i + 0.5)
+    const costY = (v) => baseY - (maxCost > 0 ? (v / maxCost) * plotH : 0)
+    const tipOf = (p) =>
+      '第 ' + p.turn + ' 回合 · ' + fmtTok(p.tokens) + ' tok' +
+      (p.costUsd > 0 ? ' · ' + fmtTurnCost(p.costUsd, rate) : '')
+    let bars = ''
+    for (let i = 0; i < n; i++) {
+      const h = Math.max(1, (pts[i].tokens / maxTok) * plotH)
+      bars += '<rect class="um-chart-bar" data-tip="' + tipOf(pts[i]) + '" x="' + (xAt(i) - barW / 2).toFixed(1) +
+        '" y="' + (baseY - h).toFixed(1) + '" width="' + barW.toFixed(1) + '" height="' + h.toFixed(1) + '" rx="1"/>'
+    }
+    const line = maxCost > 0
+      ? '<polyline class="um-chart-line" points="' +
+        pts.map((p, i) => xAt(i).toFixed(1) + ',' + costY(p.costUsd).toFixed(1)).join(' ') + '"/>' +
+        (n <= 40
+          ? pts.map((p, i) =>
+              '<circle class="um-chart-dot" data-tip="' + tipOf(p) + '" cx="' + xAt(i).toFixed(1) +
+              '" cy="' + costY(p.costUsd).toFixed(1) + '" r="1.6"/>',
+            ).join('')
+          : '')
+      : ''
+    // 透明命中列：盖满绘图区，细柱/空白处也能悬停出提示
+    let hits = ''
+    for (let i = 0; i < n; i++) {
+      hits += '<rect class="um-chart-hit" data-tip="' + tipOf(pts[i]) + '" x="' + (CHART_PAD + slot * i).toFixed(1) +
+        '" y="' + CHART_PAD + '" width="' + slot.toFixed(1) + '" height="' + plotH + '" fill="transparent"/>'
+    }
+    const peakCost = maxCost > 0 ? ' · 最高 ' + fmtTurnCost(maxCost, rate) : ''
+    const lineLegend = maxCost > 0 ? '<span class="um-lg"><i class="um-dot-line"></i>花费</span>' : ''
+    return '<div class="um-chart-head"><span>每回合</span>' +
+      '<span>第 ' + pts[0].turn + '–' + pts[n - 1].turn + ' 回合</span></div>' +
+      '<div class="um-chart-legend"><span class="um-lg"><i class="um-dot-bar"></i>Token</span>' + lineLegend +
+      '<span class="um-chart-peak">峰值 ' + fmtUsage(maxTok) + peakCost + '</span></div>' +
+      '<svg class="um-chart" viewBox="0 0 ' + CHART_W + ' ' + CHART_H + '" role="img" aria-label="每回合 token 与花费组合图">' +
+      '<line class="um-chart-base" x1="' + CHART_PAD + '" y1="' + baseY + '" x2="' + (CHART_W - CHART_PAD) + '" y2="' + baseY + '"/>' +
+      bars + line + hits + '</svg>'
+  }
+
   function usagePanelHtml(u) {
     const costLabel = usageCostLabel(u)
     const costNote = u.cost && u.cost.unpriced && Number(u.cost.usd) > 0 ? ' · 含未定价模型' : ''
@@ -4052,10 +4189,15 @@ function setLastNavHash(v) { lastNavHash = v }
       .join('')
     return '<div class="um-head"><span class="um-title">' + ICON_USAGE + '会话用量</span>' +
       '<span class="um-total">' + fmtTok(u.total) + ' tok</span></div>' +
+      usageChartHtml(u) +
       '<div class="um-rows">' + rows + '</div>'
   }
 
   function renderUsageMeter(u) {
+    // 老 CLI 的 SSE usage-state 不带 turns：保留上一次（会话首屏由网关补全）的回合点
+    if (u && typeof u === 'object' && !Array.isArray(u.turns) && um.data && Array.isArray(um.data.turns)) {
+      u = { ...u, turns: um.data.turns }
+    }
     um.data = u && typeof u === 'object' ? u : null
     const total = um.data ? Number(um.data.total) || 0 : 0
     if (!um.data || total <= 0) {
@@ -4073,8 +4215,40 @@ function setLastNavHash(v) { lastNavHash = v }
     usageBtnEl.title = '会话 token 用量：' + text + (costLabel ? ' · 总消费 ' + costLabel : '')
     usageBtnEl.setAttribute('aria-label', usageBtnEl.title)
     usagePanelEl.innerHTML = usagePanelHtml(um.data)
+    bindChartTip()
     usageMeterEl.hidden = false
     if (um.open) usagePanelEl.hidden = false
+  }
+
+  // 图表悬停提示：挂 body 避开 #input-wrap 的 transform（transform 会让 position:fixed
+  // 以它为包含块，坐标整体偏移；面板自身的 overflow 也会裁切内部浮层）。
+  let chartTip = null
+  function chartTipEl() {
+    if (!chartTip) {
+      chartTip = document.createElement('div')
+      chartTip.className = 'um-tip'
+      chartTip.hidden = true
+      document.body.appendChild(chartTip)
+    }
+    return chartTip
+  }
+  function bindChartTip() {
+    const chart = usagePanelEl.querySelector('.um-chart')
+    if (!chart) return
+    const tip = chartTipEl()
+    chart.addEventListener('pointermove', (e) => {
+      const text = e.target && e.target.getAttribute && e.target.getAttribute('data-tip')
+      if (!text) {
+        tip.hidden = true
+        return
+      }
+      tip.textContent = text
+      tip.hidden = false
+      const half = tip.offsetWidth / 2
+      tip.style.left = Math.max(8 + half, Math.min(window.innerWidth - 8 - half, e.clientX)) + 'px'
+      tip.style.top = Math.max(tip.offsetHeight + 8, e.clientY - 12) + 'px'
+    })
+    chart.addEventListener('pointerleave', () => { tip.hidden = true })
   }
 
   function setUsageOpen(open) {
@@ -4083,6 +4257,18 @@ function setLastNavHash(v) { lastNavHash = v }
     usageBtnEl.setAttribute('aria-expanded', open ? 'true' : 'false')
   }
   function closeUsageMeter() { if (um.open) setUsageOpen(false) }
+
+  // 终端块（!bash 命令输出）：命令回显 + 等宽深色输出区，stderr 红色。数据由 conversationDisplay
+  // 投影为 role:'system' + terminal（非用户发言，不进回合切段/计时）。
+  function terminalHtml(t, key) {
+    const cmd = t && typeof t.input === 'string' && t.input ? `<div class="term-cmd"><span class="term-prompt">$</span>${esc(t.input)}</div>` : ''
+    const out = t && typeof t.stdout === 'string' ? t.stdout.replace(/\n$/, '') : ''
+    const err = t && typeof t.stderr === 'string' ? t.stderr.replace(/\n$/, '') : ''
+    const outHtml = out ? `<pre class="term-out">${esc(out)}</pre>` : ''
+    const errHtml = err.trim() ? `<pre class="term-out term-err">${esc(err)}</pre>` : ''
+    const empty = !out && !err.trim() ? '<div class="term-empty">（无输出）</div>' : ''
+    return `<div class="msg terminal" data-m="${key}" data-t="term"><div class="term-card">${cmd}${outHtml}${errHtml}${empty}</div></div>`
+  }
 
   function thinkRowHtml(text, running) {
     const t = String(text || '')
@@ -4194,7 +4380,6 @@ function setLastNavHash(v) { lastNavHash = v }
         for (const it of s.items) if (it.kind !== 'reply') nFold++
         if (nFold) lastNode = { key: s.key, type: 'f' }
         for (const it of s.items) if (it.kind === 'reply') lastNode = { key: s.key, type: 'a' }
-        if (s.changes && s.changes.size) lastNode = { key: s.key, type: 'c' }
         return
       }
       // 旁白 text 原位回填（与其后的动作交错，不再统一沉到段尾）；正式回复（end_turn）已在切段时
@@ -4289,12 +4474,6 @@ function setLastNavHash(v) { lastNavHash = v }
         segHtml += p.html
         lastNode = { key: s.key, type: p.type }
       }
-
-      // 段末文件变更汇总卡片（回合内 Edit/Write 的真实增删行数）
-      if (s.changes && s.changes.size) {
-        segHtml += renderChangeCardHtml(s.changes, s.key)
-        lastNode = { key: s.key, type: 'c' }
-      }
       html += segHtml
       lastSegInfo = { key: s.key, html: segHtml, prev: segPrev, processing }
     }
@@ -4312,6 +4491,12 @@ function setLastNavHash(v) { lastNavHash = v }
       if (m.role === 'system') {
         // 无发布者的系统提示：中断当前段并居中展示
         closeSeg(false)
+        // 终端输出（!bash）：独立终端块，不套系统提示胶囊
+        if (m.terminal) {
+          html += terminalHtml(m.terminal, i)
+          lastNode = { key: i, type: 'term' }
+          continue
+        }
         const txt = m.blocks.filter((b) => b.kind === 'text').map((b) => b.text).join('\n').trim()
         html += `<div class="msg system" data-m="s${i}" data-t="s">${esc(txt || '系统消息')}</div>`
         lastNode = { key: 's' + i, type: 's' }
@@ -4448,6 +4633,34 @@ function setLastNavHash(v) { lastNavHash = v }
   const SUMMARY_OPEN_KEY = 'floria.summary.open'
   let summaryWanted = false
   try { summaryWanted = localStorage.getItem(SUMMARY_OPEN_KEY) === '1' } catch { /* 私密模式忽略 */ }
+
+  // ---------- 摘要分组折叠（默认展开，按会话 + 组名记忆）----------
+  // { [sessionHash]: { [组名]: true } }；只记已收起项，缺省即展开。
+  const SUMMARY_FOLD_KEY = 'floria.summary.fold'
+  let summaryWeb = { label: '', sig: '', links: [] }
+
+  function readAllSummaryFold() {
+    try {
+      const all = JSON.parse(localStorage.getItem(SUMMARY_FOLD_KEY) || '{}')
+      return all && typeof all === 'object' && !Array.isArray(all) ? all : {}
+    } catch { return {} }
+  }
+
+  function isSummaryGroupCollapsed(hash, group) {
+    const per = hash ? readAllSummaryFold()[hash] : null
+    return !!(per && typeof per === 'object' && per[group] === true)
+  }
+
+  function setSummaryGroupCollapsed(hash, group, collapsed) {
+    if (!hash) return
+    const all = readAllSummaryFold()
+    const cur = all[hash] && typeof all[hash] === 'object' && !Array.isArray(all[hash]) ? all[hash] : {}
+    if (collapsed) cur[group] = true
+    else delete cur[group]
+    if (Object.keys(cur).length) all[hash] = cur
+    else delete all[hash]
+    try { localStorage.setItem(SUMMARY_FOLD_KEY, JSON.stringify(all)) } catch { /* 私密模式忽略 */ }
+  }
 
   // ---------- 摘要插件清单（按会话，2026-12-05）----------
   // { [sessionHash]: [{n,k,l}] }；n = 名称，k = 'plugin'|'skill'（插件信息页用），l = 项目 label（'' = 全局）。
@@ -4597,41 +4810,63 @@ function setLastNavHash(v) { lastNavHash = v }
     )
   }
 
-  // 粘贴/上传行同样可点：与新建文件同一条目预览（编辑标签页看当前内容）。
+  // 参考文件行（原粘贴/上传行）同样可点：与新建文件同一条目预览（编辑标签页看当前内容）。
   // 只显示文件名；完整相对路径留在 data-file（打开用）与 title（悬停）。
   function pastedRowHtml(p) {
     const name = p.split(/[\\/]/).pop() || p
     return (
       '<button type="button" class="summary-row summary-file summary-file-open" data-file="' + escHtml(p) + '" title="' + escHtml(p) + '">' +
-      '<span class="summary-file-kind">粘贴</span>' +
+      '<span class="summary-file-kind">参考</span>' +
+      '<span class="summary-file-path">' + escHtml(name) + '</span>' +
+      '</button>'
+    )
+  }
+
+  // 网页行（2026-12-14）：当前项目预览页，点击在侧边浏览器打开对应 URL。
+  function webRowHtml(w) {
+    const name = String(w.name || w.localName || w.url || '')
+    return (
+      '<button type="button" class="summary-row summary-file summary-file-open" data-web-url="' + escHtml(w.url || '') + '"' +
+      ' data-web-label="' + escHtml(w.localName || '') + '" title="' + escHtml(w.url || '') + '">' +
       '<span class="summary-file-path">' + escHtml(name) + '</span>' +
       '</button>'
     )
   }
 
   // 新建文件行可点：同子代理行打开侧边浏览器，落 edit 内部页看当前内容/本轮改动。
+  // 右键 = 侧栏文件树同一套行操作浮窗（summary-newfile 由 registerWorkRows 注册）。
   // 只显示文件名；完整相对路径留在 data-file（打开用）与 title（悬停）。
-  function newFileRowHtml(c) {
-    const added = Number(c.added) || 0
-    const name = String(c.path).split(/[\\/]/).pop() || c.path
+  function newFileRowHtml(p) {
+    const name = String(p).split(/[\\/]/).pop() || String(p)
     return (
-      '<button type="button" class="summary-row summary-file summary-file-open" data-file="' + escHtml(c.path) + '" title="' + escHtml(c.path) + '">' +
+      '<button type="button" class="summary-row summary-file summary-file-open summary-newfile" data-file="' + escHtml(p) + '" title="' + escHtml(p) + '">' +
       '<span class="summary-file-path">' + escHtml(name) + '</span>' +
-      (added > 0 ? '<span class="summary-stat">+' + added + '</span>' : '') +
       '</button>'
     )
   }
 
   // always = 该组常驻：无条目时仍渲染标题（新建文件 / 插件），其余组照旧整组省略。
   // add = 标题右侧「+」浮窗归属（'files' 新建/上传菜单 · 'plugins' 项目插件清单）。
-  function groupHtml(title, rows, always, add) {
+  // 折叠：标题行左侧箭头仿侧栏文件树（网格展开动画），默认展开，收起态按会话 + 组名记忆。
+  function groupHtml(title, rows, always, add, hash) {
     if (!rows.length && !always) return ''
+    const collapsed = isSummaryGroupCollapsed(hash || '', title)
     const btn = add
       ? '<button type="button" class="summary-add" data-add="' + add + '" title="' +
         (add === 'files' ? '新建 / 上传' : '项目插件清单') + '" aria-label="' +
         (add === 'files' ? '新建 / 上传' : '项目插件清单') + '">' + I.dshPlus + '</button>'
       : ''
-    return '<div class="summary-group-title"><span class="summary-group-name">' + title + '</span>' + btn + '</div>' + rows.join('')
+    return (
+      '<div class="summary-group' + (collapsed ? ' is-collapsed' : '') + '" data-group="' + escHtml(title) + '">' +
+      '<div class="summary-group-title">' +
+      '<button type="button" class="summary-group-toggle" data-summary-fold="' + escHtml(title) + '"' +
+      ' aria-expanded="' + (collapsed ? 'false' : 'true') + '">' +
+      '<span class="summary-chev">' + (collapsed ? I.dshChevRight : I.dshChevDown) + '</span>' +
+      '<span class="summary-group-name">' + escHtml(title) + '</span></button>' + btn +
+      '</div>' +
+      '<div class="summary-group-body"><div class="summary-group-body-in"><div class="summary-group-list">' + rows.join('') + '</div></div></div>' +
+      '</div>'
+    )
   }
 
   // 插件行（2026-12-05）：清单内条目，点名称打开插件信息页，右侧 × 从清单移除（不改磁盘启停）。
@@ -4740,12 +4975,11 @@ function setLastNavHash(v) { lastNavHash = v }
     try {
       const groups = []
       // 项目本地清单（该项目的插件/技能）在前；全局（工作区根）清单在后，本项目没有本地项时仍有内容可看。
+      const [local, m] = await Promise.all([ensureProjectCatalog(label), loadGlobalMgrData()])
       if (label) {
-        const p = await loadProjectPlugins(label)
-        groups.push({ title: '项目插件', list: p.plugins, kind: 'plugin', label })
-        groups.push({ title: '项目技能', list: p.skills, kind: 'skill', label })
+        groups.push({ title: '项目插件', list: local.plugins, kind: 'plugin', label })
+        groups.push({ title: '项目技能', list: local.skills, kind: 'skill', label })
       }
-      const m = await loadMgrData()
       const per = (k) => (m && m[k] && m[k].personal) || []
       groups.push({ title: label ? '全局插件' : '插件', list: per('plugins'), kind: 'plugin', label: '' })
       groups.push({ title: label ? '全局技能' : '技能', list: per('skills'), kind: 'skill', label: '' })
@@ -4938,7 +5172,7 @@ function setLastNavHash(v) { lastNavHash = v }
 
   // 快照整份替换：null（无会话/无 CLI 快照）→ 圆钮与浮层整体隐藏。
   // 有快照即显示：「新建文件」「插件」两组常驻（无条目也显示标题），其余组有数据才出现。
-  // 文件只列两类：粘贴/上传（pasted）与新建（changed 里 isNew 的）；改动已有文件不进摘要。
+  // 文件只列两类：粘贴/上传（pasted）与 send_user_file 投递的新建文件（newFiles）。
   function renderSummary(fs) {
     if (!fs) {
       lastSummaryFs = null
@@ -4956,9 +5190,9 @@ function setLastNavHash(v) { lastNavHash = v }
     }
     const keepAddFor = addPop.hidden ? '' : addPopFor
     const pasted = Array.isArray(fs.pasted) ? fs.pasted.filter((p) => typeof p === 'string' && p) : []
-    const newFiles = Array.isArray(fs.changed)
-      ? fs.changed.filter(
-          (c) => c && c.isNew === true && typeof c.path === 'string' && c.path && !TMP_SEG_RE.test(c.path),
+    const newFiles = Array.isArray(fs.newFiles)
+      ? fs.newFiles.filter(
+          (p) => typeof p === 'string' && p && !TMP_SEG_RE.test(p),
         )
       : []
     const subagents = Array.isArray(fs.subagents)
@@ -4971,14 +5205,29 @@ function setLastNavHash(v) { lastNavHash = v }
       ? fs.shells.filter((s) => s && typeof s === 'object' && typeof s.taskId === 'string' && s.taskId)
       : []
     const plugins = readSummaryPlugins(hash)
+    // 网页组：自动列当前项目预览页（起始页磁贴同口径）；异步取回后仅在签名变化时重渲。
+    const webLabel = currentProjLabel()
+    const webLinks = webLabel && summaryWeb.label === webLabel ? summaryWeb.links : []
+    if (webLabel) {
+      Promise.resolve(projectPreviewLinks(webLabel)).then((links) => {
+        const list = Array.isArray(links) ? links : []
+        const sig = webLabel + '\n' + list.map((w) => (w && w.url) || '').join('\n')
+        if (summaryWeb.label === webLabel && summaryWeb.sig === sig) return
+        summaryWeb = { label: webLabel, sig, links: list }
+        if (lastSummaryFs && (state.currentHash || '') === hash) renderSummary(lastSummaryFs)
+      }).catch(() => { /* 取预览清单失败：保持空组 */ })
+    } else if (summaryWeb.label) {
+      summaryWeb = { label: '', sig: '', links: [] }
+    }
     summaryRoot.hidden = false
     summaryPop.innerHTML =
-      groupHtml('新建文件', newFiles.map(newFileRowHtml), true, 'files') +
-      groupHtml('插件', plugins.map(summaryPluginRowHtml), true, 'plugins') +
-      groupHtml('粘贴文件', pasted.map(pastedRowHtml)) +
-      groupHtml('后台任务', shells.map(shellRowHtml)) +
-      groupHtml('组员', teammates.map(teammateRowHtml)) +
-      groupHtml('子代理', subagents.map(subagentRowHtml)) +
+      groupHtml('新建文件', newFiles.map(newFileRowHtml), true, 'files', hash) +
+      groupHtml('网页', webLinks.map(webRowHtml), false, null, hash) +
+      groupHtml('插件', plugins.map(summaryPluginRowHtml), true, 'plugins', hash) +
+      groupHtml('参考文件', pasted.map(pastedRowHtml), false, null, hash) +
+      groupHtml('后台任务', shells.map(shellRowHtml), false, null, hash) +
+      groupHtml('组员', teammates.map(teammateRowHtml), false, null, hash) +
+      groupHtml('子代理', subagents.map(subagentRowHtml), false, null, hash) +
       sideChatGroupHtml()
     if (keepAddFor) {
       const anchor = summaryPop.querySelector('[data-add="' + keepAddFor + '"]')
@@ -5007,6 +5256,30 @@ function setLastNavHash(v) { lastNavHash = v }
     const addBtn = e.target && e.target.closest ? e.target.closest('[data-add]') : null
     if (addBtn) {
       onAddClick(addBtn, addBtn.getAttribute('data-add') || '')
+      return
+    }
+    // 分组折叠：切换 .is-collapsed、箭头图标与 aria，按会话 + 组名记忆。
+    const foldBtn = e.target && e.target.closest ? e.target.closest('[data-summary-fold]') : null
+    if (foldBtn) {
+      const grp = foldBtn.closest('.summary-group')
+      if (grp) {
+        const collapsed = !grp.classList.contains('is-collapsed')
+        grp.classList.toggle('is-collapsed', collapsed)
+        foldBtn.setAttribute('aria-expanded', collapsed ? 'false' : 'true')
+        const chev = foldBtn.querySelector('.summary-chev')
+        if (chev) chev.innerHTML = collapsed ? I.dshChevRight : I.dshChevDown
+        setSummaryGroupCollapsed(state.currentHash || '', foldBtn.getAttribute('data-summary-fold') || '', collapsed)
+      }
+      return
+    }
+    // 网页行 → 侧边浏览器打开项目预览页（同起始页磁贴）。
+    const webRow = e.target && e.target.closest ? e.target.closest('[data-web-url]') : null
+    if (webRow) {
+      const url = webRow.getAttribute('data-web-url') || ''
+      if (url) {
+        const localName = webRow.getAttribute('data-web-label') || currentProjLabel()
+        cardBus.callCard({ instanceId: 'floria-side-browser' }, 'open', { url, localName }).catch(() => { /* 卡不在场时静默 */ })
+      }
       return
     }
     // 后台任务行 → 侧边浏览器 shell标签页（自动刷新输出；摘要保持常驻）。
@@ -5186,6 +5459,11 @@ function setLastNavHash(v) { lastNavHash = v }
     // 高度不变量：克隆按原行矩形落位、标题恒单行（.row-peek .title nowrap），行高与列表流都不变。
     // 是否允许由调用方决定（hover 绑 pointerType；长按菜单直调 force）。
     if (!el || peekSrc === el) return
+    // 文件树行仅在名称被截断时延展；没截断时克隆与原行同底，读作两层标签。
+    if (el.dataset.peekOverflow === '1') {
+      const t = el.querySelector('.wk-name, .title') || el
+      if (t.scrollWidth <= t.clientWidth + 1) return
+    }
     peekClear()
     const r = el.getBoundingClientRect()
     if (!r.width || !r.height) return
@@ -5209,6 +5487,14 @@ function setLastNavHash(v) { lastNavHash = v }
     }
     c.style.minWidth = Math.round(r.width) + 'px'
     c.style.maxWidth = Math.max(120, window.innerWidth - r.left - 8) + 'px'
+    // 克隆挂在 #pop-layer（#sidebar 外），拿不到侧栏主题覆盖：把源行的颜色令牌抄到克隆上，
+    // 否则黑夜侧栏悬停色 #3c3e3d 会被全局悬停色 #2a2a2a 顶替，叠出深浅两层。
+    const cs = getComputedStyle(el)
+    for (const k of ['--hover', '--active', '--selected', '--text', '--text-2', '--text-3']) {
+      const v = cs.getPropertyValue(k)
+      if (v) c.style.setProperty(k, v.trim())
+    }
+    if (el.closest('.wk-li.open')) c.classList.add('open')
     popLayer().appendChild(c)
     peekEl = c
     peekSrc = el
@@ -5227,9 +5513,13 @@ function setLastNavHash(v) { lastNavHash = v }
     peekStart(el)
     return true
   }
-  function bindRowPeek(root, sel) {
+  // opts.onlyOverflow：仅在名称被省略号截断时才让该行延展；是否截断由 peekStart 统一判定
+  // （重渲恢复也走同一入口）。文件树行启用本项。
+  function bindRowPeek(root, sel, opts) {
     if (!root || !sel) return
+    const onlyOverflow = !!(opts && opts.onlyOverflow)
     root.querySelectorAll(sel).forEach((el) => {
+      if (onlyOverflow) el.dataset.peekOverflow = '1'
       el.addEventListener('pointerenter', (e) => { if (e.pointerType !== 'touch') peekStart(el) })
       el.addEventListener('pointerleave', peekClear)
       // 触屏点击/长按：按下即拓宽（click 在导航重建之后才到，那时旧节点已脱离文档，故落在 pointerdown）。
@@ -5276,7 +5566,7 @@ function setLastNavHash(v) { lastNavHash = v }
   // expandRoot = 行所在的滚动容器（chat = #recent-body；work 下沉区 = #wk-body）。
   function bindSessExpand(root, expandRoot) {
     // 逐事件按 pointerType 分流（见上）：触控板/鼠标 → peek，手指长按 → openRowMenu 直调 expandStart。
-    bindRowPeek(root, '.sess-item')
+    bindRowPeek(root, '.sess-item', { onlyOverflow: true })
     expandBindRoot(expandRoot || bodyEl)
   }
 
@@ -5630,21 +5920,6 @@ function setLastNavHash(v) { lastNavHash = v }
   // 2026-08-24 防双 spawn：web 会话创建中标志（POST /gateway/wsession 等 CLI 注册最长 20s），
   // 创建期间 gwSend 空态分支再次发送直接忽略，杜绝「每发一条新建一个会话」。
   let webCreating = false
-  // Team 模式待定槽（2026-11-30）：首页开关，只作用于本次新建会话——随 wsession body.agentTeams
-  // 下发，网关仅在 true 时给子进程 argv 加 --agent-teams；消费即清（下次新建默认关）。
-  let newSessionAgentTeams = false
-  function getNewSessionAgentTeams() { return newSessionAgentTeams }
-  function setNewSessionAgentTeams(v) { newSessionAgentTeams = v === true; renderTeamToggle() }
-  function renderTeamToggle() {
-    const el = $('team-toggle')
-    if (!el) return
-    el.classList.toggle('on', newSessionAgentTeams)
-    el.setAttribute('aria-pressed', newSessionAgentTeams ? 'true' : 'false')
-  }
-  $('team-toggle')?.addEventListener('click', () => {
-    setNewSessionAgentTeams(!newSessionAgentTeams)
-  })
-  renderTeamToggle()
   // 首条消息事务（2026-09-06 根治三态）：值=进行中事务的会话 hash，''=无事务。语义唯一——
   // 「该会话首条乐观 DOM（气泡+proc 折叠）是权威」：renderSession/refreshSession 空 fetch 不洗盘、
   // queue-dock 不渲染（注入中消息不降级「排队中」形态）、真实数据落盘即收口销毁（渲染权威接管）。
@@ -5654,7 +5929,7 @@ function setLastNavHash(v) { lastNavHash = v }
   // 分层治理 4C（2026-10-10）：engine/live.js 的读取口（写侧仍是尾部 setFirstSendHash）——每次现读，
   // 调用方严禁缓存返回值。
   function getFirstSendHash() { return firstSendHash }
-  async function newWebSession(projectLabel, model, provider, agentTeams) {
+  async function newWebSession(projectLabel, model, provider) {
     if (needToken()) return toast('请先完成 token 验证')
     if (webCreating) return null
     webCreating = true
@@ -5667,8 +5942,6 @@ function setLastNavHash(v) { lastNavHash = v }
       if (model) body.model = model
       // 同 ID 多供应商：随模型下发所选供应商 Key，网关 spawn 时注入 FLORIA_SESSION_PROVIDER 精确路由
       if (model && provider) body.provider = provider
-      // Team 模式：仅 true 才带字段（网关判 parsed.agentTeams === true 才注入 CLAUDE_CODE_EXPERIMENTAL_AGENT_TEAMS=1）。
-      if (agentTeams === true) body.agentTeams = true
       const res = await fetch(apiUrl('/gateway/wsession'), { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body) })
       const d = await res.json()
       if (!d.hash || !d.id) throw new Error(d.error || 'bad response')
@@ -5758,8 +6031,8 @@ function setLastNavHash(v) { lastNavHash = v }
       const el = [...root.querySelectorAll('.sess-item')].find((x) => x.dataset.hash === prevExpand.hash)
       if (el) { peekFocus(el); return }
     }
-    const hit = document.elementFromPoint(mouseXY[0], mouseXY[1])?.closest('.sess-item')
-    if (hit && hit.dataset.hash && root.contains(hit)) peekFocus(hit)
+    const hit = document.elementFromPoint(mouseXY[0], mouseXY[1])?.closest('.sess-item, [data-wkfile], [data-wkdir]')
+    if (hit && root.contains(hit)) peekFocus(hit)
   }
   // 恢复出口：指针型操作走横向延展 clone（与 hover 同一终态）；手指触控只补底色高亮（行高不动）
   function peekFocus(el) { if (canPeek()) peekStart(el); else expandStart(el) }
@@ -5785,7 +6058,14 @@ function setFirstSendHash(v) { firstSendHash = v }
   function frameBySource(root, src) {
     if (!src) return null
     for (const el of root.querySelectorAll('.preview-frame')) if (el.contentWindow === src) return el
-    return null
+    const sb = sideBrowserFrameBySource(src)
+    return sb ? sb.frame : null
+  }
+  function frameLabel(f) {
+    return (f && f.dataset && f.dataset.label) || sideBrowserFrameLabel(f) || ''
+  }
+  function activeFrame() {
+    return activePreviewFrame(document) || activeSideBrowserFrame()
   }
   function renderRailExt() {
     const box = $('rail-ext')
@@ -5795,7 +6075,7 @@ function setFirstSendHash(v) { firstSendHash = v }
       .join('')
     box.querySelectorAll('.rail-ico').forEach((b) =>
       b.addEventListener('click', () => {
-        const f = activePreviewFrame(document)
+        const f = activeFrame()
         if (f && f.contentWindow) f.contentWindow.postMessage({ type: 'floria-rail-action', id: b.dataset.railId }, '*')
       }),
     )
@@ -5815,7 +6095,7 @@ function setFirstSendHash(v) { firstSendHash = v }
       if (cards) {
         // 卡片化二期：预览页实时申报外部卡（同 id 覆盖静态清单项）。字段校验与 preview.json 来源共用
         // engine/ext-decl.js 的同一份过滤器——两条外部输入不给两处各写一套；label 取帧上锚定的项目。
-        if (f === activePreviewFrame(document)) registerExtCards(f.dataset.label || '', d.cards, false)
+        if (f === activeFrame()) registerExtCards(frameLabel(f), d.cards, false)
         return
       }
       // 边界校验（外部输入）：id 必为非空串、icon 必是 I 表自有键（含 constructor 之类的原型键不收）
@@ -5823,7 +6103,7 @@ function setFirstSendHash(v) { firstSendHash = v }
         .filter((it) => it && typeof it.id === 'string' && it.id && Object.prototype.hasOwnProperty.call(I, it.icon))
         .map((it) => ({ id: it.id, icon: it.icon, title: typeof it.title === 'string' ? it.title : '' }))
       f.__railItems = items
-      if (f !== activePreviewFrame(document)) return // 隐藏帧只记账，不改当前侧栏
+      if (f !== activeFrame()) return // 隐藏帧只记账，不改当前侧栏
       setRailExtItems(items)
       renderRailExt()
     })
@@ -5939,7 +6219,7 @@ function setFirstSendHash(v) { firstSendHash = v }
   function openSearch() {
     overlay.classList.add('show')
     sInput.value = ''
-    sInput.placeholder = state.workProj ? '搜索全部对话与当前项目文件…' : '搜索全部对话…'
+    sInput.placeholder = activeWorkLabel() ? '搜索全部对话与当前项目文件…' : '搜索全部对话…'
     renderSearch()
     // 文件面的数据源是当前项目文件树（wkTree）；未加载则拉一次后重渲
     if (state.workProj && !wkTree) loadProjectTree(state.workProj).then(renderSearch)
@@ -5967,7 +6247,7 @@ function setFirstSendHash(v) { firstSendHash = v }
         return `<div class="s-row" data-hash="${esc(hashOf(s))}"><span class="s-ico">${I.msg}</span><span class="st">${esc(s.title)}</span>${prj}</div>`
       })
       .join('')
-    const files = state.workProj ? wkFilePaths(wkTree, '', q) : []
+    const files = activeWorkLabel() ? wkFilePaths(wkTree, '', q) : []
     const filesHtml = files
       .map((p) => `<div class="s-row" data-wkfile="${esc(p)}"><span class="s-ico">${I.dshFile}</span><span class="st">${esc(p)}</span></div>`)
       .join('')
@@ -5976,7 +6256,7 @@ function setFirstSendHash(v) { firstSendHash = v }
       (sessHtml ? (hasFiles ? '<div class="s-sec">会话</div>' : '') + sessHtml : '') +
       (hasFiles ? '<div class="s-sec">文件</div>' + filesHtml : '')
     $('search-results').innerHTML =
-      html || `<div class="no-hit">没有匹配的会话${state.workProj ? '或文件' : ''}</div>`
+      html || `<div class="no-hit">没有匹配的会话${activeWorkLabel() ? '或文件' : ''}</div>`
     $('search-results').querySelectorAll('.s-row').forEach((b) =>
       b.addEventListener('click', () => {
         if (b.dataset.wkfile) openWorkFile(b.dataset.wkfile)
@@ -6735,9 +7015,7 @@ function setFirstSendHash(v) { firstSendHash = v }
   // 目录图片经 /gateway/file 按当前项目 label 读取；未声明 icon 返回空串 → 回落首字色块。
   function iconFor(kind, x) {
     if (!x.icon) return ''
-    const dir = `.claude/${kind === 'skills' ? 'skills' : 'plugins'}/${x.k || x.n}/`
-    const base = `/gateway/file?label=${encodeURIComponent(state.workProj || '')}&path=${encodeURIComponent(dir)}`
-    return iconHtml(x.icon, base)
+    return iconHtml(x.icon, pluginIconBase(kind === 'skills' ? 'skill' : 'plugin', x.k || x.n, state.workProj || ''))
   }
 
   // 行：{n 名称, d 描述, v 版本, k 目录名, en 启用态, icon 可选}；行动作位 = 真开关。
@@ -6847,6 +7125,363 @@ function setFirstSendHash(v) { firstSendHash = v }
     retry: () => loadMgrData(true),
   }
   })()
+
+  const configKind = (() => {
+  function rows(kind) {
+    return (MGR && MGR[kind] && MGR[kind].personal) || []
+  }
+
+  function item(x) {
+    return { key: x.k, name: x.n, desc: x.d || '暂无描述' }
+  }
+
+  function editable(kind, x) {
+    if (!x || !x.k) return false
+    if (kind === 'agents') return String(x.k).startsWith('.claude/agents/')
+    if (kind === 'commands') return String(x.k).startsWith('.claude/commands/')
+    if (kind === 'hooks') return true
+    if (kind === 'mcp') return String(x.k).startsWith('.mcp.json#')
+    return false
+  }
+
+  function gridOpts(v, H) {
+    LAST_H = H
+    if (MGR_LOADING) return { loading: '加载配置中…' }
+    if (MGR_ERR) return { error: { message: MGR_ERR }, onRetry: () => loadMgrData(true) }
+    const q = (v.q || '').trim().toLowerCase()
+    const src = rows(v.kind)
+    const list = q
+      ? src.filter((x) => String(x.n || '').toLowerCase().includes(q) || String(x.d || '').toLowerCase().includes(q))
+      : src
+    const spec = specOf(v.kind)
+    return {
+      items: list.map((x) => ({ ...item(x), icon: spec.icon })),
+      empty: '没有匹配的' + spec.title,
+      onItem: (key) => H.openDetail(key),
+    }
+  }
+
+  function detail(body, key, H) {
+    LAST_H = H
+    const kind = state.mgrView.kind
+    const spec = specOf(kind)
+    const x = rows(kind).find((r) => r.k === key)
+    if (!x) return false
+    const name = x.n || key
+    const canEdit = editable(kind, x)
+    MgrUI.detail(body, {
+      typeLabel: spec.typeLabel,
+      name,
+      sub: spec.typeLabel + ' · ' + (x.src || '本地'),
+      icon: spec.icon,
+      color: MgrUI.color(name),
+      initial: (name[0] || '?').toUpperCase(),
+      desc: x.d || '',
+      info: spec.info(x),
+      onBack() { H.back() },
+      onMounted(host) {
+        if (!canEdit) return
+        const hd = host.querySelector('.mgr-dl-hd')
+        if (!hd) return
+        const btn = document.createElement('button')
+        btn.className = 'mgr-act'
+        btn.type = 'button'
+        btn.title = '编辑'
+        btn.dataset.cfgEdit = '1'
+        btn.innerHTML = I.pen
+        btn.addEventListener('click', () => openForm(kind, x, H))
+        hd.appendChild(btn)
+      },
+    })
+    return true
+  }
+
+  const SPECS = {
+    agents: {
+      title: '子代理',
+      typeLabel: '子代理',
+      icon: I.dshGoal,
+      info: (x) => [
+        ['类型', '子代理'],
+        ['来源', x.src || '—'],
+        ['模型', x.model || '—'],
+        ['工具', x.tools || '—'],
+        ['位置', x.path || '—'],
+      ],
+    },
+    commands: {
+      title: '命令',
+      typeLabel: '命令',
+      icon: I.pen,
+      info: (x) => [
+        ['类型', '斜杠命令'],
+        ['来源', x.src || '—'],
+        ['参数提示', x.hint || '—'],
+        ['位置', x.path || '—'],
+      ],
+    },
+    hooks: {
+      title: '钩子',
+      typeLabel: '钩子',
+      icon: I.chip,
+      info: (x) => [
+        ['事件', x.event || '—'],
+        ['匹配器', x.matcher || '—'],
+        ['命令', x.command || '—'],
+        ['超时', x.timeout || '—'],
+        ['来源', x.src || '—'],
+        ['位置', x.path || '—'],
+      ],
+    },
+    mcp: {
+      title: 'MCP',
+      typeLabel: 'MCP 服务器',
+      icon: I.plug,
+      info: (x) => [
+        ['类型', 'MCP 服务器'],
+        ['传输', x.transport || '—'],
+        ['来源', x.src || '—'],
+        ['位置', x.path || '—'],
+      ],
+    },
+  }
+  const specOf = (kind) => SPECS[kind] || SPECS.agents
+
+  function make(kind) {
+    const spec = SPECS[kind]
+    return {
+      title: () => spec.title,
+      searchPlaceholder: () => '搜索' + spec.title + '…',
+      actionsHtml: () =>
+        '<button class="mgr-act" data-cfg-act="add" title="新建' + esc(spec.title) + '">' + I.dshPlus + '</button>',
+      bindActions(body) {
+        body.querySelectorAll('[data-cfg-act="add"]').forEach((b) => {
+          b.addEventListener('click', () => openForm(kind, null, null))
+        })
+      },
+      gridOpts,
+      detail,
+      ensure: () => loadMgrData(false),
+      retry: () => loadMgrData(true),
+      deactivate: () => closeForm(),
+    }
+  }
+
+  const agentsKind = make('agents')
+  const commandsKind = make('commands')
+  const hooksKind = make('hooks')
+  const mcpKind = make('mcp')
+
+  /* ---------- 表单弹窗 ---------- */
+  let MODAL = null
+  let EDIT = null   // { kind, key, H }
+  let SEQ = 0
+  let LAST_H = null // 最近一次网格/详情的宿主接缝（加号新建后据此重渲）
+
+  const EVENTS = ['PreToolUse', 'PostToolUse', 'Notification', 'UserPromptSubmit', 'Stop', 'SubagentStop', 'PreCompact', 'SessionStart', 'SessionEnd']
+
+  function ensureModal() {
+    if (MODAL) return MODAL
+    MODAL = document.createElement('div')
+    MODAL.className = 'mv-mask'
+    MODAL.innerHTML = '<div class="mv-modal" role="dialog" aria-modal="true"></div>'
+    document.body.appendChild(MODAL)
+    MODAL.addEventListener('click', (e) => {
+      if (e.target === MODAL) { closeForm(); return }
+      if (e.target.closest('[data-cfg-cancel]')) closeForm()
+      if (e.target.closest('[data-cfg-submit]')) submitForm()
+    })
+    MODAL.addEventListener('change', (e) => {
+      if (e.target.matches('[data-cfg-transport]')) syncTransport(e.target.value)
+    })
+    addEventListener('keydown', (e) => { if (e.key === 'Escape' && MODAL.classList.contains('on')) closeForm() })
+    return MODAL
+  }
+
+  function field(id, label, val, ph, type) {
+    const v = esc(val || '')
+    if (type === 'textarea') {
+      return '<div class="mv-field"><label for="cfg-' + id + '">' + esc(label) + '</label>' +
+        '<textarea id="cfg-' + id + '" placeholder="' + esc(ph || '') + '">' + v + '</textarea></div>'
+    }
+    if (type === 'select') {
+      return '<div class="mv-field"><label for="cfg-' + id + '">' + esc(label) + '</label>' +
+        '<select id="cfg-' + id + '">' + val + '</select></div>'
+    }
+    return '<div class="mv-field"><label for="cfg-' + id + '">' + esc(label) + '</label>' +
+      '<input id="cfg-' + id + '" value="' + v + '" placeholder="' + esc(ph || '') + '" autocomplete="off" spellcheck="false"></div>'
+  }
+
+  function formHtml(kind) {
+    const spec = specOf(kind)
+    const title = (EDIT && EDIT.key ? '编辑' : '新建') + spec.title
+    let body = ''
+    if (kind === 'agents') {
+      body =
+        field('name', '名称', '', '例如 reviewer') +
+        field('description', '描述', '', '何时使用这个子代理') +
+        '<div class="mv-two">' + field('model', '模型', '', 'inherit / 模型名（可空）') + field('color', '颜色', '', '可空') + '</div>' +
+        field('tools', '工具', '', '空格或逗号分隔，* = 全部') +
+        field('body', '提示词正文', '', '子代理的系统提示词', 'textarea')
+    } else if (kind === 'commands') {
+      body =
+        field('name', '命令名', '', '例如 review 或 git:commit') +
+        field('description', '描述', '', '命令用途') +
+        field('hint', '参数提示', '', '可空') +
+        field('body', '命令正文', '', '发送给模型的内容', 'textarea')
+    } else if (kind === 'hooks') {
+      body =
+        field('event', '事件', '<option value="">选择事件…</option>' +
+          EVENTS.map((e) => '<option value="' + e + '">' + e + '</option>').join(''), '', 'select') +
+        field('matcher', '匹配器', '', '例如 Write|Edit（可空）') +
+        field('command', '命令', '', '执行的 shell 命令', 'textarea') +
+        field('timeout', '超时（秒）', '', '可空')
+    } else {
+      body =
+        field('name', '服务器名', '', '例如 playwright') +
+        field('transport', '传输', '<option value="stdio">stdio</option><option value="http">http</option>', '', 'select') +
+        '<div data-cfg-stdio>' + field('command', '命令', '', '例如 npx') + field('args', '参数', '', '每行一个', 'textarea') + '</div>' +
+        '<div data-cfg-http>' + field('url', 'URL', '', 'https://…') + '</div>' +
+        field('env', '环境变量', '', '每行 KEY=VALUE', 'textarea')
+    }
+    return '<h2>' + esc(title) + '</h2>' + body +
+      '<div class="mv-foot"><button class="mv-btn" data-cfg-cancel>取消</button>' +
+      '<button class="mv-btn primary" data-cfg-submit>保存</button></div>'
+  }
+
+  function setVal(id, v) {
+    const el = MODAL.querySelector('[id="cfg-' + id + '"]')
+    if (el) el.value = v == null ? '' : String(v)
+  }
+  function getVal(id) {
+    const el = MODAL.querySelector('[id="cfg-' + id + '"]')
+    return el ? el.value : ''
+  }
+
+  function syncTransport(t) {
+    const stdio = MODAL.querySelector('[data-cfg-stdio]')
+    const http = MODAL.querySelector('[data-cfg-http]')
+    if (stdio) stdio.style.display = t === 'stdio' ? '' : 'none'
+    if (http) http.style.display = t === 'http' ? '' : 'none'
+  }
+
+  async function openForm(kind, x, H) {
+    ensureModal()
+    const ctxH = H || LAST_H
+    EDIT = { kind, key: x ? x.k : '', H: ctxH }
+    SEQ++
+    const isEdit = !!(x && x.k)
+    MODAL.querySelector('.mv-modal').innerHTML = formHtml(kind)
+    const nameEl = MODAL.querySelector('[id="cfg-name"]')
+    if (nameEl && isEdit && kind === 'commands') {
+      nameEl.disabled = true
+      nameEl.title = '命令名由文件路径决定'
+    }
+    if (isEdit) {
+      setVal('name', x.n)
+      setVal('description', x.d === '暂无描述' ? '' : x.d)
+      if (kind === 'hooks') {
+        setVal('event', x.event || '')
+        setVal('matcher', x.matcher || '')
+        setVal('command', x.command || '')
+        setVal('timeout', x.timeout || '')
+      } else if (kind === 'mcp') {
+        setVal('transport', x.transport === 'http' ? 'http' : 'stdio')
+        syncTransport(getVal('transport'))
+      } else {
+        setVal('model', x.model || '')
+        setVal('color', x.color || '')
+        setVal('tools', x.tools || '')
+        setVal('hint', x.hint || '')
+      }
+    }
+    if (kind === 'mcp') syncTransport(getVal('transport') || 'stdio')
+    MODAL.classList.add('on')
+    const focus = MODAL.querySelector('[id="cfg-name"]') || MODAL.querySelector('[id="cfg-event"]')
+    if (focus && !focus.disabled) setTimeout(() => focus.focus(), 30)
+    if (!isEdit) return
+    const seq = SEQ
+    try {
+      const res = await fetch(apiUrl('/gateway/config/item?kind=' + encodeURIComponent(kind) +
+        '&key=' + encodeURIComponent(x.k) + '&label=' + encodeURIComponent(state.workProj || '')))
+      const d = await res.json().catch(() => ({}))
+      if (!res.ok) throw new Error(d.error || ('HTTP ' + res.status))
+      if (seq !== SEQ || !MODAL.classList.contains('on')) return
+      const it = d.item || {}
+      if (kind === 'agents' || kind === 'commands') {
+        setVal('body', it.body || '')
+        if (kind === 'agents') setVal('name', it.n || x.n)
+      } else if (kind === 'mcp') {
+        setVal('command', it.command || '')
+        setVal('args', Array.isArray(it.args) ? it.args.join('\n') : '')
+        setVal('url', it.url || '')
+        setVal('env', it.env && typeof it.env === 'object'
+          ? Object.entries(it.env).map(([k, v]) => k + '=' + v).join('\n') : '')
+      }
+    } catch (e) {
+      toast('读取配置失败：' + (e.message || e))
+    }
+  }
+
+  function closeForm() {
+    SEQ++
+    EDIT = null
+    if (MODAL) MODAL.classList.remove('on')
+  }
+
+  function collect(kind) {
+    if (kind === 'hooks') {
+      return {
+        event: getVal('event'), matcher: getVal('matcher'), command: getVal('command'), timeout: getVal('timeout'),
+      }
+    }
+    if (kind === 'mcp') {
+      return {
+        name: getVal('name'), transport: getVal('transport'), command: getVal('command'),
+        args: getVal('args'), url: getVal('url'), env: getVal('env'),
+      }
+    }
+    if (kind === 'commands') {
+      return { name: getVal('name'), description: getVal('description'), hint: getVal('hint'), body: getVal('body') }
+    }
+    return {
+      name: getVal('name'), description: getVal('description'), model: getVal('model'),
+      tools: getVal('tools'), color: getVal('color'), body: getVal('body'),
+    }
+  }
+
+  async function submitForm() {
+    if (!EDIT) return
+    const { kind, key, H } = EDIT
+    const fields = collect(kind)
+    if (kind === 'agents' && (!fields.name.trim() || !fields.description.trim())) { toast('名称与描述必填'); return }
+    if (kind === 'commands' && !fields.name.trim()) { toast('命令名必填'); return }
+    if (kind === 'hooks' && (!fields.event || !fields.command.trim())) { toast('事件与命令必填'); return }
+    if (kind === 'mcp' && !fields.name.trim()) { toast('服务器名必填'); return }
+    const btn = MODAL.querySelector('[data-cfg-submit]')
+    if (btn) { btn.disabled = true; btn.textContent = '保存中…' }
+    try {
+      const res = await fetch(apiUrl('/gateway/config/save'), {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ kind, key, label: state.workProj || '', fields }),
+      })
+      const d = await res.json().catch(() => ({}))
+      if (!res.ok) throw new Error(d.error || ('HTTP ' + res.status))
+      closeForm()
+      toast('已保存' + specOf(kind).title)
+      await loadMgrData(true)
+      if (H) { if (key) H.back(); else H.rerender() }
+    } catch (e) {
+      toast('保存失败：' + (e.message || e))
+      if (btn) { btn.disabled = false; btn.textContent = '保存' }
+    }
+  }
+
+  return { agentsKind, commandsKind, hooksKind, mcpKind }
+  })()
+
+  const { agentsKind, commandsKind, hooksKind, mcpKind } = configKind
 
   // IIFE 隔离内部标识符（与兄弟类同名：gridOpts/detail/item/toggle）。
   const appsKind = (() => {
@@ -7990,10 +8625,15 @@ function setFirstSendHash(v) { firstSendHash = v }
   })()
 
 
-  // 顶层四类；插件与技能共用一件（kind 由 state.mgrView.kind 决定）。
+  // 顶层八类；插件与技能共用一件（kind 由 state.mgrView.kind 决定），
+  // 子代理/命令/钩子/MCP 共用只读配置件（kind-config.js）。
   const KINDS = [
     { id: 'plugins', label: '插件', mod: pluginsKind },
     { id: 'skills', label: '技能', mod: pluginsKind },
+    { id: 'agents', label: '子代理', mod: agentsKind },
+    { id: 'commands', label: '命令', mod: commandsKind },
+    { id: 'hooks', label: '钩子', mod: hooksKind },
+    { id: 'mcp', label: 'MCP', mod: mcpKind },
     { id: 'apps', label: '应用', mod: appsKind },
     { id: 'models', label: '模型', mod: modelsKind },
   ]
@@ -9180,7 +9820,7 @@ function setFirstSendHash(v) { firstSendHash = v }
     expandClear()
     peekClear()
     body.innerHTML = html
-    bindRowPeek(body, '.wk-row')
+    bindRowPeek(body, '.wk-row', { onlyOverflow: true })
     reliftAfterRebuild(body)
   }
 
@@ -9192,26 +9832,32 @@ function setFirstSendHash(v) { firstSendHash = v }
     return wkTreeHtml(wkTree, 0, '') || `<div class="wk-empty">${empty}</div>`
   }
 
+  // 树形结构取自 Uiverse「Super Awesome File Structure」（嵌套 ul/li + 引导线 + 网格行展开）。
+  // 侧栏按项目规范不着色、不加卡壳：只移植行高、图标切换与展开动画，颜色走主题变量。
+  // From Uiverse.io by ashif_6672 - https://uiverse.io/ashif_6672/nice-warthog-84
+  // MIT License, Copyright (c) ashif_6672 (Ashif)
   function wkTreeHtml(nodes, depth, prefix) {
-    // 每层缩进 13px，并在子行左侧画出父级目录的竖向引导线（对齐父级箭头中心）。
-    const ind = depth ? `<span class="wk-indent" aria-hidden="true">${'<i></i>'.repeat(depth)}</span>` : ''
-    let h = ''
+    let h = '<ul class="wk-tree">'
     for (const n of nodes || []) {
       const p = prefix ? `${prefix}/${n.name}` : n.name
       if (n.type === 'dir') {
         const open = wkOpen.has(p)
-        h += `<button class="wk-row dir${open ? ' open' : ''}" data-wkdir="${esc(p)}" draggable="true" title="${esc(p)}">`
-        h += `${ind}<span class="wk-chev">${open ? I.dshChevDown : I.dshChevRight}</span><span class="wk-fic">${I.folder}</span>`
+        h += `<li class="wk-li${open ? ' open' : ''}">`
+        h += `<button class="wk-row dir" data-wkdir="${esc(p)}" draggable="true">`
+        h += `<span class="wk-chev">${open ? I.dshChevDown : I.dshChevRight}</span>`
+        h += `<span class="wk-fic wk-fic-closed">${I.folder}</span><span class="wk-fic wk-fic-open">${I.dshFolder}</span>`
         h += `<span class="wk-name">${esc(n.name)}</span></button>`
+        h += '<div class="wk-children"><div class="wk-children-in">'
         if (open) h += wkTreeHtml(n.children, depth + 1, p)
+        h += '</div></div></li>'
       } else {
         const on = p === state.workFile ? ' on' : ''
-        h += `<button class="wk-row file${on}" data-wkfile="${esc(p)}" draggable="true" title="${esc(p)}">`
-        h += `${ind}<span class="wk-chec"></span><span class="wk-fic">${I.dshFile}</span>`
-        h += `<span class="wk-name">${esc(n.name)}</span></button>`
+        h += `<li class="wk-li"><button class="wk-row file${on}" data-wkfile="${esc(p)}" draggable="true">`
+        h += `<span class="wk-chec"></span><span class="wk-fic">${I.dshFile}</span>`
+        h += `<span class="wk-name">${esc(n.name)}</span></button></li>`
       }
     }
-    return h
+    return h + '</ul>'
   }
 
   // 会话 / 文件 内容区互斥切换（唯一落地口）。
@@ -9383,6 +10029,8 @@ function setFirstSendHash(v) { firstSendHash = v }
     renderTopbar()
     await loadProjectTree(state.workProj, silent)
     if (body && sc && body.scrollTop !== sc) body.scrollTop = sc
+    // 会话列表刷新会清掉行延展层（peekClear）；文件树本步未重渲时按光标落点补回。
+    if (body && state.sbTab === 'files') reliftAfterRebuild(body)
   }
 
   // ---------- 自动刷新 ----------
@@ -9603,8 +10251,7 @@ function setFirstSendHash(v) { firstSendHash = v }
   // 条目自声明图标（与 chip/工具栏同判据）：项目根目录取图。
   function wplIcon(kind, x) {
     if (!x || !x.icon) return ''
-    const dir = `.claude/${kind === 'skills' ? 'skills' : 'plugins'}/${x.k || x.n}/`
-    return iconHtml(x.icon, `/gateway/file?label=${encodeURIComponent(WPL_LABEL)}&path=${encodeURIComponent(dir)}`)
+    return iconHtml(x.icon, pluginIconBase(kind === 'skills' ? 'skill' : 'plugin', x.k || x.n, WPL_LABEL))
   }
   // 插件/技能行：{n 名称, d 描述, v 版本, k 目录名, en 启用态}（后端读取，恒可启停）
   function wplItem(x) {
@@ -12974,6 +13621,10 @@ function wkMerge3(base, local, remote) {
   function wkEdSetErrMarks(path, marks) {
     wkEdErrMarkStore = { path: path || '', marks: Array.isArray(marks) ? marks : [] }
     wkEdApplyErrMarks(wkEdErrMarkStore.path === state.workFile ? wkEdErrMarkStore.marks : [])
+    // 跨文件跳转时文档切换与标记落地可能同一拍竞争：下一帧按 store 再回填一次（幂等，文档已换完才生效）。
+    requestAnimationFrame(() => {
+      if (wkEdErrMarkStore.path && wkEdErrMarkStore.path === state.workFile) wkEdApplyErrMarks(wkEdErrMarkStore.marks)
+    })
   }
 
   // 顶部「保存态」文本落地（唯一写点）：conflict > saving > dirty > 空。传 (txt, cls) 则原样落。
@@ -13424,6 +14075,21 @@ function wkMerge3(base, local, remote) {
   // 顶栏文件 pill 的多枚开放集由 applyPanes 兜底并入（`wkEnsureFileTab(state.workFile)`），故此处不必另加。
   async function openWorkFile(p) {
     if (!p) return
+    p = String(p).replace(/\\/g, '/')
+    // 绑定项目：进入项目会话后直接开文件时 workProj 可能仍为空（历史槽未切）——按路径项目目录前缀
+    // 或 sessionProject 先切槽（不导航），并剥掉路径上的项目前缀，保证 file-open 广播与卡片事件门禁
+    // 用到正确 workProj。
+    let bindLabel = ''
+    const slash = p.indexOf('/')
+    if (slash > 0) {
+      const head = p.slice(0, slash)
+      if ((state.projects || []).some((x) => x && x.label === head)) bindLabel = head
+    }
+    if (!bindLabel && !state.workProj) bindLabel = state.sessionProject || ''
+    if (bindLabel && bindLabel !== state.workProj) {
+      await selectProject(bindLabel, { navigate: false })
+      if (p.startsWith(bindLabel + '/')) p = p.slice(bindLabel.length + 1)
+    }
     // 目标就是已打开的那篇：零操作（不重读盘 = 编辑区不滚回顶部，不重建文档 = 未保存编辑不丢），
     // 也不再广播 file-open（预览卡会按同一路径再走一遍打开链）。仅当人不在文件页时切回文件页。
     if (p === state.workFile && wkEdFile === p && wkEdProj === state.workProj) {
@@ -13723,8 +14389,10 @@ function wkMerge3(base, local, remote) {
     const i = p.lastIndexOf('/')
     return i < 0 ? p : p.slice(i + 1)
   }
-  function openFileRename(p) {
+  function openFileRename(p, label) {
     if (!p) return
+    const lab = label == null ? state.workProj : label
+    const curWork = lab === state.workProj
     openRenameDialog({
       heading: '重命名',
       placeholder: '输入新名称',
@@ -13734,35 +14402,37 @@ function wkMerge3(base, local, remote) {
         const res = await fetch(apiUrl('/gateway/file/rename'), {
           method: 'POST',
           headers: { 'Content-Type': 'application/json' },
-          body: JSON.stringify({ label: state.workProj, path: p, name }),
+          body: JSON.stringify({ label: lab, path: p, name }),
         })
         const data = await res.json()
         if (!res.ok || !data.ok) throw new Error(data.error || '重命名失败')
-        // 展开态与编辑区都按旧路径记着，须同步搬到新路径（目录改名 = 整棵子树的路径前缀都变）
-        for (const k of [...wkOpen]) {
-          if (k === p) { wkOpen.delete(k); wkOpen.add(data.path) }
-          else if (k.startsWith(p + '/')) { wkOpen.delete(k); wkOpen.add(data.path + k.slice(p.length)) }
+        if (curWork) {
+          // 展开态与编辑区都按旧路径记着，须同步搬到新路径（目录改名 = 整棵子树的路径前缀都变）
+          for (const k of [...wkOpen]) {
+            if (k === p) { wkOpen.delete(k); wkOpen.add(data.path) }
+            else if (k.startsWith(p + '/')) { wkOpen.delete(k); wkOpen.add(data.path + k.slice(p.length)) }
+          }
+          if (state.workFile === p) state.workFile = data.path
+          else if (state.workFile.startsWith(p + '/')) state.workFile = data.path + state.workFile.slice(p.length)
+          saveWork()
+          await loadProjectTree(state.workProj)
+          renderEditor()
+          renderFileSection()
+          applyPanes() // 顶栏文件名 pill 跟着新路径重渲
         }
-        if (state.workFile === p) state.workFile = data.path
-        else if (state.workFile.startsWith(p + '/')) state.workFile = data.path + state.workFile.slice(p.length)
-        saveWork()
-        await loadProjectTree(state.workProj)
-        renderEditor()
-        renderFileSection()
-        applyPanes() // 顶栏文件名 pill 跟着新路径重渲
         toast('已重命名为「' + data.name + '」')
       },
     })
   }
   // 「在资源管理器中打开」（2026-10-24）：网关进程在本机，explorer 打开的就是用户桌面。
   // 文件 = 父目录里选中该文件（/select,）；目录 = 直接打开该目录。请求体与删除同构（label + path）。
-  async function revealWorkEntry(p) {
+  async function revealWorkEntry(p, label) {
     if (!p) return
     try {
       const res = await fetch(apiUrl('/gateway/file/reveal'), {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ label: state.workProj, path: p }),
+        body: JSON.stringify({ label: label == null ? state.workProj : label, path: p }),
       })
       const data = await res.json().catch(() => ({}))
       if (!res.ok || !data.ok) throw new Error(data.error || '打开失败')
@@ -13770,60 +14440,69 @@ function wkMerge3(base, local, remote) {
       toast('打开失败：' + (e.message || e))
     }
   }
-  async function deleteWorkEntry(p) {
+  async function deleteWorkEntry(p, label) {
     if (!p) return
+    const lab = label == null ? state.workProj : label
+    const curWork = lab === state.workProj
     try {
       const res = await fetch(apiUrl('/gateway/file/delete'), {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ label: state.workProj, path: p }),
+        body: JSON.stringify({ label: lab, path: p }),
       })
       const data = await res.json()
       if (!res.ok || !data.ok) throw new Error(data.error || '删除失败')
-      if (state.workFile === p || state.workFile.startsWith(p + '/')) state.workFile = ''
-      for (const k of [...wkOpen]) if (k === p || k.startsWith(p + '/')) wkOpen.delete(k)
-      saveWork()
-      // 增量更新（2026-10-14 待办 12）：后端已确认成功，先就地从内存树摘掉该节点重渲（不闪整树、
-      // 不置加载态），再后台静默对账一次（HTML 比对，内容一致零写 DOM）。不走非静默 loadProjectTree
-      // ——那会把 wkTree 清成「加载中…」整树重建，即用户报的「强制刷新」。
-      wkTreeRemove(p)
-      renderFileSection()
-      renderEditor()
-      applyPanes() // 删掉当前打开的文件 → 文件 tab 退场、下沉格切回聊天/空
+      if (curWork) {
+        if (state.workFile === p || state.workFile.startsWith(p + '/')) state.workFile = ''
+        for (const k of [...wkOpen]) if (k === p || k.startsWith(p + '/')) wkOpen.delete(k)
+        saveWork()
+        // 增量更新（2026-10-14 待办 12）：后端已确认成功，先就地从内存树摘掉该节点重渲（不闪整树、
+        // 不置加载态），再后台静默对账一次（HTML 比对，内容一致零写 DOM）。不走非静默 loadProjectTree
+        // ——那会把 wkTree 清成「加载中…」整树重建，即用户报的「强制刷新」。
+        wkTreeRemove(p)
+        renderFileSection()
+        renderEditor()
+        applyPanes() // 删掉当前打开的文件 → 文件 tab 退场、下沉格切回聊天/空
+        loadProjectTree(state.workProj, true)
+      }
       toast('已移入 ' + data.trash)
-      loadProjectTree(state.workProj, true)
     } catch (e) {
       toast('删除失败：' + (e.message || e))
     }
   }
   // 目录行归档（2026-11-07）：与项目行归档同语义——打成 <项目根>/.achrives/<名>-<ts>.tar.gz，
   // 原目录移入 <项目根>/.trash/。成功后该子树整体离场，打开集与编辑区按「目录删除」同口径清理。
-  async function archiveWorkEntry(p) {
+  async function archiveWorkEntry(p, label) {
     if (!p) return
+    const lab = label == null ? state.workProj : label
+    const curWork = lab === state.workProj
     try {
       toast('正在归档「' + baseOf(p) + '」…')
       const res = await fetch(apiUrl('/gateway/file/archive'), {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ label: state.workProj, path: p }),
+        body: JSON.stringify({ label: lab, path: p }),
       })
       const data = await res.json().catch(() => ({}))
       if (!res.ok || !data.ok) throw new Error(data.error || '归档失败')
-      if (state.workFile === p || state.workFile.startsWith(p + '/')) state.workFile = ''
-      for (const k of [...wkOpen]) if (k === p || k.startsWith(p + '/')) wkOpen.delete(k)
-      saveWork()
-      wkTreeRemove(p)
-      renderFileSection()
-      renderEditor()
-      applyPanes()
+      if (curWork) {
+        if (state.workFile === p || state.workFile.startsWith(p + '/')) state.workFile = ''
+        for (const k of [...wkOpen]) if (k === p || k.startsWith(p + '/')) wkOpen.delete(k)
+        saveWork()
+        wkTreeRemove(p)
+        renderFileSection()
+        renderEditor()
+        applyPanes()
+        loadProjectTree(state.workProj, true)
+      }
       toast('已归档到 ' + data.path + '，原目录移入 ' + data.trash)
-      loadProjectTree(state.workProj, true)
     } catch (e) {
       toast('归档失败：' + (e.message || e))
     }
   }
-  // 文件 / 目录行菜单「项 + 动作」唯一实现（2026-10-25）：侧栏文件树行 `.wk-row` 与 work 顶栏
-  // 文件 pill `[data-wkftab]` 共用本 spec，禁止各写一套菜单。getEntry(el) → { path, dir }。
+  // 文件 / 目录行菜单「项 + 动作」唯一实现（2026-10-25）：侧栏文件树行 `.wk-row`、work 顶栏
+  // 文件 pill `[data-wkftab]` 与摘要「新建文件」行共用本 spec，禁止各写一套菜单。
+  // getEntry(el) → { path, dir, label? }（label 缺省 = 当前 workProj）。
   // 「下载」仅文件出（2026-10-13 待办 1）：目录整棵打包无既有实现，不新造。
   function fileRowMenuSpec(getEntry) {
     const entryOf = (el) => getEntry(el) || {}
@@ -13842,12 +14521,12 @@ function wkMerge3(base, local, remote) {
           : [...head, { a: 'download', icon: I.dshDownload, label: '下载' }, del]
       },
       pick: (a, el) => {
-        const { path } = entryOf(el)
-        if (a === 'reveal') revealWorkEntry(path)
-        else if (a === 'rename') openFileRename(path)
-        else if (a === 'archive') archiveWorkEntry(path)
-        else if (a === 'download') downloadWorkEntry(path)
-        else deleteWorkEntry(path)
+        const { path, label } = entryOf(el)
+        if (a === 'reveal') revealWorkEntry(path, label)
+        else if (a === 'rename') openFileRename(path, label)
+        else if (a === 'archive') archiveWorkEntry(path, label)
+        else if (a === 'download') downloadWorkEntry(path, label)
+        else deleteWorkEntry(path, label)
       },
     }
   }
@@ -13984,6 +14663,16 @@ function wkMerge3(base, local, remote) {
       sel: '.hdr-proj-pop .pk-row',
       key: (el) => el.dataset.pk || null,
       ...projectRowMenuSpec(),
+    })
+    // 摘要面板「新建文件」行：同一套文件行菜单（label = 当前会话所属项目，path = 会话 cwd 相对路径）。
+    registerRowMenu({
+      sel: '#summary-pop .summary-newfile',
+      key: (el) => el.dataset.file || null,
+      ...fileRowMenuSpec((el) => ({
+        path: el.dataset.file || '',
+        dir: false,
+        label: currentProjLabel(),
+      })),
     })
   }
 
@@ -14146,9 +14835,10 @@ function wkMerge3(base, local, remote) {
   // 导航到带 token 的 URL 由浏览器原生下载管理器接收——不经 blob，任意大小都不占前端内存；
   // attachment 头也让 PDF 等内联类型只下载不预览（旧 blob 方案的「点下载变预览」由此消失）。
   // 先 HEAD 取 Content-Length，超过 WK_DL_CONFIRM_BYTES 弹确认栏。目录不出此项。
-  async function downloadWorkEntry(p) {
+  async function downloadWorkEntry(p, label) {
     if (!p) return
-    const u = fileUrl(p) + '&dl=1'
+    const lab = label == null ? state.workProj : label
+    const u = apiUrl(`/gateway/file?label=${encodeURIComponent(lab)}&path=${encodeURIComponent(p)}`) + '&dl=1'
     try {
       const head = await fetch(u, { method: 'HEAD' })
       if (!head.ok) {
@@ -14182,6 +14872,9 @@ function wkMerge3(base, local, remote) {
     cardBus.setSourceMarker({
       mark: async (p, marks) => {
         if (!marks.length) { wkEdSetErrMarks('', []); return }
+        // 先存 store（pending）：当前在别的文件时旧文档不清、不标；openWorkFile 换完文档后 renderEdBody
+        // 按 store 自动回填，跨文件跳转标红不丢。
+        wkEdSetErrMarks(p, marks)
         await openWorkFile(p)
         wkEdSetErrMarks(p, marks)
         wkEdScrollToLine(marks[0].l0)
@@ -14194,6 +14887,7 @@ function wkMerge3(base, local, remote) {
       cmds: ['scroll', 'reveal', 'locate', 'state'],
       handlers: {
         reveal: async (a) => {
+          if (!state.workProj && state.sessionProject) await selectProject(state.sessionProject, { navigate: false })
           if (!state.workProj) throw new Error('没有当前项目')
           const raw = String((a && a.path) || '').replace(/\\/g, '/')
           const pre = state.workProj + '/'
@@ -14201,18 +14895,19 @@ function wkMerge3(base, local, remote) {
           return revealWorkDir(path)
         },
         scroll: async (a) => {
-          if (!state.workProj) throw new Error('没有当前项目')
+          const label = activeWorkLabel()
+          if (!label) throw new Error('没有当前项目')
           const raw = String((a && a.path) || '').replace(/\\/g, '/')
           if (!raw) throw new Error('缺少文件路径')
-          const pre = state.workProj + '/'
-          const path = raw.startsWith(pre) ? raw.slice(pre.length) : raw
+          const pre = label + '/'
+          const path = raw === label ? '' : raw.startsWith(pre) ? raw.slice(pre.length) : raw
           const line = Number(a && a.line) || 0
           await openWorkFile(path)
           if (line) wkEdScrollToLine(line)
           return { path, line }
         },
-        locate: () => ({ file: state.workFile || '', project: state.workProj || '' }),
-        state: () => ({ project: state.workProj || '', file: state.workFile || '' }),
+        locate: () => ({ file: state.workFile || '', project: activeWorkLabel() }),
+        state: () => ({ project: activeWorkLabel(), file: state.workFile || '' }),
       },
     })
     registerWorkRows()
@@ -14289,9 +14984,27 @@ function wkMerge3(base, local, remote) {
       const d = e.target.closest('[data-wkdir]')
       if (d) {
         const p = d.dataset.wkdir
-        if (wkOpen.has(p)) wkOpen.delete(p)
-        else wkOpen.add(p)
-        renderFileSection()
+        const li = d.closest('.wk-li')
+        if (wkOpen.has(p)) {
+          // 收起：先移除 open 让网格行过渡到 0fr，动画结束后再重渲（顺带释放子树 DOM）。
+          wkOpen.delete(p)
+          if (li && li.classList.contains('open')) {
+            li.classList.remove('open')
+            setTimeout(renderFileSection, 300)
+          } else {
+            renderFileSection()
+          }
+        } else {
+          // 展开：重渲出子树后给该行补一次 0fr→1fr 入场动画。
+          wkOpen.add(p)
+          renderFileSection()
+          const next = [...$('wk-body').querySelectorAll('[data-wkdir]')].find((el) => el.dataset.wkdir === p)
+          const nli = next && next.closest('.wk-li')
+          if (nli) {
+            nli.classList.add('wk-anim')
+            nli.addEventListener('animationend', () => nli.classList.remove('wk-anim'), { once: true })
+          }
+        }
         return
       }
       const f = e.target.closest('[data-wkfile]')
@@ -14318,7 +15031,9 @@ function wkMerge3(base, local, remote) {
       if (!row) return
       wkDragPath = row.dataset.wkfile || row.dataset.wkdir
       e.dataTransfer.setData('text/plain', wkDragPath)
-      e.dataTransfer.effectAllowed = 'move'
+      e.dataTransfer.setData('application/x-floria-wktree', JSON.stringify({ path: wkDragPath, dir: row.hasAttribute('data-wkdir') }))
+      // 树内移动用 move、拖到底栏用 copy：copyMove 二者皆可（effectAllowed=move 会让底栏 copy 被浏览器拒收）
+      e.dataTransfer.effectAllowed = 'copyMove'
     })
     body.addEventListener('dragover', (e) => {
       if (!wkDragPath) return
@@ -14443,17 +15158,34 @@ function wkMerge3(base, local, remote) {
 
   // 路径口径与 @ 提及一致（inputbar/mention.js refPath）：会话 cwd 就是项目本身时是项目内相对路径，
   // 跨项目时带 `<项目 label>/` 前缀。解析 = 归一分隔符 + 剥工作区根 + 按**最长项目 label 前缀**匹配
-  // （避免 Pj1 误命中 Pj10-*）；无项目前缀时归到当前会话项目。
+  // （避免 Pj1 误命中 Pj10-*）；cwd 可深于项目根（如 <项目>/Floria/src/...），相对路径含 ../ 或子目录段，
+  // 须先按 sessionCwd 绝对化再剥工作区根；最后才归到当前会话项目。换算用 core 的 joinFsPath。
   function resolveMentionPath(raw) {
     let full = unescapeMentionPath(raw).replace(/\\/g, '/').replace(/^\.\//, '').replace(/\/+$/, '')
     if (!full) throw new Error('缺少路径')
     const ws = String(state.workspace || '').replace(/\\/g, '/').replace(/\/+$/, '')
-    if (ws && full.startsWith(ws + '/')) full = full.slice(ws.length + 1)
-    let best = ''
-    for (const l of mentionProjectLabels()) {
-      if ((full === l || full.startsWith(l + '/')) && l.length > best.length) best = l
+    const stripWs = (p) => (ws && (p === ws || p.startsWith(ws + '/')))
+      ? (p === ws ? '' : p.slice(ws.length + 1))
+      : p
+    const matchProject = (p) => {
+      let best = ''
+      for (const l of mentionProjectLabels()) {
+        if ((p === l || p.startsWith(l + '/')) && l.length > best.length) best = l
+      }
+      return best ? { project: best, rel: p === best ? '' : p.slice(best.length + 1) } : null
     }
-    if (best) return { project: best, rel: full === best ? '' : full.slice(best.length + 1) }
+    full = stripWs(full)
+    const direct = matchProject(full)
+    if (direct) return direct
+    const cwd = String(sessionCwd || '').replace(/\\/g, '/').replace(/\/+$/, '')
+    if (cwd && !/^[A-Za-z]:\//.test(full) && !full.startsWith('/')) {
+      const abs = joinFsPath(cwd, full)
+      const rel = stripWs(abs)
+      if (rel !== abs) {
+        const viaCwd = matchProject(rel)
+        if (viaCwd) return viaCwd
+      }
+    }
     const cur = mentionCurrentProject()
     if (!cur) throw new Error('无法确定该路径所属项目：' + full)
     return { project: cur, rel: full }
@@ -14591,29 +15323,36 @@ function wkMerge3(base, local, remote) {
     return fetch(apiUrl(`/gateway/preview-cards?label=${encodeURIComponent(label)}`))
       .then((r) => (r.ok ? r.json() : null))
       .then((d) => {
-        const links = []
         const cards = Array.isArray(d && d.previewCards) ? d.previewCards : []
-        for (let i = 0; i < cards.length; i++) {
-          const c = cards[i]
-          if (!c || c.enabled === false || typeof c.id !== 'string' || !c.id) continue
-          const title = typeof c.title === 'string' && c.title ? c.title : c.id
-          const entry = typeof c.entry === 'string' && c.entry ? c.entry : 'index.html'
-          const base = c.backend === true
-            ? '/backend/' + encodeURIComponent(label) + '/' + encodeURIComponent(c.id) + '/'
-            : '/preview/' + encodeURIComponent(label) + '/' + encodeURIComponent(c.id) + '/'
-          links.push({
-            name: title,
-            url: base + cardEntryPath(entry),
-            mark: title.slice(0, 1).toUpperCase(),
-            color: TILE_COLORS[i % TILE_COLORS.length],
-            // 每个项目都有自己的网址：后端卡取后端名（回退标题），静态卡用项目 label。
-            localName: c.backend === true ? String(c.backendName || title) : label,
-          })
-        }
         const hasIndex = !!(d && d.hasIndex && d.indexEnabled !== false)
         // 项目级 backend（Pj15 类纯服务器项目可能无 index.html）：命中即给「<项目名>」入口，
-        // 否则有静态单页时给 index.html。探测在项目无后端时只是快速 404。
-        return detectProjectBackend(label).then((backendName) => {
+        // 否则有静态单页时给 index.html。新网关在 preview-cards 里直接下发 hasBackend，
+        // 旧网关才回退 /gateway/backend 探测（免多余拉起/竞态）。
+        const backendReady = d && typeof d.hasBackend === 'boolean'
+          ? Promise.resolve(d.hasBackend ? String(d.backendName || '') || label : '')
+          : detectProjectBackend(label)
+        return backendReady.then((backendName) => {
+          // 项目级 backend 存在时，全部卡都归后端卡（卡内 api/* 只有 /backend/ 代理链能提供，
+          // 静态 /preview/ 会 404）；卡级 backend 声明仍独立生效。
+          const links = []
+          for (let i = 0; i < cards.length; i++) {
+            const c = cards[i]
+            if (!c || c.enabled === false || typeof c.id !== 'string' || !c.id) continue
+            const title = typeof c.title === 'string' && c.title ? c.title : c.id
+            const entry = typeof c.entry === 'string' && c.entry ? c.entry : 'index.html'
+            const useBackend = c.backend === true || !!backendName
+            const base = useBackend
+              ? '/backend/' + encodeURIComponent(label) + '/' + encodeURIComponent(c.id) + '/'
+              : '/preview/' + encodeURIComponent(label) + '/' + encodeURIComponent(c.id) + '/'
+            links.push({
+              name: title,
+              url: base + cardEntryPath(entry),
+              mark: title.slice(0, 1).toUpperCase(),
+              color: TILE_COLORS[i % TILE_COLORS.length],
+              // 每个项目都有自己的网址：后端卡取后端名（回退标题），静态卡用项目 label。
+              localName: useBackend ? String(c.backendName || backendName || title) : label,
+            })
+          }
           // 项目已有预览卡时不再追加项目级 backend 入口（卡本身可直达后端，避免重复磁贴）；
           // 无卡的项目（纯后端）才补一个「<项目 label>」入口。
           if (backendName && !links.length) {
@@ -14643,13 +15382,21 @@ function wkMerge3(base, local, remote) {
       })
   }
 
+  // 摘要「网页」组数据源：当前项目预览页（同起始页磁贴口径，命中 15s 缓存）。
+  function projectPreviewLinks(label) {
+    if (!label || isGlobalLabel(label)) return Promise.resolve([])
+    const hit = previewLinksCache.get(label)
+    if (hit && Date.now() - hit.at < PREVIEW_LINKS_TTL) return Promise.resolve(hit.links)
+    return fetchPreviewLinks(label)
+  }
+
   const FILES_LINK = { name: '文件', page: 'files', path: '', mark: 'F', color: '#6b7280' }
 
   function homeLinks() {
     const links = [FILES_LINK]
     // 起始页磁贴跟随项目选择器；项目选择器为「全局（默认）」时回退到当前会话所属项目。
     // 仅当会话本身也属全局（sessionProject 为空）时才只留「文件」。
-    const label = state.workProj || state.sessionProject || ''
+    const label = activeWorkLabel()
     if (!label || isGlobalLabel(label)) return links
     const hit = previewLinksCache.get(label)
     if (hit && Date.now() - hit.at < PREVIEW_LINKS_TTL) return links.concat(hit.links)
@@ -14658,6 +15405,79 @@ function wkMerge3(base, local, remote) {
 
   const SIDE_BROWSER_INSTANCE = 'floria-side-browser'
   let sideBrowserCtl = null
+
+  // 侧栏预览帧登记表（frame → {label, scope}）：卡→卡切换消息的来源门禁。
+  const sideBrowserFrames = new Map()
+  // 待投递的卡初始化：目标帧 mount 后挂 load 监听，文档就绪再发 floria-wk-card-init。
+  let pendingCardInit = null
+
+  function sideBrowserFrameBySource(src) {
+    if (!src) return null
+    for (const [frame, info] of sideBrowserFrames) {
+      if (frame.contentWindow === src) return { ...info, frame }
+    }
+    return null
+  }
+
+  // 预览帧桥（rail-ext / quote 等）：侧栏浏览器当前活动帧与帧归属 label（旧 .preview-frame 链的迁移口）。
+  function activeSideBrowserFrame() {
+    try {
+      return sideBrowserCtl && typeof sideBrowserCtl.activeFrame === 'function' ? sideBrowserCtl.activeFrame() : null
+    } catch {
+      return null
+    }
+  }
+  function sideBrowserFrameLabel(frame) {
+    const info = frame ? sideBrowserFrames.get(frame) : null
+    return info ? info.label || '' : ''
+  }
+
+  // 解析同 label 目标卡的入口 URL：与起始页磁贴同一归一规则（项目级 backend 优先）。
+  async function resolveCardNav(label, card) {
+    try {
+      const r = await fetch(apiUrl(`/gateway/preview-cards?label=${encodeURIComponent(label)}`))
+      const d = r.ok ? await r.json() : null
+      const cards = Array.isArray(d && d.previewCards) ? d.previewCards : []
+      const hit = cards.find((c) => c && c.id === card && c.enabled !== false)
+      if (!hit) return null
+      const backendName = d && typeof d.hasBackend === 'boolean'
+        ? (d.hasBackend ? String(d.backendName || '') : '')
+        : await detectProjectBackend(label)
+      const useBackend = hit.backend === true || !!backendName
+      const entry = typeof hit.entry === 'string' && hit.entry ? hit.entry : 'index.html'
+      const title = typeof hit.title === 'string' && hit.title ? hit.title : card
+      const base = useBackend
+        ? '/backend/' + encodeURIComponent(label) + '/' + encodeURIComponent(card) + '/'
+        : '/preview/' + encodeURIComponent(label) + '/' + encodeURIComponent(card) + '/'
+      return {
+        url: base + cardEntryPath(entry),
+        localName: useBackend ? String(hit.backendName || backendName || title) : label,
+      }
+    } catch {
+      return null
+    }
+  }
+
+  // 卡→卡切换（如 PDF 卡编译失败 → 编译日志卡）：只认已注册预览帧的来源，按当前浏览器标签导航，
+  // 目标帧 load 后投 floria-wk-card-init。卡 id 走白名单校验，payload 原样转交。
+  function handleCardSwitch(e) {
+    const d = e.data
+    if (!d || typeof d !== 'object' || d.type !== 'floria-wk-card-switch') return
+    const src = sideBrowserFrameBySource(e.source)
+    if (!src || !src.label) return
+    const card = typeof d.card === 'string' ? d.card.trim() : ''
+    if (!/^[a-zA-Z0-9_-]{1,32}$/.test(card)) return
+    resolveCardNav(src.label, card).then((nav) => {
+      if (!nav || !sideBrowserCtl) return
+      if (pendingCardInit) clearTimeout(pendingCardInit.timer)
+      const payload = d.payload && typeof d.payload === 'object' ? d.payload : null
+      pendingCardInit = {
+        label: src.label, url: new URL(nav.url, location.href).href, card, payload,
+        timer: setTimeout(() => { pendingCardInit = null }, 8000),
+      }
+      sideBrowserCtl.navigateInternal(nav.url, nav.localName)
+    })
+  }
 
   function sideBrowserBox() {
     return document.getElementById('side-browser')
@@ -14704,6 +15524,30 @@ function wkMerge3(base, local, remote) {
       configUrl: '/browser/Config/tabs.json',
       getHomeLinks: homeLinks,
       onChange: syncBrowserButton,
+      // 自动注册：组件为 /preview/<label>/、/backend/<label>/ web 帧上报 mount/unmount/active，
+      // 这里把帧挂进卡片总线——预览卡（floria-pv）的 broadcast 与 src-open 才能经同一总线到达。
+      onFrameMount: (frame, info) => {
+        if (!frame || !info || !info.label) return
+        sideBrowserFrames.set(frame, { label: info.label, scope: info.scope })
+        const kind = info.scope === 'backend' ? 'backend' : 'preview'
+        const key = cardBus.registerFrame({ kind, label: info.label, el: frame })
+        if (key) cardBus.setFrameActive(key, frame.__sbActive !== false)
+        const p = pendingCardInit
+        if (p && p.label === info.label && p.url === info.url) {
+          clearTimeout(p.timer)
+          pendingCardInit = null
+          frame.addEventListener('load', () => {
+            try { frame.contentWindow.postMessage({ type: 'floria-wk-card-init', card: p.card, payload: p.payload }, '*') } catch { /* 帧已离场 */ }
+          }, { once: true })
+        }
+      },
+      onFrameUnmount: (frame) => {
+        sideBrowserFrames.delete(frame)
+        if (frame && frame.__cardKey) cardBus.unregisterFrame(frame.__cardKey)
+      },
+      onFrameActive: (frame, on) => {
+        if (frame && frame.__cardKey) cardBus.setFrameActive(frame.__cardKey, on)
+      },
     })
     const invoke = (cmd) => (args) => sideBrowserCtl.dispatch(cmd, args).then((r) => {
       if (r && r.ok === false) throw new Error(r.error || '命令失败')
@@ -14721,10 +15565,17 @@ function wkMerge3(base, local, remote) {
         forward: invoke('forward'),
         reload: invoke('reload'),
         close: invoke('close'),
-        state: () => sideBrowserCtl.state(),
+        // state 附带 cardFrames = 总线里本浏览器注册的 preview/backend 帧（label/ready/cmds），
+        // 供 CardCall 观测「自动注册是否生效」。
+        state: () => {
+          const s = sideBrowserCtl.state()
+          s.cardFrames = cardBus.listCaps().filter((c) => c.kind === 'preview' || c.kind === 'backend')
+          return s
+        },
         locate: () => sideBrowserCtl.locate(),
       },
     })
+    window.addEventListener('message', handleCardSwitch)
     const btn = document.getElementById('browser-btn')
     if (btn) {
       btn.innerHTML = sideBrowserApi.PANEL_LEFT
@@ -14853,7 +15704,7 @@ function wkMerge3(base, local, remote) {
   // 分类分段条 + 图例行（分类估算带 `~`，与 provider 精确总量不强行对齐——dsh 同口径）。
   // 分类键与顺序固定；`fixed` = 系统提示 + 工具 schema（转录取不到，取用量与消息估算的差值）。
   const CTX_ROWS = [
-    ['fixed', '系统与工具', 's-system'],
+    ['fixed', '系统提示与工具', 's-system'],
     ['user', '用户消息', 's-user'],
     ['assistant', '助手回复', 's-assistant'],
     ['thinking', '思考', 's-thinking'],
@@ -14861,64 +15712,108 @@ function wkMerge3(base, local, remote) {
     ['toolResult', '工具结果', 's-toolresult'],
     ['attachment', '附件', 's-attach'],
   ]
+  const CTX_REST = CTX_ROWS.slice(1)
+  const CTX_SCHEMA_CLS = ['s-ts0', 's-ts1', 's-ts2', 's-ts3', 's-ts4']
+  // 饼图/图例的组成：系统提示、各工具 schema、剩余系统、消息与工具消耗。
+  function ctxParts(context) {
+    const b = context.breakdown || {}
+    const parts = []
+    const schemas = Array.isArray(context.toolSchemas) ? context.toolSchemas : []
+    if ((context.systemPrompt || 0) > 0 || schemas.length) {
+      if ((context.systemPrompt || 0) > 0) {
+        parts.push({ label: '系统提示', cls: 's-system', tokens: context.systemPrompt })
+      }
+      schemas.forEach((t, i) => {
+        if ((t.tokens || 0) > 0) {
+          parts.push({ label: '工具 ' + t.name, cls: CTX_SCHEMA_CLS[i % CTX_SCHEMA_CLS.length], tokens: t.tokens })
+        }
+      })
+      if ((b.fixed || 0) > 0) parts.push({ label: '其他系统开销', cls: 's-fixed', tokens: b.fixed })
+    } else {
+      parts.push({ label: '系统提示与工具', cls: 's-system', tokens: b.fixed || 0 })
+    }
+    for (const [k, label, cls] of CTX_REST) {
+      if ((b[k] || 0) > 0) parts.push({ label, cls, tokens: b[k] })
+    }
+    return parts.filter((p) => p.tokens > 0)
+  }
   const pctOfWindow = (tokens, contextWindow) => {
     if (!(contextWindow > 0)) return '0%'
     const p = (tokens / contextWindow) * 100
     return p < 1 && p > 0 ? '<1%' : Math.round(p) + '%'
   }
 
+  // 环形饼图（ECharts pie blocks 风格）：分类按估算占比分扇区，缺口 = 未用空间；
+  // 中心显示已用百分比。颜色与图例共用 s-* 色。
+  const CTX_PIE_R = 46
+  function ctxPieHtml(context, percent) {
+    const parts = ctxParts(context)
+    const total = parts.reduce((sum, p) => sum + p.tokens, 0)
+    const usedFrac = Math.max(0, Math.min(1, context.usedTokens / context.contextWindow))
+    const circ = 2 * Math.PI * CTX_PIE_R
+    let offset = 0
+    let segs = ''
+    if (parts.length && total > 0 && usedFrac > 0) {
+      for (const p of parts) {
+        const frac = (p.tokens / total) * usedFrac
+        if (!(frac > 0)) continue
+        const len = frac * circ
+        segs += '<circle class="ctx-pie-seg ' + p.cls + '" cx="60" cy="60" r="' + CTX_PIE_R + '"' +
+          ' stroke-dasharray="' + len.toFixed(2) + ' ' + Math.max(0, circ - len).toFixed(2) + '"' +
+          ' stroke-dashoffset="' + (-offset).toFixed(2) + '" transform="rotate(-90 60 60)">' +
+          '<title>' + esc(p.label + ' ~' + formatTokensCompact(p.tokens) + ' · ' + pctOfWindow(p.tokens, context.contextWindow)) + '</title>' +
+          '</circle>'
+        offset += len
+      }
+    }
+    return '<div class="ctx-pie-wrap">' +
+      '<svg class="ctx-pie" viewBox="0 0 120 120" role="img" aria-label="上下文占比饼图">' +
+      '<circle class="ctx-pie-track" cx="60" cy="60" r="' + CTX_PIE_R + '"/>' +
+      segs +
+      '<text class="ctx-pie-pct" x="60" y="60">' + percent + '%</text>' +
+      '<text class="ctx-pie-sub" x="60" y="76">已用</text>' +
+      '</svg></div>'
+  }
+
   function ctxPanelHtml(context, percent, reading) {
     const fmt = formatTokensCompact
     const figures = '~' + fmt(context.usedTokens) + ' / ' + fmt(context.contextWindow)
-    const b = context.breakdown
-    const rows = b ? CTX_ROWS.filter(([k]) => (b[k] || 0) > 0) : []
-    const total = rows.reduce((sum, [k]) => sum + (b[k] || 0), 0)
+    const parts = ctxParts(context)
 
-    // 分段条：总长 = provider 精确 percent，内部按估算比例分色（dsh parts.filter(width>0)：
-    // 0 宽段不渲染，避免 .ctx-segment 的 min-width 在空上下文画出填充）。
-    let segs = ''
-    if (b && total > 0) {
-      segs = rows.map(([k, , cls]) => {
-        const width = percent * (b[k] || 0) / total
-        return '<div class="ctx-segment ' + cls + '" style="width:' + width.toFixed(3) + '%"></div>'
-      }).join('')
-    } else if (percent > 0) {
-      segs = '<div class="ctx-segment" style="width:' + percent + '%"></div>'
-    }
-
-    // 自动压缩阈值线（未配置阈值/超出窗口不画）。
+    // 自动压缩阈值（未配置阈值/超出窗口不显示）。
     const th = context.autoCompactThreshold
-    const markLeft = th > 0 && th < context.contextWindow ? (th / context.contextWindow) * 100 : 0
-    const mark = markLeft > 0
-      ? '<div class="ctx-mark" style="left:' + markLeft.toFixed(2) + '%" title="自动压缩阈值"></div>'
-      : ''
 
-    const legend = rows.length
-      ? '<div class="ctx-rows">' + rows.map(([k, label, cls]) =>
-          '<div class="ctx-row"><span class="ctx-sw ' + cls + '"></span>' +
-          '<span class="ctx-name">' + label + '</span>' +
-          '<span class="ctx-val">~' + fmt(b[k] || 0) +
-          '<em>' + pctOfWindow(b[k] || 0, context.contextWindow) + '</em></span></div>',
+    const legend = parts.length
+      ? '<div class="ctx-rows">' + parts.map((p) =>
+          '<div class="ctx-row"><span class="ctx-sw ' + p.cls + '"></span>' +
+          '<span class="ctx-name">' + esc(p.label) + '</span>' +
+          '<span class="ctx-val">~' + fmt(p.tokens) +
+          '<em>' + pctOfWindow(p.tokens, context.contextWindow) + '</em></span></div>',
         ).join('') + '</div>'
       : ''
 
-    // 输入明细（provider 精确 usage）：缓存命中 / 缓存写入 / 新鲜输入。
+    // 输入明细（provider 精确 usage）：缓存命中 / 未命中（打叉）/ 缓存写入。
     const u = context.usage
     const usageHtml = u
       ? '<div class="ctx-block"><div class="ctx-sub">输入明细</div>' +
         '<div class="ctx-kv"><span>缓存命中</span><span>' + fmt(u.cacheRead || 0) + '</span></div>' +
+        '<div class="ctx-kv ctx-miss"><span>缓存未命中 ×</span><span>' + fmt(u.input || 0) + '</span></div>' +
         '<div class="ctx-kv"><span>缓存写入</span><span>' + fmt(u.cacheCreate || 0) + '</span></div>' +
-        '<div class="ctx-kv"><span>新鲜输入</span><span>' + fmt(u.input || 0) + '</span></div>' +
         '</div>'
       : ''
 
-    // Top 工具/附件消耗（转录估算）：排名前 5。
+    // 工具明细（转录估算）：按工具名拆分「调用 / 结果」token，前 10，各工具独立色点。
+    const TOOL_COLORS = ['#1e3a8a', '#1d4ed8', '#2563eb', '#3b82f6', '#4d6bfe', '#60a5fa', '#7b93ff', '#93a8ff', '#b0c0ff', '#cdd7ff']
+    const toolRows = context.toolDetail && context.toolDetail.length
+      ? '<div class="ctx-block"><div class="ctx-sub">工具明细</div>' + context.toolDetail.slice(0, 10).map((it, i) =>
+          '<div class="ctx-kv"><span class="ctx-ellip"><i class="ctx-tool-dot" style="background:' +
+          TOOL_COLORS[i % TOOL_COLORS.length] + '"></i>' + esc(it.name) + '</span>' +
+          '<span>调 ~' + fmt(it.call || 0) + ' · 果 ~' + fmt(it.result || 0) + '</span></div>',
+        ).join('') + '</div>'
+      : ''
     const topList = (items) => items.slice(0, 5).map((it) =>
       '<div class="ctx-kv"><span class="ctx-ellip">' + esc(it.name) + '</span><span>~' + fmt(it.tokens) + '</span></div>',
     ).join('')
-    const topTools = context.topTools && context.topTools.length
-      ? '<div class="ctx-block"><div class="ctx-sub">Top 工具</div>' + topList(context.topTools) + '</div>'
-      : ''
     const topAtts = context.topAttachments && context.topAttachments.length
       ? '<div class="ctx-block"><div class="ctx-sub">Top 附件</div>' + topList(context.topAttachments) + '</div>'
       : ''
@@ -14933,8 +15828,8 @@ function wkMerge3(base, local, remote) {
       '<span class="ctx-percent">' + reading + '</span>' +
       '<span class="ctx-figures">' + figures + '</span>' +
       '</div>' +
-      '<div class="ctx-bar">' + segs + mark + '</div>' +
-      legend + foot + usageHtml + topTools + topAtts
+      ctxPieHtml(context, percent) +
+      legend + foot + usageHtml + toolRows + topAtts
   }
 
   function setCtxOpen(open) {
@@ -15964,6 +16859,7 @@ function wkMerge3(base, local, remote) {
   function composerPlaceholder(text) { composer.placeholder(text) }
 
   const PJ15_MIME = 'application/x-pj15-entry'
+  const WKTREE_MIME = 'application/x-floria-wktree'
   // text/plain 兜底只认新格式 md 链接（旧令牌已废弃）。
   const PJ15_LINK_RE = /^\s*\[(?:\\.|[^\]\\])*\]\(floria:pj15\/[^)\s]*\)\s*$/
 
@@ -16017,6 +16913,38 @@ function wkMerge3(base, local, remote) {
     e.stopPropagation()
     if (gateAwait) { toast('网关未就绪，稍后再试'); return }
     composerAppendRef(pj15Link(f))
+  }, true)
+
+  // 侧栏文件树 → 底栏：路径口径 = 当前项目 label + 项目内相对路径（全局树即工作区根相对路径）。
+  function wkTreeTypes(dt) {
+    if (!dt || !dt.types) return false
+    return Array.from(dt.types).includes(WKTREE_MIME)
+  }
+  function readWkTree(dt) {
+    let raw = ''
+    try { raw = dt.getData(WKTREE_MIME) || '' } catch { return null }
+    if (!raw) return null
+    try {
+      const p = JSON.parse(raw)
+      const path = String((p && p.path) || '').trim()
+      return path ? { path, dir: !!(p && p.dir) } : null
+    } catch { return null }
+  }
+  document.addEventListener('dragover', (e) => {
+    if (!wkTreeTypes(e.dataTransfer) || !overComposer(e)) return
+    e.preventDefault()
+    e.dataTransfer.dropEffect = 'copy'
+  }, true)
+  document.addEventListener('drop', (e) => {
+    if (!wkTreeTypes(e.dataTransfer) || !overComposer(e)) return
+    const f = readWkTree(e.dataTransfer)
+    if (!f) return
+    e.preventDefault()
+    e.stopPropagation()
+    if (gateAwait) { toast('网关未就绪，稍后再试'); return }
+    const label = state.workProj || ''
+    const full = label ? `${label}/${f.path}` : f.path
+    composerAppendToken(f.dir ? dirLink(full) : fileLinkMarkdown(full))
   }, true)
   // ---------- 命令菜单 + 模型选择（2026-08-21 dsh 输入栏逻辑移植）----------
   // ⚠️ 数据源 = 本地内置展示数据（⚠️ 非 dsh 真实注册表、非网关接口）：
@@ -16246,9 +17174,9 @@ function wkMerge3(base, local, remote) {
   // 「+」浮窗的入口视图（2026-10-25 用户定案：扁平分组的工具栏太乱，改为入口形式——首屏只列
   // 上传动作 + 四类入口，点进某一类后展示该类**全部**条目，不截断；底栏有查询词时退回跨类搜索）。
   const CMD_VIEWS = [
+    { view: 'skill', name: '技能', desc: '引用插件或技能', icon: MENTION_SKILL_ICON },
     { view: 'session', name: '会话', desc: '引用一个会话', icon: MENTION_SESSION_ICON },
     { view: 'file', name: '文件', desc: '浏览工作区文件与目录', icon: I.dshFolder },
-    { view: 'skill', name: '技能', desc: '引用插件或技能', icon: MENTION_SKILL_ICON },
     { view: 'cmd', name: '指令', desc: '运行斜杠命令', icon: I.dshPlus },
   ]
   // 元素入口只在当前上下文确有声明时出现（2026-11-13）：声明来自预览页（preview.json / card.json
@@ -16315,25 +17243,9 @@ function wkMerge3(base, local, remote) {
       // sid = 会话转录文件名主干，与会话间协作的寻址键同源（engine/sessions.js hashOf = 路由 hash）
       items.push({ kind: 'session', name: s.title || '未命名会话', sid: hashOf(s), desc: relTime(s.updatedAt), t: s.updatedAt, own, proj: own ? '' : sessionProjLabel(s) })
     }
-    // 技能 = 当前项目自己的（项目根 .claude/skills，行尾标项目编号）+ 便携根全局技能，两种上下文都列：
-    // 技能是跨项目通用能力，项目没有自己的技能时（如 Pj18）入口不能空着。同名时项目件优先、不重复列。
-    const proj = home
-    // 启用态只控制会话启动时是否加载（agent 可见面）；@ 入口不受它约束——停用件照常可搜可插，
-    // 用户主动 @ 即视为显式指定该项（用户定案）。
-    const skillNames = new Set()
-    for (const s of projSkillsOf(proj).list) {
-      if (!match(s.n) && !match(s.d)) continue
-      skillNames.add(s.n)
-      items.push({ kind: 'skill', name: s.n, desc: s.d, proj, t: 0 })
-    }
-    if (MGR) {
-      // 插件是便携根安装件、无项目归属，两种上下文都列。
-      for (const p of (MGR.plugins && MGR.plugins.personal) || []) if (match(p.n)) items.push({ kind: 'plugin', name: p.n, desc: p.d, t: 0 })
-      for (const s of (MGR.skills && MGR.skills.personal) || []) {
-        if (skillNames.has(s.n) || (!match(s.n) && !match(s.d))) continue
-        items.push({ kind: 'skill', name: s.n, desc: s.d, t: 0 })
-      }
-    }
+    // 技能/插件 = 项目件 + 便携根全局件（同名项目件优先）。启用态只控制会话加载，
+    // @ 入口不受它约束——停用件照常可搜可插，用户主动 @ 即视为显式指定该项。
+    for (const r of catalogRows(home, match)) items.push({ ...r, t: 0 })
     // 元素 = 当前上下文的预览声明（2026-11-13，与「+ → 元素」同源）：@ 搜索可直接命中。
     const elGrp = elementTitle()
     for (const el of projElementsOf(home).list) {
@@ -16342,9 +17254,12 @@ function wkMerge3(base, local, remote) {
     }
     items.push(...pickItems(q))
     // 跨类搜索排序（2026-11-08 用户定案）：匹配度优先；同分本项目会话在前；再按时间倒序。
+    // 技能/插件无时间戳，同分时曾沉到数百条文件之后（用户实测 @D 搜不到 Dreaming）——
+    // 同分档内技能/插件优先，再走原时间序。
     if (globalSearch) {
+      const kindRank = (it) => (it.kind === 'skill' || it.kind === 'plugin' ? 1 : 0)
       for (const it of items) it.ms = matchScore(it.name, ql)
-      items.sort((a, b) => (b.ms || 0) - (a.ms || 0) || (b.own || 0) - (a.own || 0) || (b.t || 0) - (a.t || 0))
+      items.sort((a, b) => (b.ms || 0) - (a.ms || 0) || kindRank(b) - kindRank(a) || (b.own || 0) - (a.own || 0) || (b.t || 0) - (a.t || 0))
     }
     return items
   }
@@ -16367,29 +17282,29 @@ function wkMerge3(base, local, remote) {
     const m = /^((?:Sub)?Pj\d+)/i.exec(String(label || ''))
     return m ? m[1] : String(label || '')
   }
-  // 技能行 = 插件（便携根）+ 便携根全局技能 + **当前项目自己的技能**（项目根 .claude/skills，行尾标项目名）。
-  // 项目判定与 + 浮窗文件组同一处（pickHome：会话所属项目 / work 工作项目，空串 = 无项目上下文）。
-  // 技能两种上下文都列（跨项目通用能力，项目没有自己的技能时入口不能空着）；同名时项目件优先。
-  function cmdSkillRows(match, grp) {
+  // 技能/插件行 = 项目件（项目根 .claude/{skills,plugins}，行尾标项目名）+ 便携根全局件。
+  // 项目判定与文件组同一处（pickHome）；同名项目件优先。@ 搜索与 + 入口共用这一份装配。
+  function catalogRows(proj, match) {
     const out = []
-    const proj = pickHome()
-    const seen = new Set()
-    // 启用态只控制会话加载，不约束入口：停用件照常列（用户可主动选用，见 mentionItems 同条）。
+    const seen = { skill: new Set(), plugin: new Set() }
+    const push = (kind, x, xProj) => {
+      if (seen[kind].has(x.n) || (match && !match(x.n) && !match(x.d))) return
+      seen[kind].add(x.n)
+      out.push({ kind, name: x.n, desc: x.d, ...(xProj ? { proj: xProj } : {}) })
+    }
     if (proj) {
-      for (const s of projSkillsOf(proj).list) {
-        if (match && !match(s.n) && !match(s.d)) continue
-        seen.add(s.n)
-        out.push({ kind: 'skill', name: s.n, desc: s.d, grp, proj })
-      }
+      const local = projCatalogOf(proj)
+      for (const s of local.skills) push('skill', s, proj)
+      for (const p of local.plugins) push('plugin', p, proj)
     }
-    if (!MGR) return out
-    for (const s of (MGR.skills && MGR.skills.personal) || []) {
-      if (seen.has(s.n) || (match && !match(s.n) && !match(s.d))) continue
-      out.push({ kind: 'skill', name: s.n, desc: s.d, grp })
+    if (GLOBAL_MGR) {
+      for (const s of (GLOBAL_MGR.skills && GLOBAL_MGR.skills.personal) || []) push('skill', s, '')
+      for (const p of (GLOBAL_MGR.plugins && GLOBAL_MGR.plugins.personal) || []) push('plugin', p, '')
     }
-    // 插件是便携根安装件、无项目归属，两种上下文都列（与技能不同源）
-    for (const p of (MGR.plugins && MGR.plugins.personal) || []) if (!match || match(p.n) || match(p.d)) out.push({ kind: 'plugin', name: p.n, desc: p.d, grp })
     return out
+  }
+  function cmdSkillRows(match, grp) {
+    return catalogRows(pickHome(), match).map((r) => ({ ...r, grp }))
   }
   // 元素行 = 当前上下文（pickHome，'' = 全局预览根）的预览声明；选中后按声明 insert 落地，
   // 前端不解释元素语义。数据层与 @ 跨类搜索同源（toolbar/elements.js 的 projElementsOf）。
@@ -16752,10 +17667,10 @@ function setModelUserPicked(v) { modelUserPicked = v }
     // 与旧搜索框同一处置——用户自己点输入框唤起）。@ 唤起时光标本就在底栏，不重复聚焦。
     if (fresh && !isTouch()) composerFocus()
     if (fresh) {
-      // 首次打开确保技能清单/目录层已加载（异步），加载完用当前状态重渲
-      loadMgrData().then(() => { if (cmd.open) renderCmdPop() }).catch(() => {})
-      // 当前项目自己的技能（按 label 缓存，同一项目只拉一次）：落地后重渲技能组。
-      ensureProjectSkills(pickHome()).then(() => { if (cmd.open) renderCmdPop() }).catch(() => {})
+      // 首次打开确保全局技能/插件清单与目录层已加载（异步），加载完用当前状态重渲
+      loadGlobalMgrData().then(() => { if (cmd.open) renderCmdPop() }).catch(() => {})
+      // 当前项目自己的插件/技能（按 label 缓存，同一项目只拉一次）：落地后重渲技能组。
+      ensureProjectCatalog(pickHome()).then(() => { if (cmd.open) renderCmdPop() }).catch(() => {})
       // 预览页声明的元素（同按上下文缓存）：落地后首屏决定是否出现「元素」入口。
       ensureProjectElements(pickHome()).then(() => { if (cmd.open) renderCmdPop() }).catch(() => {})
       refreshPick(() => { if (cmd.open && pickProgressRenders()) renderCmdPop() })
@@ -16782,6 +17697,23 @@ function setModelUserPicked(v) { modelUserPicked = v }
     resetMention()
     const rm = $('risk-modal')
     if (!rm.hidden) closeRiskModal()
+  }
+  // 行图标唯一判据：按 kind 取内置字形；插件/技能优先用条目自声明图标（与管理列表同源）。
+  function rowIcon(it) {
+    switch (it.kind) {
+      case 'entry': return it.icon
+      case 'element': return I[it.el.icon] || I.chip
+      case 'back': case 'pathup': return MENTION_UP_ICON
+      case 'attref': return it.attKind === 'img' ? I.dshImage : I.dshPaperclip
+      case 'imgpick': return I.dshImage
+      case 'filepick': return I.dshPaperclip
+      case 'plugin': return mentionIconHtml('plugin', it.name) || MENTION_PLUGIN_ICON
+      case 'skill': return mentionIconHtml('skill', it.name) || MENTION_SKILL_ICON
+      case 'session': return MENTION_SESSION_ICON
+      case 'path': return mentionChipIcon('path', it.ptype, it.path)
+      case 'pathwait': return mentionChipIcon('path', 'file', '')
+      default: return CMD_ICON[it.name] || I.dshPlus
+    }
   }
   function renderCmdPop() {
     if (!cmd.open) return
@@ -16820,9 +17752,7 @@ function setModelUserPicked(v) { modelUserPicked = v }
         const gh = flat || it.kind === 'back' || grp === lastGrp ? '' : `<div class="grp">${esc(grp)}</div>`
         if (it.kind !== 'back') lastGrp = grp
         const on = i === cmd.active ? ' rowActive' : ''
-        // 插件/技能行：条目自声明图标优先（与管理列表同源），未声明回落通用字形。
-        const customIco = it.kind === 'plugin' || it.kind === 'skill' ? mentionIconHtml(it.kind, it.name) : ''
-        const ico = it.kind === 'entry' ? it.icon : it.kind === 'element' ? (I[it.el.icon] || I.chip) : it.kind === 'back' ? MENTION_UP_ICON :it.kind === 'attref' ? (it.attKind === 'img' ? I.dshImage : I.dshPaperclip) : it.kind === 'imgpick' ? I.dshImage : it.kind === 'filepick' ? I.dshPaperclip : it.kind === 'plugin' ? (customIco || MENTION_PLUGIN_ICON) : it.kind === 'skill' ? (customIco || MENTION_SKILL_ICON) : it.kind === 'session' ? MENTION_SESSION_ICON : it.kind === 'pathup' ? MENTION_UP_ICON : it.kind === 'path' ? mentionChipIcon('path', it.ptype, it.path) : it.kind === 'pathwait' ? mentionChipIcon('path', 'file', '') : (CMD_ICON[it.name] || I.dshPlus)
+        const ico = rowIcon(it)
         const label = it.kind === 'cmd' ? `/${it.name}` : it.name
         const detail = it.kind === 'path' ? it.path : it.desc
         const tag = it.proj ? `<span class="projTag">${esc(projTag(it.proj))}</span>` : ''
@@ -18655,9 +19585,6 @@ async function addImageUrls(urls, target, filePath) {
       const prevProvider = getNewSessionProvider()
       setNewSessionModel('')
       setNewSessionProvider('')
-      // Team 模式开关同样一次性：消费即清（新建下一次默认关），失败随回滚还原。
-      const prevAgentTeams = getNewSessionAgentTeams()
-      setNewSessionAgentTeams(false)
       // 丝滑过渡（2026-08-30）：不等 wsession 返回（spawn CLI 窗口+注册常 >1s，期间空态冻结
       // 是「不丝滑」根源）——发送瞬间即进会话视觉：输入栏 FLIP 沉底 + 趴栏淡出 + 首条消息
       // 乐观上屏（气泡+正在处理折叠）。pre 标记 + hash 暂空：renderSession 创建中不洗
@@ -18670,7 +19597,7 @@ async function addImageUrls(urls, target, filePath) {
       addUser(text, imgs, files)
       composerSetText('')
       syncGwSend()
-      const d = await newWebSession(tgt || undefined, prevModel || undefined, prevProvider || undefined, prevAgentTeams)
+      const d = await newWebSession(tgt || undefined, prevModel || undefined, prevProvider || undefined)
       if (!d || !d.hash) {
         setFirstSendHash('') // 事务终止：创建失败，乐观 DOM 随下方空态回滚一并清空
         setPendingUserMsgs(pendingUserMsgs.filter((p) => p.hash)) // 丢弃无归属（hash=''）的乐观项
@@ -18682,7 +19609,6 @@ async function addImageUrls(urls, target, filePath) {
         state.newProject = prevNew
         setNewSessionModel(prevModel)
         setNewSessionProvider(prevProvider)
-        setNewSessionAgentTeams(prevAgentTeams)
         composerFocus()
         return true
       }
@@ -18744,19 +19670,9 @@ async function addImageUrls(urls, target, filePath) {
   // 上传文件按会话 cwd 相对路径进 md 链接（用户定案「使用相对路径」）——CLI/模型
   // Read 按会话启动根解析即得文件；落盘同轮定案改跟随会话（上传带 sid/project，网关按会话根落盘）
   // → 同会话上传+发送恒为 <配置根>/file-cache/<会话id>/<名> 的 cwd 相对形；跨会话/跨目录按 B 的 cwd
-  // 相对化。Windows 大小写不敏感、\ / 通用；跨盘符无法相对 → 原样绝对路径
-  // （物理上唯一正确表示）。cwd 未知（异常旧记录）同退绝对路径——不是兜底分支，是「无 cwd 就无法相对化」的诚实表示。
-  function relPath(fromDir, toPath) {
-    const seg = (p) => String(p).replace(/\//g, '\\').split('\\').filter((s) => s.length > 0)
-    const a = seg(fromDir)
-    const b = seg(toPath)
-    if (a[0] && b[0] && /^[a-z]:$/i.test(a[0]) && /^[a-z]:$/i.test(b[0]) && a[0].toLowerCase() !== b[0].toLowerCase()) return toPath
-    let i = 0
-    while (i < a.length && i < b.length && a[i].toLowerCase() === b[i].toLowerCase()) i++
-    return '../'.repeat(Math.max(0, a.length - i)) + b.slice(i).join('/')
-  }
+  // 相对化。换算唯一实现见 core/mention-syntax.js relPathBetween。
   function relUploadPath(abs) {
-    return sessionCwd ? relPath(sessionCwd, abs) : abs
+    return sessionCwd ? relPathBetween(sessionCwd, abs) : abs
   }
 
   function initGateway() {
@@ -19018,7 +19934,9 @@ function setGatewayPorts(p) { gwApproval = p.approval; gwSendPort = p.send; gwMe
       if (hit || !el.contentWindow) return
       if (el.contentWindow === src) hit = el
     })
-    return hit
+    if (hit) return hit
+    const sb = sideBrowserFrameBySource(src)
+    return sb ? sb.frame : null
   }
   // 坐标换算：预览页给的是 **iframe 内视口坐标**（0,0 = 帧左上角），叠上帧自身的位置即是宿主视口坐标。
   // 浮窗落点只需 left/bottom（openQuotePop 用这两项 + 视口 clamp）。
@@ -19047,7 +19965,7 @@ function setGatewayPorts(p) { gwApproval = p.approval; gwSendPort = p.send; gwMe
       rect: quoteFrameRect(frame, d.rect),
       frame: frame.contentWindow,
       file: typeof d.pdf === 'string' ? d.pdf : '',
-      proj: frame.dataset.label || '',
+      proj: (frame.dataset && frame.dataset.label) || sideBrowserFrameLabel(frame) || '',
       p0,
       p1: p1 || p0,
     })
@@ -19625,21 +20543,16 @@ function setGatewayPorts(p) { gwApproval = p.approval; gwSendPort = p.send; gwMe
       if (typeof n !== 'string' || !n || seen.has(n)) return
       seen.add(n)
       // 条目自声明图标（与 chip/工具栏同判据）：项目件带项目 label 取图，全局件走便携根。
-      let ico = ''
-      if (x.icon) {
-        const dir = `.claude/plugins/${x.k || x.n}/`
-        const lab = scope === 'project' ? label : ''
-        ico = iconHtml(x.icon, `/gateway/file?label=${encodeURIComponent(lab)}&path=${encodeURIComponent(dir)}`)
-      }
+      const ico = x.icon ? iconHtml(x.icon, pluginIconBase('plugin', x.k || x.n, scope === 'project' ? label : '')) : ''
       out.push({ name: n, desc: x.d || '', enabled: x.en !== 0, scope, iconHtml: ico || mentionIconHtml('plugin', n) })
     }
-    try {
-      const proj = label ? await loadProjectPlugins(label) : { plugins: [] }
-      for (const x of proj.plugins || []) push(x, 'project')
-    } catch { /* 项目清单失败不影响全局清单 */ }
-    const m = await loadMgrData()
-    const per = (m && m.plugins && m.plugins.personal) || []
-    for (const x of per) push(x, 'global')
+    // 项目清单与全局清单并行拉取；项目件先入，同名遮蔽全局件。
+    const [local, m] = await Promise.all([
+      ensureProjectCatalog(label).catch(() => ({ plugins: [] })),
+      loadGlobalMgrData(),
+    ])
+    for (const x of local.plugins || []) push(x, 'project')
+    for (const x of (m && m.plugins && m.plugins.personal) || []) push(x, 'global')
     pluginCache = { at: Date.now(), items: out }
     return out
   }

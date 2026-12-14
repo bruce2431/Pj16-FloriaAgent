@@ -224,6 +224,16 @@ html[data-theme="dark"] #app .view-card { background: var(--plane); }
    （2026-09-09 用户定案：通知唤醒续跑的两次正式发言之间原位可见，空隙有因果解释；
    底色=用户气泡同款 #f2f2f3，宽度随内容收缩居中，长 summary 85% 上限内换行） */
 .msg.system { align-items: center; text-align: center; color: var(--text-2); font-size: 12px; line-height: 1.6; padding: 5px 14px; background: var(--active); border-radius: 12px; width: fit-content; max-width: 85%; margin: 2px auto; word-break: break-word; }
+/* 终端块（!bash 命令输出，2026-12-13）：命令回显 + 等宽深色输出，stderr 红色。
+   恒占满消息区宽度、不参与用户气泡的右对齐；超长输出限高内部滚动。 */
+.msg.terminal { width: 100%; max-width: 100%; }
+.msg.terminal .term-card { width: 100%; border: 1px solid var(--border); border-radius: 10px; background: #1b1f27; color: #e6edf3; overflow: hidden; font-family: var(--mono); font-size: 12.5px; line-height: 1.55; }
+.msg.terminal .term-cmd { padding: 8px 12px; border-bottom: 1px solid rgba(255,255,255,.09); color: #dfe6ee; white-space: pre-wrap; word-break: break-all; }
+.msg.terminal .term-prompt { color: #7ee787; margin-right: 8px; font-weight: 600; }
+.msg.terminal .term-out { margin: 0; padding: 9px 12px; white-space: pre-wrap; word-break: break-word; max-height: 420px; overflow: auto; }
+.msg.terminal .term-out + .term-out { border-top: 1px solid rgba(255,255,255,.09); }
+.msg.terminal .term-err { color: #ff8b8b; }
+.msg.terminal .term-empty { padding: 9px 12px; color: #8b949e; }
 
 /* 助手消息：头像 + 块（文本/思考/工具） */
 .msg-assistant { color: var(--text); }
@@ -1092,7 +1102,7 @@ html[data-theme="dark"] #app .view-card { background: var(--plane); }
 #ctx-btn.ctx-trigger[aria-expanded="true"] { background: var(--hover-ink); color: var(--ink-2); }
 #ctx-btn.ctx-trigger svg { width: 14px; height: 14px; display: block; }
 #ctx-btn .ctx-track { fill: none; stroke: var(--hairline); stroke-width: 2; }
-#ctx-btn .ctx-fill { fill: none; stroke: var(--ink-4); stroke-width: 2; stroke-linecap: round; }
+#ctx-btn .ctx-fill { fill: none; stroke: var(--blue); stroke-width: 2; stroke-linecap: round; }
 #ctx-panel {
   position: absolute; right: 0; bottom: calc(100% + 8px); z-index: 20;
   box-sizing: border-box; width: 300px; padding: 12px;
@@ -1108,28 +1118,53 @@ html[data-theme="dark"] #app .view-card { background: var(--plane); }
 #ctx-panel .ctx-headline:empty { display: none; }
 #ctx-panel .ctx-percent { font-weight: 500; color: var(--ink); }
 #ctx-panel .ctx-figures { margin-left: auto; font-weight: 500; font-variant-numeric: tabular-nums; color: var(--ink); }
-#ctx-panel .ctx-bar { position: relative; display: flex; gap: 1px; margin: 10px 0 12px; height: 6px; border-radius: 999px; background: var(--hover-ink); overflow: hidden; }
-#ctx-panel .ctx-segment { flex: none; min-width: 2px; height: 100%; border-radius: 1px; background: var(--ink-4); }
-/* 自动压缩阈值线（超出条范围不画） */
-#ctx-panel .ctx-mark { position: absolute; top: -2px; bottom: -2px; width: 1px; background: var(--blue); opacity: .8; }
-/* 分类图例：色块与分段条共用同一组颜色类（唯一色源） */
+/* 上下文环形饼图：分类扇区 + 中心已用百分比 */
+#ctx-panel .ctx-pie-wrap { display: flex; justify-content: center; margin: 10px 0 12px; }
+#ctx-panel .ctx-pie { width: 132px; height: 132px; }
+#ctx-panel .ctx-pie-track { fill: none; stroke: var(--hover-ink); stroke-width: 14; }
+#ctx-panel .ctx-pie-seg { fill: none; stroke-width: 14; }
+#ctx-panel .ctx-pie .s-system { stroke: var(--blue); }
+#ctx-panel .ctx-pie .s-user { stroke: color-mix(in srgb, var(--blue) 82%, var(--bg)); }
+#ctx-panel .ctx-pie .s-assistant { stroke: color-mix(in srgb, var(--blue) 64%, var(--bg)); }
+#ctx-panel .ctx-pie .s-thinking { stroke: color-mix(in srgb, var(--blue) 48%, var(--bg)); }
+#ctx-panel .ctx-pie .s-toolcall { stroke: color-mix(in srgb, var(--blue) 34%, var(--bg)); }
+#ctx-panel .ctx-pie .s-toolresult { stroke: color-mix(in srgb, var(--blue) 22%, var(--bg)); }
+#ctx-panel .ctx-pie .s-attach { stroke: color-mix(in srgb, var(--blue) 12%, var(--bg)); }
+#ctx-panel .ctx-pie .s-fixed { stroke: color-mix(in srgb, var(--blue) 8%, var(--bg)); }
+#ctx-panel .ctx-pie .s-ts0 { stroke: #1e3a8a; }
+#ctx-panel .ctx-pie .s-ts1 { stroke: #2563eb; }
+#ctx-panel .ctx-pie .s-ts2 { stroke: #3b82f6; }
+#ctx-panel .ctx-pie .s-ts3 { stroke: #60a5fa; }
+#ctx-panel .ctx-pie .s-ts4 { stroke: #93c5fd; }
+#ctx-panel .ctx-pie-pct { text-anchor: middle; dominant-baseline: middle; fill: var(--ink); font-size: 20px; font-weight: 600; }
+#ctx-panel .ctx-pie-sub { text-anchor: middle; fill: var(--ink-4); font-size: 10px; }
+/* 分类图例：色块与方块图共用同一组颜色类（唯一色源） */
 #ctx-panel .ctx-rows { display: flex; flex-direction: column; gap: 1px; }
 #ctx-panel .ctx-row { display: flex; align-items: center; gap: 6px; }
 #ctx-panel .ctx-sw { flex: none; width: 8px; height: 8px; border-radius: 2px; }
 #ctx-panel .ctx-name { color: var(--ink-3); }
 #ctx-panel .ctx-val { margin-left: auto; font-variant-numeric: tabular-nums; color: var(--ink); }
 #ctx-panel .ctx-val em { margin-left: 6px; font-style: normal; color: var(--ink-4); }
+/* 分类色阶：同一蓝色逐级变浅（与背景混合，日夜主题自适应） */
 #ctx-panel .s-system { background: var(--blue); }
-#ctx-panel .s-user { background: var(--ink-2); }
-#ctx-panel .s-assistant { background: var(--ink-3); }
-#ctx-panel .s-thinking { background: var(--ink-4); }
-#ctx-panel .s-toolcall { background: color-mix(in srgb, var(--ink-2) 55%, transparent); }
-#ctx-panel .s-toolresult { background: color-mix(in srgb, var(--ink-3) 50%, transparent); }
-#ctx-panel .s-attach { background: var(--border-soft); }
+#ctx-panel .s-user { background: color-mix(in srgb, var(--blue) 82%, var(--bg)); }
+#ctx-panel .s-assistant { background: color-mix(in srgb, var(--blue) 64%, var(--bg)); }
+#ctx-panel .s-thinking { background: color-mix(in srgb, var(--blue) 48%, var(--bg)); }
+#ctx-panel .s-toolcall { background: color-mix(in srgb, var(--blue) 34%, var(--bg)); }
+#ctx-panel .s-toolresult { background: color-mix(in srgb, var(--blue) 22%, var(--bg)); }
+#ctx-panel .s-attach { background: color-mix(in srgb, var(--blue) 12%, var(--bg)); }
+#ctx-panel .s-fixed { background: color-mix(in srgb, var(--blue) 8%, var(--bg)); }
+#ctx-panel .s-ts0 { background: #1e3a8a; }
+#ctx-panel .s-ts1 { background: #2563eb; }
+#ctx-panel .s-ts2 { background: #3b82f6; }
+#ctx-panel .s-ts3 { background: #60a5fa; }
+#ctx-panel .s-ts4 { background: #93c5fd; }
+#ctx-panel .ctx-tool-dot { flex: none; width: 7px; height: 7px; border-radius: 2px; }
 #ctx-panel .ctx-foot { margin-top: 6px; color: var(--ink-4); }
 #ctx-panel .ctx-block { margin-top: 10px; padding-top: 8px; border-top: 1px solid var(--hairline); }
 #ctx-panel .ctx-sub { margin-bottom: 3px; color: var(--ink-4); }
 #ctx-panel .ctx-kv { display: flex; justify-content: space-between; gap: 10px; color: var(--ink-2); font-variant-numeric: tabular-nums; }
+#ctx-panel .ctx-miss span:first-child { color: var(--ink-4); }
 #ctx-panel .ctx-kv .ctx-ellip { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 
 /* ===== 会话 token 用量胶囊（dsh UsagePill，2026-11-28）=====
@@ -1164,6 +1199,22 @@ html[data-theme="dark"] #app .view-card { background: var(--plane); }
 #usage-panel .um-title { display: inline-flex; align-items: center; gap: 6px; font-size: 13px; font-weight: 600; color: var(--ink); }
 #usage-panel .um-title svg { width: 15px; height: 15px; display: block; color: var(--ink-2); }
 #usage-panel .um-total { font-size: 13px; font-weight: 600; color: var(--ink); font-variant-numeric: tabular-nums; }
+/* 每回合组合图：柱 = token，线 = 花费（同蓝色系） */
+#usage-panel .um-chart-head { display: flex; align-items: center; justify-content: space-between; gap: 10px; margin: 2px 0 2px; color: var(--ink-3); white-space: nowrap; }
+#usage-panel .um-chart-head span:last-child { color: var(--ink-4); font-variant-numeric: tabular-nums; }
+#usage-panel .um-chart-legend { display: flex; align-items: center; gap: 10px; margin-bottom: 3px; font-size: 11px; line-height: 16px; color: var(--ink-3); white-space: nowrap; }
+#usage-panel .um-lg { display: inline-flex; align-items: center; gap: 4px; }
+#usage-panel .um-chart-peak { margin-left: auto; overflow: hidden; text-overflow: ellipsis; color: var(--ink-4); font-variant-numeric: tabular-nums; }
+#usage-panel .um-dot-bar { width: 7px; height: 7px; border-radius: 2px; background: var(--blue); opacity: .55; }
+#usage-panel .um-dot-line { width: 10px; height: 2px; border-radius: 1px; background: var(--blue); }
+#usage-panel .um-chart { display: block; width: 100%; height: 84px; margin: 0 0 10px; }
+#usage-panel .um-chart-base { stroke: var(--hairline); stroke-width: 1; }
+#usage-panel .um-chart-bar { fill: var(--blue); opacity: .55; }
+#usage-panel .um-chart-line { fill: none; stroke: var(--blue); stroke-width: 1.5; stroke-linejoin: round; stroke-linecap: round; pointer-events: none; }
+#usage-panel .um-chart-dot { fill: var(--blue); pointer-events: none; }
+#usage-panel .um-chart-hit { cursor: default; }
+.um-tip { position: fixed; z-index: 9999; padding: 2px 7px; border-radius: 6px; background: var(--ink); color: var(--bg); font-size: 11px; line-height: 18px; white-space: nowrap; pointer-events: none; transform: translate(-50%, -100%); box-shadow: var(--shadow-sm); }
+.um-tip[hidden] { display: none; }
 #usage-panel .um-rows { display: flex; flex-direction: column; gap: 7px; }
 #usage-panel .um-row { display: flex; align-items: center; justify-content: space-between; gap: 12px; }
 #usage-panel .um-k { color: var(--ink-3); }
@@ -1216,6 +1267,9 @@ html[data-theme="dark"] #app .view-card { background: var(--plane); }
 .mention-chip.m-session .mc-t,
 .mention-chip.m-path .mc-t,
 .mention-chip.m-plugin .mc-t { display: inline; }
+/* 自声明图标（<img class="app-ico">，core/icon-spec.js）跟随容器图标尺寸；容器尺寸归 @floria/cm6 的 --chip-icon-size。 */
+.mention .m-ic img.app-ico,
+.mention-chip .mc-ic img.app-ico { width: 100%; height: 100%; object-fit: contain; border-radius: 3px; display: block; }
 
 /* chip 悬停选中态与「在资源管理器中打开」按钮归 @floria/cm6 包（产物 floria-cm6.iife.js 注入
    #floria-cm6-style），宿主此处不再持有。 */
@@ -1241,19 +1295,6 @@ html[data-theme="dark"] #app .view-card { background: var(--plane); }
 #proj-seat.locked .chevron { display: none; }
 #proj-seat .projIco { display: inline-flex; flex: none; color: var(--ink-3); }
 #proj-seat .projIco svg { width: 14px; height: 14px; display: block; }
-/* ===== Team 模式开关 #team-toggle（2026-11-30）：初始界面工具行 chip，与会话态无关 =====
-   仅 #empty-hint（空态新建会话）显示；进会话后 input-wrap 挂到 #chat-area，节点自然不在 empty-hint 内。
-   off = 常态墨色；on = .on 加深底色 + aria-pressed=true（文字与可读性同 proj-seat 同族）。 */
-#team-toggle {
-  display: none; align-items: center;
-  height: 28px; padding: 0 10px;
-  border: none; border-radius: 999px; background: var(--bg); color: var(--ink-3);
-  font-size: 13px; font-weight: 500; line-height: 20px; cursor: pointer; white-space: nowrap;
-}
-#empty-hint #team-toggle { display: inline-flex; }
-#team-toggle:hover { background: var(--hover); }
-#team-toggle.on { background: var(--hover); color: var(--ink); box-shadow: inset 0 0 0 1px var(--ink-4); }
-#team-toggle.on:hover { background: var(--selected, var(--hover)); }
 /* 标签截断：240px 上限（防超长项目名）+ min-width:0 打通 row→tools→proj-root→proj-seat
    收缩链（flex 默认 min-width:auto 挡收缩，手机窄卡里 chip 撑爆工具行、trailing 被挤换行），
    放得下显全称、放不下省略号 */
@@ -1325,6 +1366,8 @@ html[data-theme="dark"] #cmd-pop .row.rowActive { background: rgba(77, 107, 254,
   display: inline-flex; align-items: center; justify-content: center;
 }
 #cmd-pop .rowIco svg { width: 14px; height: 14px; }
+/* 插件/技能自声明图标是 <img class="app-ico">：与同表 svg 同尺寸。 */
+#cmd-pop .rowIco img.app-ico { width: 14px; height: 14px; object-fit: contain; border-radius: 3px; display: block; }
 #cmd-pop .label { flex: none; white-space: nowrap; }
 #cmd-pop .detail { flex: 1 1 auto; min-width: 0; font-size: 12px; color: var(--ink-3); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
 #cmd-pop .check { display: inline-flex; flex: none; color: var(--ink); }
@@ -2083,10 +2126,36 @@ html[data-theme="dark"] .summary-add-pop {
 }
 #summary-pop .summary-group-title {
   display: flex; align-items: center; justify-content: space-between; gap: 8px;
-  margin: 14px 0 6px; padding-top: 12px; border-top: 1px solid var(--hairline);
+  margin: 14px 0 0; padding-top: 12px; border-top: 1px solid var(--hairline);
   font-size: 15px; line-height: 21px; font-weight: 500; color: var(--ink);
 }
-#summary-pop .summary-group-title:first-child { margin-top: 0; padding-top: 0; border-top: 0; }
+#summary-pop .summary-group:first-child .summary-group-title { margin-top: 0; padding-top: 0; border-top: 0; }
+/* 标题不留下边距（同侧栏文件树 .tree-label）：行距由折叠体内的行内边距提供，展开不额外多出空行。 */
+/* 分组折叠（2026-12-14）：标题左侧箭头 + 网格展开，仿侧栏文件树（.wk-children）。 */
+#summary-pop .summary-group-toggle {
+  display: flex; align-items: center; gap: 6px; flex: 1 1 auto; min-width: 0;
+  padding: 0; border: 0; background: transparent; font: inherit; font-weight: inherit;
+  color: inherit; text-align: left; cursor: pointer;
+}
+#summary-pop .summary-chev {
+  flex: none; width: 14px; display: inline-flex; align-items: center; justify-content: center; color: var(--ink-3);
+}
+#summary-pop .summary-chev svg { width: 12px; height: 12px; display: block; }
+#summary-pop .summary-group-body {
+  display: grid; grid-template-rows: 1fr; transition: grid-template-rows .3s ease-in-out;
+}
+#summary-pop .summary-group.is-collapsed .summary-group-body { grid-template-rows: 0fr; }
+#summary-pop .summary-group-body-in {
+  overflow: hidden; min-height: 0; margin: 0 -8px; padding: 0 8px;
+}
+/* 子级引导线（2026-12-14）：竖线 + 每条行肘线，同侧栏文件树；body-in 以负外边距+内边距补齐，
+   避免 overflow:hidden 把行的 -8px 横向出血裁掉。 */
+/* 1px 竖线中线对准箭头图标中点（.summary-chev 14px 槽 + 12px 图标 → 中点 7px；线占 6.5..7.5px）。 */
+#summary-pop .summary-group-list { margin-left: 6.5px; padding-left: 11px; border-left: 1px solid var(--hairline); }
+#summary-pop .summary-group-list > .summary-row { position: relative; }
+#summary-pop .summary-group-list > .summary-row::before {
+  content: ''; position: absolute; left: -3px; top: 50%; width: 3px; height: 1px; background: var(--hairline);
+}
 /* 分组「+」（2026-12-04）：新建/上传菜单与项目插件清单入口 */
 #summary-pop .summary-add {
   display: grid; place-items: center; flex: none;
@@ -2561,22 +2630,41 @@ html:not([data-theme="dark"]) #app { --hover: #f4f4f7; --selected: #ffffff; }
 
 .wk-body { flex: 1; min-height: 0; overflow-y: auto; padding: 2px 8px 12px; }
 .wk-empty { padding: 18px 12px; font-size: 12.5px; color: var(--text-2); text-align: center; }
+/* 文件树行：取自 Uiverse「Super Awesome File Structure」的行高、图标切换与网格展开动画。
+   From Uiverse.io by ashif_6672 - https://uiverse.io/ashif_6672/nice-warthog-84
+   MIT License, Copyright (c) ashif_6672 (Ashif)
+   侧栏按项目规范不着色、不加卡壳，颜色与引导线走主题变量。 */
+.wk-tree { list-style: none; margin: 0; padding: 0; }
+.wk-li { position: relative; margin-top: 2px; }
 .wk-row {
-  display: flex; align-items: center; gap: 6px; width: 100%; padding: 5px 10px; border-radius: 7px;
-  font-size: 12.5px; color: var(--text); text-align: left;
+  display: flex; align-items: center; gap: 8px; width: 100%; height: 27px; padding: 4px 8px; border-radius: 4px;
+  font-size: 13px; color: var(--text); text-align: left;
   user-select: none; -webkit-user-select: none; -webkit-touch-callout: none;
+  transition: background-color .2s;
 }
 .wk-row:hover { background: var(--hover); }
-/* 展开目录的层级引导线：每层 13px，线心对齐父级箭头中心（8px 行起点 + 7px 箭头中心） */
-.wk-indent { flex: none; display: flex; align-self: stretch; }
-.wk-indent i { position: relative; flex: none; width: 13px; }
-.wk-indent i::before { content: ''; position: absolute; left: 7px; top: -5px; bottom: -5px; width: 1px; background: var(--text-3); }
+/* 子级引导线：左侧竖线 + 每个条目一条横向肘线（对齐父级行中线）。 */
+/* 1px 竖线中线对准目录行箭头中点（.wk-row 左内边距 8px + .wk-chev 14px 槽 → 中点 15px；线占 14.5..15.5px）。 */
+.wk-children-in > .wk-tree { margin-left: 14.5px; padding-left: 11px; border-left: 1px solid var(--hairline, var(--border)); }
+.wk-children-in > .wk-tree > .wk-li::before {
+  content: ''; position: absolute; left: -11px; top: 13px; width: 11px; height: 1px;
+  background: var(--hairline, var(--border));
+}
+.wk-children { display: grid; grid-template-rows: 0fr; transition: grid-template-rows .3s ease-in-out; }
+.wk-li.open > .wk-children { grid-template-rows: 1fr; }
+.wk-li.wk-anim > .wk-children { animation: wk-tree-open .3s ease-in-out; }
+@keyframes wk-tree-open { from { grid-template-rows: 0fr; } to { grid-template-rows: 1fr; } }
+.wk-children-in { overflow: hidden; min-height: 0; }
 .wk-row.file.on { background: var(--active); font-weight: 600; }
 .wk-name { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .wk-chev, .wk-chec { flex: none; width: 14px; display: inline-flex; align-items: center; justify-content: center; color: var(--text-3); }
 .wk-chev svg { width: 12px; height: 12px; display: block; }
 .wk-fic { flex: none; display: inline-flex; color: var(--text-2); }
-.wk-fic svg { width: 15px; height: 15px; display: block; }
+.wk-fic svg { width: 16px; height: 16px; display: block; }
+/* 目录展开换开合图标：收起 = 合页图标，展开 = 带横线的打开图标。 */
+.wk-fic-open { display: none; }
+.wk-li.open > .wk-row .wk-fic-closed { display: none; }
+.wk-li.open > .wk-row .wk-fic-open { display: inline-flex; color: var(--text); }
 .wk-row.dir .wk-name { font-weight: 600; }
 .wk-row.dir svg { color: var(--text-2); }
 .wk-row.wk-dnd, #wk-body.wk-dnd { outline: 1.5px dashed var(--accent, var(--text-2)); outline-offset: -1.5px; border-radius: 7px; background: var(--hover); }
@@ -2584,12 +2672,15 @@ html:not([data-theme="dark"]) #app { --hover: #f4f4f7; --selected: #ffffff; }
   position: fixed; z-index: 70; display: flex; align-items: center; gap: 8px;
   width: max-content; overflow: hidden; pointer-events: none;
   background: var(--hover); color: var(--text);
-  border-radius: 8px; box-shadow: 0 2px 12px rgba(0, 0, 0, 0.16);
+  border-radius: 8px;
   font-size: 13px; line-height: 1.4;
 }
 html[data-theme="dark"] .row-peek { color: var(--text-2); }
 .row-peek .title, .row-peek .wk-name { flex: 1 1 auto; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-.row-peek.wk-row { padding: 5px 10px; font-size: 12.5px; gap: 6px; }
+/* 文件树叶子的延展层与源行同几何（内距/字号/圆角一致），读作同一个 tab 横向拉长而非第二层。 */
+.row-peek.wk-row { padding: 4px 8px; font-size: 13px; gap: 8px; border-radius: 4px; box-shadow: none; }
+.row-peek.open .wk-fic-closed { display: none; }
+.row-peek.open .wk-fic-open { display: inline-flex; color: var(--text); }
 
 /* ============ 主区：顶栏 tab 条 + 三态内容 ============ */
 #chat-area { display: flex; flex-direction: column; }
@@ -3159,6 +3250,7 @@ html[data-theme="dark"] {
 .hb-row:hover { background: var(--hover); }
 .hb-row-ico { display: inline-flex; flex: none; color: var(--ink-3); }
 .hb-row-ico svg { width: 15px; height: 15px; display: block; }
+.hb-row-ico img.app-ico { width: 15px; height: 15px; object-fit: contain; border-radius: 3px; display: block; }
 .hb-name { flex: 1 1 auto; min-width: 0; overflow: hidden; text-overflow: ellipsis; }
 .hb-check { display: inline-flex; flex: none; color: var(--ink); }
 .hb-check svg { width: 16px; height: 16px; display: block; }

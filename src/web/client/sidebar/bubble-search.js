@@ -4,7 +4,7 @@ import { navigate } from '../chat/route.js'
 import { I } from '../core/icons.js'
 import { hashOf, sorted } from '../engine/sessions.js'
 import { bubblePop, overlay, sInput, state } from '../engine/state.js'
-import { esc, isMobile, sessionInWork, sessionProjLabel } from '../core/util.js'
+import { activeWorkLabel, esc, isMobile, sessionInWork, sessionProjLabel } from '../core/util.js'
 import { setPanel, itemHtml } from './recent.js'
 /* @module sidebar/bubble-search.js */
   // ---------- 气泡弹层 ----------
@@ -26,7 +26,7 @@ import { setPanel, itemHtml } from './recent.js'
   function openSearch() {
     overlay.classList.add('show')
     sInput.value = ''
-    sInput.placeholder = state.workProj ? '搜索全部对话与当前项目文件…' : '搜索全部对话…'
+    sInput.placeholder = activeWorkLabel() ? '搜索全部对话与当前项目文件…' : '搜索全部对话…'
     renderSearch()
     // 文件面的数据源是当前项目文件树（wkTree）；未加载则拉一次后重渲
     if (state.workProj && !wkTree) loadProjectTree(state.workProj).then(renderSearch)
@@ -54,7 +54,7 @@ import { setPanel, itemHtml } from './recent.js'
         return `<div class="s-row" data-hash="${esc(hashOf(s))}"><span class="s-ico">${I.msg}</span><span class="st">${esc(s.title)}</span>${prj}</div>`
       })
       .join('')
-    const files = state.workProj ? wkFilePaths(wkTree, '', q) : []
+    const files = activeWorkLabel() ? wkFilePaths(wkTree, '', q) : []
     const filesHtml = files
       .map((p) => `<div class="s-row" data-wkfile="${esc(p)}"><span class="s-ico">${I.dshFile}</span><span class="st">${esc(p)}</span></div>`)
       .join('')
@@ -63,7 +63,7 @@ import { setPanel, itemHtml } from './recent.js'
       (sessHtml ? (hasFiles ? '<div class="s-sec">会话</div>' : '') + sessHtml : '') +
       (hasFiles ? '<div class="s-sec">文件</div>' + filesHtml : '')
     $('search-results').innerHTML =
-      html || `<div class="no-hit">没有匹配的会话${state.workProj ? '或文件' : ''}</div>`
+      html || `<div class="no-hit">没有匹配的会话${activeWorkLabel() ? '或文件' : ''}</div>`
     $('search-results').querySelectorAll('.s-row').forEach((b) =>
       b.addEventListener('click', () => {
         if (b.dataset.wkfile) openWorkFile(b.dataset.wkfile)

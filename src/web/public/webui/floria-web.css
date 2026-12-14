@@ -157,10 +157,13 @@ html[data-theme="dark"] {
 
 .mgr-pane { width: 100%; }
 .mgr-top { display: flex; align-items: center; justify-content: space-between; min-height: 40px; margin-bottom: 28px; }
-.mgr-kind { display: inline-flex; background: var(--active); border-radius: 10px; padding: 3px; gap: 2px; }
+.mgr-kind { position: relative; display: inline-flex; background: var(--active); border-radius: 10px; padding: 3px; gap: 2px; }
+/* 滑动指示器：位置/宽度由 mgr.js 量取按钮几何后写入，跨重渲滑到新位置 */
+.mgr-kind-ind { position: absolute; top: 3px; bottom: 3px; left: 0; width: 0; border-radius: 8px; background: var(--bg); box-shadow: var(--shadow-sm); pointer-events: none; transition: transform 0.2s cubic-bezier(0.25, 0.8, 0.25, 1), width 0.2s cubic-bezier(0.25, 0.8, 0.25, 1); }
+@media (prefers-reduced-motion: reduce) { .mgr-kind-ind { transition: none; } }
 /* 各钮恒 font-weight:600（颜色区分选中），避免 400↔600 切换时 CJK 字宽/字型亚像素变化引起微位移 */
-.mgr-kind-btn { padding: 6px 18px; border-radius: 8px; font-size: 14px; font-weight: 600; color: var(--text-2); transition: background 0.15s, color 0.15s; }
-.mgr-kind-btn.on { background: var(--bg); color: var(--text); box-shadow: var(--shadow-sm); }
+.mgr-kind-btn { position: relative; z-index: 1; padding: 6px 18px; border-radius: 8px; font-size: 14px; font-weight: 600; color: var(--text-2); transition: color 0.2s; }
+.mgr-kind-btn.on { color: var(--text); }
 .mgr-acts { display: flex; gap: 4px; }
 .mgr-act { width: 32px; height: 32px; display: inline-flex; align-items: center; justify-content: center; border-radius: 8px; color: var(--text-2); transition: background 0.15s, color 0.15s; }
 .mgr-act:hover { background: var(--hover); color: var(--text); }

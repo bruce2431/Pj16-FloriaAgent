@@ -9,8 +9,10 @@ import { isTempProjLabel } from '../../core/util.js'
     const i = p.lastIndexOf('/')
     return i < 0 ? p : p.slice(i + 1)
   }
-  function openFileRename(p) {
+  function openFileRename(p, label) {
     if (!p) return
+    const lab = label == null ? state.workProj : label
+    const curWork = lab === state.workProj
     openRenameDialog({
       heading: '重命名',
       placeholder: '输入新名称',
@@ -20,35 +22,37 @@ import { isTempProjLabel } from '../../core/util.js'
         const res = await fetch(apiUrl('/gateway/file/rename'), {
           method: 'POST',
           headers: { 'Content-Type': 'application/json' },
-          body: JSON.stringify({ label: state.workProj, path: p, name }),
+          body: JSON.stringify({ label: lab, path: p, name }),
         })
         const data = await res.json()
         if (!res.ok || !data.ok) throw new Error(data.error || '重命名失败')
-        // 展开态与编辑区都按旧路径记着，须同步搬到新路径（目录改名 = 整棵子树的路径前缀都变）
-        for (const k of [...wkOpen]) {
-          if (k === p) { wkOpen.delete(k); wkOpen.add(data.path) }
-          else if (k.startsWith(p + '/')) { wkOpen.delete(k); wkOpen.add(data.path + k.slice(p.length)) }
+        if (curWork) {
+          // 展开态与编辑区都按旧路径记着，须同步搬到新路径（目录改名 = 整棵子树的路径前缀都变）
+          for (const k of [...wkOpen]) {
+            if (k === p) { wkOpen.delete(k); wkOpen.add(data.path) }
+            else if (k.startsWith(p + '/')) { wkOpen.delete(k); wkOpen.add(data.path + k.slice(p.length)) }
+          }
+          if (state.workFile === p) state.workFile = data.path
+          else if (state.workFile.startsWith(p + '/')) state.workFile = data.path + state.workFile.slice(p.length)
+          saveWork()
+          await loadProjectTree(state.workProj)
+          renderEditor()
+          renderFileSection()
+          applyPanes() // 顶栏文件名 pill 跟着新路径重渲
         }
-        if (state.workFile === p) state.workFile = data.path
-        else if (state.workFile.startsWith(p + '/')) state.workFile = data.path + state.workFile.slice(p.length)
-        saveWork()
-        await loadProjectTree(state.workProj)
-        renderEditor()
-        renderFileSection()
-        applyPanes() // 顶栏文件名 pill 跟着新路径重渲
         toast('已重命名为「' + data.name + '」')
       },
     })
   }
   // 「在资源管理器中打开」（2026-10-24）：网关进程在本机，explorer 打开的就是用户桌面。
   // 文件 = 父目录里选中该文件（/select,）；目录 = 直接打开该目录。请求体与删除同构（label + path）。
-  async function revealWorkEntry(p) {
+  async function revealWorkEntry(p, label) {
     if (!p) return
     try {
       const res = await fetch(apiUrl('/gateway/file/reveal'), {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ label: state.workProj, path: p }),
+        body: JSON.stringify({ label: label == null ? state.workProj : label, path: p }),
       })
       const data = await res.json().catch(() => ({}))
       if (!res.ok || !data.ok) throw new Error(data.error || '打开失败')
@@ -56,60 +60,69 @@ import { isTempProjLabel } from '../../core/util.js'
       toast('打开失败：' + (e.message || e))
     }
   }
-  async function deleteWorkEntry(p) {
+  async function deleteWorkEntry(p, label) {
     if (!p) return
+    const lab = label == null ? state.workProj : label
+    const curWork = lab === state.workProj
     try {
       const res = await fetch(apiUrl('/gateway/file/delete'), {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ label: state.workProj, path: p }),
+        body: JSON.stringify({ label: lab, path: p }),
       })
       const data = await res.json()
       if (!res.ok || !data.ok) throw new Error(data.error || '删除失败')
-      if (state.workFile === p || state.workFile.startsWith(p + '/')) state.workFile = ''
-      for (const k of [...wkOpen]) if (k === p || k.startsWith(p + '/')) wkOpen.delete(k)
-      saveWork()
-      // 增量更新（2026-10-14 待办 12）：后端已确认成功，先就地从内存树摘掉该节点重渲（不闪整树、
-      // 不置加载态），再后台静默对账一次（HTML 比对，内容一致零写 DOM）。不走非静默 loadProjectTree
-      // ——那会把 wkTree 清成「加载中…」整树重建，即用户报的「强制刷新」。
-      wkTreeRemove(p)
-      renderFileSection()
-      renderEditor()
-      applyPanes() // 删掉当前打开的文件 → 文件 tab 退场、下沉格切回聊天/空
+      if (curWork) {
+        if (state.workFile === p || state.workFile.startsWith(p + '/')) state.workFile = ''
+        for (const k of [...wkOpen]) if (k === p || k.startsWith(p + '/')) wkOpen.delete(k)
+        saveWork()
+        // 增量更新（2026-10-14 待办 12）：后端已确认成功，先就地从内存树摘掉该节点重渲（不闪整树、
+        // 不置加载态），再后台静默对账一次（HTML 比对，内容一致零写 DOM）。不走非静默 loadProjectTree
+        // ——那会把 wkTree 清成「加载中…」整树重建，即用户报的「强制刷新」。
+        wkTreeRemove(p)
+        renderFileSection()
+        renderEditor()
+        applyPanes() // 删掉当前打开的文件 → 文件 tab 退场、下沉格切回聊天/空
+        loadProjectTree(state.workProj, true)
+      }
       toast('已移入 ' + data.trash)
-      loadProjectTree(state.workProj, true)
     } catch (e) {
       toast('删除失败：' + (e.message || e))
     }
   }
   // 目录行归档（2026-11-07）：与项目行归档同语义——打成 <项目根>/.achrives/<名>-<ts>.tar.gz，
   // 原目录移入 <项目根>/.trash/。成功后该子树整体离场，打开集与编辑区按「目录删除」同口径清理。
-  async function archiveWorkEntry(p) {
+  async function archiveWorkEntry(p, label) {
     if (!p) return
+    const lab = label == null ? state.workProj : label
+    const curWork = lab === state.workProj
     try {
       toast('正在归档「' + baseOf(p) + '」…')
       const res = await fetch(apiUrl('/gateway/file/archive'), {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ label: state.workProj, path: p }),
+        body: JSON.stringify({ label: lab, path: p }),
       })
       const data = await res.json().catch(() => ({}))
       if (!res.ok || !data.ok) throw new Error(data.error || '归档失败')
-      if (state.workFile === p || state.workFile.startsWith(p + '/')) state.workFile = ''
-      for (const k of [...wkOpen]) if (k === p || k.startsWith(p + '/')) wkOpen.delete(k)
-      saveWork()
-      wkTreeRemove(p)
-      renderFileSection()
-      renderEditor()
-      applyPanes()
+      if (curWork) {
+        if (state.workFile === p || state.workFile.startsWith(p + '/')) state.workFile = ''
+        for (const k of [...wkOpen]) if (k === p || k.startsWith(p + '/')) wkOpen.delete(k)
+        saveWork()
+        wkTreeRemove(p)
+        renderFileSection()
+        renderEditor()
+        applyPanes()
+        loadProjectTree(state.workProj, true)
+      }
       toast('已归档到 ' + data.path + '，原目录移入 ' + data.trash)
-      loadProjectTree(state.workProj, true)
     } catch (e) {
       toast('归档失败：' + (e.message || e))
     }
   }
-  // 文件 / 目录行菜单「项 + 动作」唯一实现（2026-10-25）：侧栏文件树行 `.wk-row` 与 work 顶栏
-  // 文件 pill `[data-wkftab]` 共用本 spec，禁止各写一套菜单。getEntry(el) → { path, dir }。
+  // 文件 / 目录行菜单「项 + 动作」唯一实现（2026-10-25）：侧栏文件树行 `.wk-row`、work 顶栏
+  // 文件 pill `[data-wkftab]` 与摘要「新建文件」行共用本 spec，禁止各写一套菜单。
+  // getEntry(el) → { path, dir, label? }（label 缺省 = 当前 workProj）。
   // 「下载」仅文件出（2026-10-13 待办 1）：目录整棵打包无既有实现，不新造。
   function fileRowMenuSpec(getEntry) {
     const entryOf = (el) => getEntry(el) || {}
@@ -128,12 +141,12 @@ import { isTempProjLabel } from '../../core/util.js'
           : [...head, { a: 'download', icon: I.dshDownload, label: '下载' }, del]
       },
       pick: (a, el) => {
-        const { path } = entryOf(el)
-        if (a === 'reveal') revealWorkEntry(path)
-        else if (a === 'rename') openFileRename(path)
-        else if (a === 'archive') archiveWorkEntry(path)
-        else if (a === 'download') downloadWorkEntry(path)
-        else deleteWorkEntry(path)
+        const { path, label } = entryOf(el)
+        if (a === 'reveal') revealWorkEntry(path, label)
+        else if (a === 'rename') openFileRename(path, label)
+        else if (a === 'archive') archiveWorkEntry(path, label)
+        else if (a === 'download') downloadWorkEntry(path, label)
+        else deleteWorkEntry(path, label)
       },
     }
   }
@@ -270,6 +283,16 @@ import { isTempProjLabel } from '../../core/util.js'
       sel: '.hdr-proj-pop .pk-row',
       key: (el) => el.dataset.pk || null,
       ...projectRowMenuSpec(),
+    })
+    // 摘要面板「新建文件」行：同一套文件行菜单（label = 当前会话所属项目，path = 会话 cwd 相对路径）。
+    registerRowMenu({
+      sel: '#summary-pop .summary-newfile',
+      key: (el) => el.dataset.file || null,
+      ...fileRowMenuSpec((el) => ({
+        path: el.dataset.file || '',
+        dir: false,
+        label: currentProjLabel(),
+      })),
     })
   }
 

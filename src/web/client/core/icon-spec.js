@@ -39,10 +39,16 @@ import { I } from './icons.js'
     if (!label || !cardId) return ''
     return `/preview/${encodeURIComponent(label)}/${encodeURIComponent(cardId)}/`
   }
+  // 插件/技能条目目录（.claude/<plugins|skills>/<key>/）→ 取图前缀（label 空 = 便携根）。
+  function pluginIconBase(kind, key, label) {
+    const dir = `.claude/${kind === 'skill' ? 'skills' : 'plugins'}/${key}/`
+    return `/gateway/file?label=${encodeURIComponent(label || '')}&path=${encodeURIComponent(dir)}`
+  }
 
 export {
   iconBaseFor,
   iconBaseForCardDir,
   iconHtml,
   isIconPath,
+  pluginIconBase,
 }

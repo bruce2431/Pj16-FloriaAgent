@@ -12,6 +12,10 @@ import { refreshCard } from '../engine/registry.js'
   // 结构镜像后端返回：{ plugins:{personal}, skills:{personal} }，每项 {n, d, v, k, en}。
   // 首次进入管理视图 fetch，刷新按钮 force 重新拉取；失败显示错误 + 重试（不回落假数据）。
   let MGR = null
+  // 工作区根清单（不带 label）：@ 搜索、hero 插件行、chip 图标只认全局件，与项目管理视图的 MGR 分离——
+  // 否则进入项目上下文后 MGR 只含项目件，全局技能（如 Dreaming）会被顶掉、搜索不可见。
+  let GLOBAL_MGR = null
+  let GLOBAL_MGR_LOADING = false
   let MGR_LABEL = '' // MGR 当前所属项目（'' = 工作区根）
   let MGR_LOADING = false
   let MGR_ERR = ''
@@ -33,7 +37,17 @@ import { refreshCard } from '../engine/registry.js'
         if (!data || !Array.isArray(data.plugins) || !Array.isArray(data.skills)) {
           throw new Error((data && data.error) || 'bad response')
         }
-        MGR = { workspace: '', label, plugins: { personal: data.plugins }, skills: { personal: data.skills } }
+        const personal = (arr) => ({ personal: Array.isArray(arr) ? arr : [] })
+        MGR = {
+          workspace: '',
+          label,
+          plugins: { personal: data.plugins },
+          skills: { personal: data.skills },
+          agents: personal(data.agents),
+          commands: personal(data.commands),
+          hooks: personal(data.hooks),
+          mcp: personal(data.mcp),
+        }
       } else {
         if (!data || !data.plugins || !data.skills) throw new Error(data.error || 'bad response')
         MGR = data
@@ -46,17 +60,25 @@ import { refreshCard } from '../engine/registry.js'
     }
     return MGR
   }
-  // 项目级技能清单（GET /gateway/plugins?label=<项目>）：项目根 .claude/skills/*/SKILL.md 的 frontmatter，
-  // 返回 [{n, d, inst}]。与 MGR（便携根清单）分离——按项目 label 各自缓存，切项目不串。
-  async function loadProjectSkills(label) {
-    if (!label) return []
-    const res = await fetch(apiUrl('/gateway/plugins?label=' + encodeURIComponent(label)))
-    const data = await res.json()
-    if (!data || !Array.isArray(data.skills)) throw new Error((data && data.error) || 'bad response')
-    return data.skills
+  // 工作区根清单：始终不带 label，一次拉取进程内复用（force 重取）。失败记空表，下次重试。
+  async function loadGlobalMgrData(force) {
+    if (GLOBAL_MGR && !force) return GLOBAL_MGR
+    if (GLOBAL_MGR_LOADING) return GLOBAL_MGR
+    if (needToken()) return null // token 门锁定态：hideGate 后补拉
+    GLOBAL_MGR_LOADING = true
+    try {
+      const res = await fetch(apiUrl('/gateway/plugins'))
+      const data = await res.json()
+      if (!data || !data.plugins || !data.skills) throw new Error((data && data.error) || 'bad response')
+      GLOBAL_MGR = data
+    } catch {
+      // 保持 null；调用方按空表渲染，下次打开工具栏再试
+    } finally {
+      GLOBAL_MGR_LOADING = false
+    }
+    return GLOBAL_MGR
   }
-  // 项目插件清单（work 插件 tab）：与技能同一个端点，一次返回 {plugins, skills}（均只含已安装个人项）。
-  // 不做模块内缓存——work tab 每次项目切换由 work-plugins 自行持有并刷新（启停后要拿服务端真值）。
+  // 项目插件/技能清单（work 插件 tab 直用，不缓存——启停后要拿服务端真值）。
   async function loadProjectPlugins(label) {
     if (!label) return { plugins: [], skills: [] }
     const res = await fetch(apiUrl('/gateway/plugins?label=' + encodeURIComponent(label)))
@@ -66,24 +88,25 @@ import { refreshCard } from '../engine/registry.js'
     }
     return { plugins: data.plugins, skills: data.skills }
   }
-  // 项目技能按 label 的进程内缓存（+ 工具栏与 @ 搜索共用一份）：{list, loaded, loading, err}。
-  // ensureProjectSkills 同一 label 只发一次请求（在途期间复用同一 Promise），失败记 err 并在下次调用时重试。
-  const PROJ_SKILLS = new Map()
-  function projSkillsOf(label) {
-    if (!label) return { list: [], loaded: true, loading: false, err: '' }
-    let r = PROJ_SKILLS.get(label)
-    if (!r) { r = { list: [], loaded: false, loading: false, err: '' }; PROJ_SKILLS.set(label, r) }
+  // 项目插件/技能按 label 的进程内缓存（@ 搜索、+ 工具栏、hero 行、摘要共用一份）：
+  // {plugins, skills, loaded, loading, err}。一次请求同时填两类，避免同端点重复拉取。
+  const PROJ_CATALOG = new Map()
+  function projCatalogOf(label) {
+    if (!label) return { plugins: [], skills: [], loaded: true, loading: false, err: '' }
+    let r = PROJ_CATALOG.get(label)
+    if (!r) { r = { plugins: [], skills: [], loaded: false, loading: false, err: '' }; PROJ_CATALOG.set(label, r) }
     return r
   }
-  function ensureProjectSkills(label) {
-    const r = projSkillsOf(label)
-    if (!label || r.loaded || r.loading) return Promise.resolve(r.list)
+  // 同一 label 只发一次请求（在途期间复用同一 Promise），失败记 err 并在下次调用时重试。
+  function ensureProjectCatalog(label) {
+    const r = projCatalogOf(label)
+    if (!label || r.loaded || r.loading) return Promise.resolve(r)
     r.loading = true
     r.err = ''
-    return loadProjectSkills(label)
-      .then((list) => { r.list = list; r.loaded = true; return r.list })
-      .catch((e) => { r.err = (e && e.message) || String(e); return r.list })
-      .then((list) => { r.loading = false; return list })
+    return loadProjectPlugins(label)
+      .then((data) => { r.plugins = data.plugins; r.skills = data.skills; r.loaded = true })
+      .catch((e) => { r.err = (e && e.message) || String(e) })
+      .then(() => { r.loading = false; return r })
   }
   // 模型配置数据源（/gateway/models：便携根 settings.json 的 model + 模型类环境变量；只读展示）
   let MODELS = null
@@ -169,16 +192,17 @@ import { refreshCard } from '../engine/registry.js'
 
 export {
   MGR,
+  GLOBAL_MGR,
   MGR_ERR,
   MGR_LOADING,
   MODELS,
   MODELS_ERR,
   MODELS_LOADING,
+  loadGlobalMgrData,
   loadMgrData,
-  ensureProjectSkills,
+  ensureProjectCatalog,
   loadModelsData,
   loadProjectPlugins,
-  loadProjectSkills,
   modelProviderOf,
-  projSkillsOf,
+  projCatalogOf,
 }

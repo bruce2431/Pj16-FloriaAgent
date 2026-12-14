@@ -6,10 +6,21 @@ import { findSession } from '../../engine/sessions.js'
 import { live, messagesEl } from '../../engine/state.js'
 import { toolMeta, toolLine, askLineHtml, groupTools, liveFoldBody, vacuumOf } from '../messages.js'
 import { isContinuationMsg, isRealUser, isEndStop, whoHtml, userBodyHtml, userImgsHtml, fmtDur, processTextHtml } from './msg-actions.js'
-import { renderChangeCardHtml } from './change-card.js'
 import { usageButtonHtml, fmtClock, ICON_COPY } from './usage.js'
 import { CHEV } from './icons.js'
 /* @module chat/messages/renderer.js */
+  // 终端块（!bash 命令输出）：命令回显 + 等宽深色输出区，stderr 红色。数据由 conversationDisplay
+  // 投影为 role:'system' + terminal（非用户发言，不进回合切段/计时）。
+  function terminalHtml(t, key) {
+    const cmd = t && typeof t.input === 'string' && t.input ? `<div class="term-cmd"><span class="term-prompt">$</span>${esc(t.input)}</div>` : ''
+    const out = t && typeof t.stdout === 'string' ? t.stdout.replace(/\n$/, '') : ''
+    const err = t && typeof t.stderr === 'string' ? t.stderr.replace(/\n$/, '') : ''
+    const outHtml = out ? `<pre class="term-out">${esc(out)}</pre>` : ''
+    const errHtml = err.trim() ? `<pre class="term-out term-err">${esc(err)}</pre>` : ''
+    const empty = !out && !err.trim() ? '<div class="term-empty">（无输出）</div>' : ''
+    return `<div class="msg terminal" data-m="${key}" data-t="term"><div class="term-card">${cmd}${outHtml}${errHtml}${empty}</div></div>`
+  }
+
   function thinkRowHtml(text, running) {
     const t = String(text || '')
     if (!t.trim()) return ''
@@ -120,7 +131,6 @@ import { CHEV } from './icons.js'
         for (const it of s.items) if (it.kind !== 'reply') nFold++
         if (nFold) lastNode = { key: s.key, type: 'f' }
         for (const it of s.items) if (it.kind === 'reply') lastNode = { key: s.key, type: 'a' }
-        if (s.changes && s.changes.size) lastNode = { key: s.key, type: 'c' }
         return
       }
       // 旁白 text 原位回填（与其后的动作交错，不再统一沉到段尾）；正式回复（end_turn）已在切段时
@@ -215,12 +225,6 @@ import { CHEV } from './icons.js'
         segHtml += p.html
         lastNode = { key: s.key, type: p.type }
       }
-
-      // 段末文件变更汇总卡片（回合内 Edit/Write 的真实增删行数）
-      if (s.changes && s.changes.size) {
-        segHtml += renderChangeCardHtml(s.changes, s.key)
-        lastNode = { key: s.key, type: 'c' }
-      }
       html += segHtml
       lastSegInfo = { key: s.key, html: segHtml, prev: segPrev, processing }
     }
@@ -238,6 +242,12 @@ import { CHEV } from './icons.js'
       if (m.role === 'system') {
         // 无发布者的系统提示：中断当前段并居中展示
         closeSeg(false)
+        // 终端输出（!bash）：独立终端块，不套系统提示胶囊
+        if (m.terminal) {
+          html += terminalHtml(m.terminal, i)
+          lastNode = { key: i, type: 'term' }
+          continue
+        }
         const txt = m.blocks.filter((b) => b.kind === 'text').map((b) => b.text).join('\n').trim()
         html += `<div class="msg system" data-m="s${i}" data-t="s">${esc(txt || '系统消息')}</div>`
         lastNode = { key: 's' + i, type: 's' }

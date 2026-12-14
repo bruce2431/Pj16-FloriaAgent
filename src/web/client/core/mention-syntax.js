@@ -312,11 +312,41 @@ import { esc } from './util.js'
         return body ? anchor + '\n\n' + quoteBlockMarkdown(body) : anchor
       })
   }
+  // 路径换算唯一实现（2026-12-14）：joinFsPath = 基址 + 相对路径拼接并折叠 . / ..（保留盘符）；
+  // relPathBetween = 目标相对基址的 ../ 形态（跨盘符原样返回绝对路径）。mention-nav / send 共用。
+  function joinFsPath(base, rel) {
+    const b = String(base || '').replace(/\\/g, '/').replace(/\/+$/, '')
+    const r = String(rel || '').replace(/\\/g, '/').replace(/^\/+/, '')
+    if (/^[A-Za-z]:\//.test(r) || r.startsWith('/')) return r
+    const combined = b ? b + '/' + r : r
+    const m = /^([A-Za-z]:)\//.exec(combined)
+    const rest = combined.slice(m ? m[0].length : (combined.startsWith('/') ? 1 : 0))
+    const segs = []
+    for (const seg of rest.split('/')) {
+      if (!seg || seg === '.') continue
+      if (seg === '..') { if (segs.length) segs.pop(); continue }
+      segs.push(seg)
+    }
+    return (m ? m[1] + '/' : '/') + segs.join('/')
+  }
+
+  function relPathBetween(fromDir, toPath) {
+    const seg = (p) => String(p).replace(/\\/g, '/').split('/').filter((s) => s.length > 0)
+    const a = seg(fromDir)
+    const b = seg(toPath)
+    if (a[0] && b[0] && /^[a-z]:$/i.test(a[0]) && /^[a-z]:$/i.test(b[0]) && a[0].toLowerCase() !== b[0].toLowerCase()) return String(toPath)
+    let i = 0
+    while (i < a.length && i < b.length && a[i].toLowerCase() === b[i].toLowerCase()) i++
+    return '../'.repeat(Math.max(0, a.length - i)) + b.slice(i).join('/')
+  }
+
   // 底栏 doc 存折叠形态；发送时展开。setText 保持原样（新格式无需块→折叠改写）。
   function foldQuoteBodies(text) { return String(text == null ? '' : text) }
 
 export {
   MENTION_SESSION_ICON,
+  joinFsPath,
+  relPathBetween,
   REF_SCHEME,
   collapse,
   dirLink,

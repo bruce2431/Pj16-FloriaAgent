@@ -10,6 +10,7 @@ import { apiUrl } from '../engine/gateway.js'
 import { live, state } from '../engine/state.js'
 import { findSession } from '../engine/sessions.js'
 import { isGlobalLabel } from '../engine/ext-runtime.js'
+import { activeWorkLabel } from '../../core/util.js'
 /* @module feature/side-browser/side-browser-host.js */
 
   // 起始页磁贴 = 本项目每个 preview 卡各一项（名称取 card.json title，URL 各自独立），
@@ -35,29 +36,36 @@ import { isGlobalLabel } from '../engine/ext-runtime.js'
     return fetch(apiUrl(`/gateway/preview-cards?label=${encodeURIComponent(label)}`))
       .then((r) => (r.ok ? r.json() : null))
       .then((d) => {
-        const links = []
         const cards = Array.isArray(d && d.previewCards) ? d.previewCards : []
-        for (let i = 0; i < cards.length; i++) {
-          const c = cards[i]
-          if (!c || c.enabled === false || typeof c.id !== 'string' || !c.id) continue
-          const title = typeof c.title === 'string' && c.title ? c.title : c.id
-          const entry = typeof c.entry === 'string' && c.entry ? c.entry : 'index.html'
-          const base = c.backend === true
-            ? '/backend/' + encodeURIComponent(label) + '/' + encodeURIComponent(c.id) + '/'
-            : '/preview/' + encodeURIComponent(label) + '/' + encodeURIComponent(c.id) + '/'
-          links.push({
-            name: title,
-            url: base + cardEntryPath(entry),
-            mark: title.slice(0, 1).toUpperCase(),
-            color: TILE_COLORS[i % TILE_COLORS.length],
-            // 每个项目都有自己的网址：后端卡取后端名（回退标题），静态卡用项目 label。
-            localName: c.backend === true ? String(c.backendName || title) : label,
-          })
-        }
         const hasIndex = !!(d && d.hasIndex && d.indexEnabled !== false)
         // 项目级 backend（Pj15 类纯服务器项目可能无 index.html）：命中即给「<项目名>」入口，
-        // 否则有静态单页时给 index.html。探测在项目无后端时只是快速 404。
-        return detectProjectBackend(label).then((backendName) => {
+        // 否则有静态单页时给 index.html。新网关在 preview-cards 里直接下发 hasBackend，
+        // 旧网关才回退 /gateway/backend 探测（免多余拉起/竞态）。
+        const backendReady = d && typeof d.hasBackend === 'boolean'
+          ? Promise.resolve(d.hasBackend ? String(d.backendName || '') || label : '')
+          : detectProjectBackend(label)
+        return backendReady.then((backendName) => {
+          // 项目级 backend 存在时，全部卡都归后端卡（卡内 api/* 只有 /backend/ 代理链能提供，
+          // 静态 /preview/ 会 404）；卡级 backend 声明仍独立生效。
+          const links = []
+          for (let i = 0; i < cards.length; i++) {
+            const c = cards[i]
+            if (!c || c.enabled === false || typeof c.id !== 'string' || !c.id) continue
+            const title = typeof c.title === 'string' && c.title ? c.title : c.id
+            const entry = typeof c.entry === 'string' && c.entry ? c.entry : 'index.html'
+            const useBackend = c.backend === true || !!backendName
+            const base = useBackend
+              ? '/backend/' + encodeURIComponent(label) + '/' + encodeURIComponent(c.id) + '/'
+              : '/preview/' + encodeURIComponent(label) + '/' + encodeURIComponent(c.id) + '/'
+            links.push({
+              name: title,
+              url: base + cardEntryPath(entry),
+              mark: title.slice(0, 1).toUpperCase(),
+              color: TILE_COLORS[i % TILE_COLORS.length],
+              // 每个项目都有自己的网址：后端卡取后端名（回退标题），静态卡用项目 label。
+              localName: useBackend ? String(c.backendName || backendName || title) : label,
+            })
+          }
           // 项目已有预览卡时不再追加项目级 backend 入口（卡本身可直达后端，避免重复磁贴）；
           // 无卡的项目（纯后端）才补一个「<项目 label>」入口。
           if (backendName && !links.length) {
@@ -87,13 +95,21 @@ import { isGlobalLabel } from '../engine/ext-runtime.js'
       })
   }
 
+  // 摘要「网页」组数据源：当前项目预览页（同起始页磁贴口径，命中 15s 缓存）。
+  function projectPreviewLinks(label) {
+    if (!label || isGlobalLabel(label)) return Promise.resolve([])
+    const hit = previewLinksCache.get(label)
+    if (hit && Date.now() - hit.at < PREVIEW_LINKS_TTL) return Promise.resolve(hit.links)
+    return fetchPreviewLinks(label)
+  }
+
   const FILES_LINK = { name: '文件', page: 'files', path: '', mark: 'F', color: '#6b7280' }
 
   function homeLinks() {
     const links = [FILES_LINK]
     // 起始页磁贴跟随项目选择器；项目选择器为「全局（默认）」时回退到当前会话所属项目。
     // 仅当会话本身也属全局（sessionProject 为空）时才只留「文件」。
-    const label = state.workProj || state.sessionProject || ''
+    const label = activeWorkLabel()
     if (!label || isGlobalLabel(label)) return links
     const hit = previewLinksCache.get(label)
     if (hit && Date.now() - hit.at < PREVIEW_LINKS_TTL) return links.concat(hit.links)
@@ -102,6 +118,79 @@ import { isGlobalLabel } from '../engine/ext-runtime.js'
 
   const SIDE_BROWSER_INSTANCE = 'floria-side-browser'
   let sideBrowserCtl = null
+
+  // 侧栏预览帧登记表（frame → {label, scope}）：卡→卡切换消息的来源门禁。
+  const sideBrowserFrames = new Map()
+  // 待投递的卡初始化：目标帧 mount 后挂 load 监听，文档就绪再发 floria-wk-card-init。
+  let pendingCardInit = null
+
+  function sideBrowserFrameBySource(src) {
+    if (!src) return null
+    for (const [frame, info] of sideBrowserFrames) {
+      if (frame.contentWindow === src) return { ...info, frame }
+    }
+    return null
+  }
+
+  // 预览帧桥（rail-ext / quote 等）：侧栏浏览器当前活动帧与帧归属 label（旧 .preview-frame 链的迁移口）。
+  function activeSideBrowserFrame() {
+    try {
+      return sideBrowserCtl && typeof sideBrowserCtl.activeFrame === 'function' ? sideBrowserCtl.activeFrame() : null
+    } catch {
+      return null
+    }
+  }
+  function sideBrowserFrameLabel(frame) {
+    const info = frame ? sideBrowserFrames.get(frame) : null
+    return info ? info.label || '' : ''
+  }
+
+  // 解析同 label 目标卡的入口 URL：与起始页磁贴同一归一规则（项目级 backend 优先）。
+  async function resolveCardNav(label, card) {
+    try {
+      const r = await fetch(apiUrl(`/gateway/preview-cards?label=${encodeURIComponent(label)}`))
+      const d = r.ok ? await r.json() : null
+      const cards = Array.isArray(d && d.previewCards) ? d.previewCards : []
+      const hit = cards.find((c) => c && c.id === card && c.enabled !== false)
+      if (!hit) return null
+      const backendName = d && typeof d.hasBackend === 'boolean'
+        ? (d.hasBackend ? String(d.backendName || '') : '')
+        : await detectProjectBackend(label)
+      const useBackend = hit.backend === true || !!backendName
+      const entry = typeof hit.entry === 'string' && hit.entry ? hit.entry : 'index.html'
+      const title = typeof hit.title === 'string' && hit.title ? hit.title : card
+      const base = useBackend
+        ? '/backend/' + encodeURIComponent(label) + '/' + encodeURIComponent(card) + '/'
+        : '/preview/' + encodeURIComponent(label) + '/' + encodeURIComponent(card) + '/'
+      return {
+        url: base + cardEntryPath(entry),
+        localName: useBackend ? String(hit.backendName || backendName || title) : label,
+      }
+    } catch {
+      return null
+    }
+  }
+
+  // 卡→卡切换（如 PDF 卡编译失败 → 编译日志卡）：只认已注册预览帧的来源，按当前浏览器标签导航，
+  // 目标帧 load 后投 floria-wk-card-init。卡 id 走白名单校验，payload 原样转交。
+  function handleCardSwitch(e) {
+    const d = e.data
+    if (!d || typeof d !== 'object' || d.type !== 'floria-wk-card-switch') return
+    const src = sideBrowserFrameBySource(e.source)
+    if (!src || !src.label) return
+    const card = typeof d.card === 'string' ? d.card.trim() : ''
+    if (!/^[a-zA-Z0-9_-]{1,32}$/.test(card)) return
+    resolveCardNav(src.label, card).then((nav) => {
+      if (!nav || !sideBrowserCtl) return
+      if (pendingCardInit) clearTimeout(pendingCardInit.timer)
+      const payload = d.payload && typeof d.payload === 'object' ? d.payload : null
+      pendingCardInit = {
+        label: src.label, url: new URL(nav.url, location.href).href, card, payload,
+        timer: setTimeout(() => { pendingCardInit = null }, 8000),
+      }
+      sideBrowserCtl.navigateInternal(nav.url, nav.localName)
+    })
+  }
 
   function sideBrowserBox() {
     return document.getElementById('side-browser')
@@ -148,6 +237,30 @@ import { isGlobalLabel } from '../engine/ext-runtime.js'
       configUrl: '/browser/Config/tabs.json',
       getHomeLinks: homeLinks,
       onChange: syncBrowserButton,
+      // 自动注册：组件为 /preview/<label>/、/backend/<label>/ web 帧上报 mount/unmount/active，
+      // 这里把帧挂进卡片总线——预览卡（floria-pv）的 broadcast 与 src-open 才能经同一总线到达。
+      onFrameMount: (frame, info) => {
+        if (!frame || !info || !info.label) return
+        sideBrowserFrames.set(frame, { label: info.label, scope: info.scope })
+        const kind = info.scope === 'backend' ? 'backend' : 'preview'
+        const key = cardBus.registerFrame({ kind, label: info.label, el: frame })
+        if (key) cardBus.setFrameActive(key, frame.__sbActive !== false)
+        const p = pendingCardInit
+        if (p && p.label === info.label && p.url === info.url) {
+          clearTimeout(p.timer)
+          pendingCardInit = null
+          frame.addEventListener('load', () => {
+            try { frame.contentWindow.postMessage({ type: 'floria-wk-card-init', card: p.card, payload: p.payload }, '*') } catch { /* 帧已离场 */ }
+          }, { once: true })
+        }
+      },
+      onFrameUnmount: (frame) => {
+        sideBrowserFrames.delete(frame)
+        if (frame && frame.__cardKey) cardBus.unregisterFrame(frame.__cardKey)
+      },
+      onFrameActive: (frame, on) => {
+        if (frame && frame.__cardKey) cardBus.setFrameActive(frame.__cardKey, on)
+      },
     })
     const invoke = (cmd) => (args) => sideBrowserCtl.dispatch(cmd, args).then((r) => {
       if (r && r.ok === false) throw new Error(r.error || '命令失败')
@@ -165,10 +278,17 @@ import { isGlobalLabel } from '../engine/ext-runtime.js'
         forward: invoke('forward'),
         reload: invoke('reload'),
         close: invoke('close'),
-        state: () => sideBrowserCtl.state(),
+        // state 附带 cardFrames = 总线里本浏览器注册的 preview/backend 帧（label/ready/cmds），
+        // 供 CardCall 观测「自动注册是否生效」。
+        state: () => {
+          const s = sideBrowserCtl.state()
+          s.cardFrames = cardBus.listCaps().filter((c) => c.kind === 'preview' || c.kind === 'backend')
+          return s
+        },
         locate: () => sideBrowserCtl.locate(),
       },
     })
+    window.addEventListener('message', handleCardSwitch)
     const btn = document.getElementById('browser-btn')
     if (btn) {
       btn.innerHTML = sideBrowserApi.PANEL_LEFT
@@ -181,7 +301,11 @@ import { isGlobalLabel } from '../engine/ext-runtime.js'
   }
 
 export {
+  activeSideBrowserFrame,
   initSideBrowser,
+  projectPreviewLinks,
   refreshSideBrowserHome,
+  sideBrowserFrameBySource,
+  sideBrowserFrameLabel,
   syncSideBrowserScope,
 }

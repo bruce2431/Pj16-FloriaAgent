@@ -40,6 +40,11 @@ import { ALL, state } from './ui-state.js'
   // 优先；未选则回退当前项目 state.workProj（侧栏项目选择器的筛选目标）。所有建会话/上传的
   // 落项目判定都读本函数。临时项目例外：返回空串（= 全局根），否则新会话带临时项目 label，
   // 会从「展示全局会话」的列表里消失。
+  // 当前项目口径唯一真源：显式工作项目优先，未绑槽时回退当前路由会话所属项目。
+  function activeWorkLabel() {
+    return state.workProj || state.sessionProject || ''
+  }
+
   function newSessionProject() {
     const label = state.newProject != null ? state.newProject : state.workProj
     if (!label) return null
@@ -72,6 +77,7 @@ import { ALL, state } from './ui-state.js'
   // 纯触屏判定（isTouch）见 core/device.js：iOS 弹键盘时不得程序化聚焦输入框。
 
 export {
+  activeWorkLabel,
   esc,
   isMobile,
   isTempProjLabel,

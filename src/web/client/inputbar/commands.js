@@ -13,7 +13,7 @@ import { MENTION_PLUGIN_ICON, MENTION_SESSION_ICON, MENTION_SKILL_ICON, MENTION_
 import { MODEL_CUR, closeModelPop } from './model-select.js'
 import { syncGwSend } from './send.js'
 import { renderTaskDock } from '../chat/task-dock.js'
-import { ensureProjectSkills, loadMgrData, MODELS } from '../sidebar/mgr-data.js'
+import { ensureProjectCatalog, loadGlobalMgrData, MODELS } from '../sidebar/mgr-data.js'
 import { cmdEntries, cmdViewKey, groupOf, pickProgressRenders, projTag } from './toolbar/entries.js'
 import { ensureProjectElements } from './toolbar/elements.js'
 import { pickEnter, pickLabel, refreshPick } from './toolbar/pick.js'
@@ -170,10 +170,10 @@ import { selectProject, setCurrentProject } from '../sidebar/work.js'
     // 与旧搜索框同一处置——用户自己点输入框唤起）。@ 唤起时光标本就在底栏，不重复聚焦。
     if (fresh && !isTouch()) composerFocus()
     if (fresh) {
-      // 首次打开确保技能清单/目录层已加载（异步），加载完用当前状态重渲
-      loadMgrData().then(() => { if (cmd.open) renderCmdPop() }).catch(() => {})
-      // 当前项目自己的技能（按 label 缓存，同一项目只拉一次）：落地后重渲技能组。
-      ensureProjectSkills(pickHome()).then(() => { if (cmd.open) renderCmdPop() }).catch(() => {})
+      // 首次打开确保全局技能/插件清单与目录层已加载（异步），加载完用当前状态重渲
+      loadGlobalMgrData().then(() => { if (cmd.open) renderCmdPop() }).catch(() => {})
+      // 当前项目自己的插件/技能（按 label 缓存，同一项目只拉一次）：落地后重渲技能组。
+      ensureProjectCatalog(pickHome()).then(() => { if (cmd.open) renderCmdPop() }).catch(() => {})
       // 预览页声明的元素（同按上下文缓存）：落地后首屏决定是否出现「元素」入口。
       ensureProjectElements(pickHome()).then(() => { if (cmd.open) renderCmdPop() }).catch(() => {})
       refreshPick(() => { if (cmd.open && pickProgressRenders()) renderCmdPop() })
@@ -200,6 +200,23 @@ import { selectProject, setCurrentProject } from '../sidebar/work.js'
     resetMention()
     const rm = $('risk-modal')
     if (!rm.hidden) closeRiskModal()
+  }
+  // 行图标唯一判据：按 kind 取内置字形；插件/技能优先用条目自声明图标（与管理列表同源）。
+  function rowIcon(it) {
+    switch (it.kind) {
+      case 'entry': return it.icon
+      case 'element': return I[it.el.icon] || I.chip
+      case 'back': case 'pathup': return MENTION_UP_ICON
+      case 'attref': return it.attKind === 'img' ? I.dshImage : I.dshPaperclip
+      case 'imgpick': return I.dshImage
+      case 'filepick': return I.dshPaperclip
+      case 'plugin': return mentionIconHtml('plugin', it.name) || MENTION_PLUGIN_ICON
+      case 'skill': return mentionIconHtml('skill', it.name) || MENTION_SKILL_ICON
+      case 'session': return MENTION_SESSION_ICON
+      case 'path': return mentionChipIcon('path', it.ptype, it.path)
+      case 'pathwait': return mentionChipIcon('path', 'file', '')
+      default: return CMD_ICON[it.name] || I.dshPlus
+    }
   }
   function renderCmdPop() {
     if (!cmd.open) return
@@ -238,9 +255,7 @@ import { selectProject, setCurrentProject } from '../sidebar/work.js'
         const gh = flat || it.kind === 'back' || grp === lastGrp ? '' : `<div class="grp">${esc(grp)}</div>`
         if (it.kind !== 'back') lastGrp = grp
         const on = i === cmd.active ? ' rowActive' : ''
-        // 插件/技能行：条目自声明图标优先（与管理列表同源），未声明回落通用字形。
-        const customIco = it.kind === 'plugin' || it.kind === 'skill' ? mentionIconHtml(it.kind, it.name) : ''
-        const ico = it.kind === 'entry' ? it.icon : it.kind === 'element' ? (I[it.el.icon] || I.chip) : it.kind === 'back' ? MENTION_UP_ICON :it.kind === 'attref' ? (it.attKind === 'img' ? I.dshImage : I.dshPaperclip) : it.kind === 'imgpick' ? I.dshImage : it.kind === 'filepick' ? I.dshPaperclip : it.kind === 'plugin' ? (customIco || MENTION_PLUGIN_ICON) : it.kind === 'skill' ? (customIco || MENTION_SKILL_ICON) : it.kind === 'session' ? MENTION_SESSION_ICON : it.kind === 'pathup' ? MENTION_UP_ICON : it.kind === 'path' ? mentionChipIcon('path', it.ptype, it.path) : it.kind === 'pathwait' ? mentionChipIcon('path', 'file', '') : (CMD_ICON[it.name] || I.dshPlus)
+        const ico = rowIcon(it)
         const label = it.kind === 'cmd' ? `/${it.name}` : it.name
         const detail = it.kind === 'path' ? it.path : it.desc
         const tag = it.proj ? `<span class="projTag">${esc(projTag(it.proj))}</span>` : ''

@@ -6,7 +6,7 @@
 //     直接决定 work 右栏工具栏的预览页签与「打开工具栏即拉起哪些卡服务器」。
 // 无公开市场：只列已安装项。
 
-import { iconBaseForCardDir, iconHtml } from '../../core/icon-spec.js'
+import { iconBaseForCardDir, iconHtml, pluginIconBase } from '../../core/icon-spec.js'
 import { MgrUI } from '../../core/mgr-ui.js'
 import { toast } from '../../core/util.js'
 import { apiUrl } from '../../engine/gateway.js'
@@ -201,8 +201,7 @@ import { cachedRepoVersion, ensureRepoVersion, fillVersionRow, renderRepoIntro, 
   // 条目自声明图标（与 chip/工具栏同判据）：项目根目录取图。
   function wplIcon(kind, x) {
     if (!x || !x.icon) return ''
-    const dir = `.claude/${kind === 'skills' ? 'skills' : 'plugins'}/${x.k || x.n}/`
-    return iconHtml(x.icon, `/gateway/file?label=${encodeURIComponent(WPL_LABEL)}&path=${encodeURIComponent(dir)}`)
+    return iconHtml(x.icon, pluginIconBase(kind === 'skills' ? 'skill' : 'plugin', x.k || x.n, WPL_LABEL))
   }
   // 插件/技能行：{n 名称, d 描述, v 版本, k 目录名, en 启用态}（后端读取，恒可启停）
   function wplItem(x) {

@@ -26,6 +26,10 @@ import { popLayer } from '../../core/pop-layer.js'
   function wkEdSetErrMarks(path, marks) {
     wkEdErrMarkStore = { path: path || '', marks: Array.isArray(marks) ? marks : [] }
     wkEdApplyErrMarks(wkEdErrMarkStore.path === state.workFile ? wkEdErrMarkStore.marks : [])
+    // 跨文件跳转时文档切换与标记落地可能同一拍竞争：下一帧按 store 再回填一次（幂等，文档已换完才生效）。
+    requestAnimationFrame(() => {
+      if (wkEdErrMarkStore.path && wkEdErrMarkStore.path === state.workFile) wkEdApplyErrMarks(wkEdErrMarkStore.marks)
+    })
   }
 
   // 顶部「保存态」文本落地（唯一写点）：conflict > saving > dirty > 空。传 (txt, cls) 则原样落。
@@ -476,6 +480,21 @@ import { popLayer } from '../../core/pop-layer.js'
   // 顶栏文件 pill 的多枚开放集由 applyPanes 兜底并入（`wkEnsureFileTab(state.workFile)`），故此处不必另加。
   async function openWorkFile(p) {
     if (!p) return
+    p = String(p).replace(/\\/g, '/')
+    // 绑定项目：进入项目会话后直接开文件时 workProj 可能仍为空（历史槽未切）——按路径项目目录前缀
+    // 或 sessionProject 先切槽（不导航），并剥掉路径上的项目前缀，保证 file-open 广播与卡片事件门禁
+    // 用到正确 workProj。
+    let bindLabel = ''
+    const slash = p.indexOf('/')
+    if (slash > 0) {
+      const head = p.slice(0, slash)
+      if ((state.projects || []).some((x) => x && x.label === head)) bindLabel = head
+    }
+    if (!bindLabel && !state.workProj) bindLabel = state.sessionProject || ''
+    if (bindLabel && bindLabel !== state.workProj) {
+      await selectProject(bindLabel, { navigate: false })
+      if (p.startsWith(bindLabel + '/')) p = p.slice(bindLabel.length + 1)
+    }
     // 目标就是已打开的那篇：零操作（不重读盘 = 编辑区不滚回顶部，不重建文档 = 未保存编辑不丢），
     // 也不再广播 file-open（预览卡会按同一路径再走一遍打开链）。仅当人不在文件页时切回文件页。
     if (p === state.workFile && wkEdFile === p && wkEdProj === state.workProj) {

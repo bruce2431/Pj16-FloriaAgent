@@ -156,9 +156,10 @@
   // 导航到带 token 的 URL 由浏览器原生下载管理器接收——不经 blob，任意大小都不占前端内存；
   // attachment 头也让 PDF 等内联类型只下载不预览（旧 blob 方案的「点下载变预览」由此消失）。
   // 先 HEAD 取 Content-Length，超过 WK_DL_CONFIRM_BYTES 弹确认栏。目录不出此项。
-  async function downloadWorkEntry(p) {
+  async function downloadWorkEntry(p, label) {
     if (!p) return
-    const u = fileUrl(p) + '&dl=1'
+    const lab = label == null ? state.workProj : label
+    const u = apiUrl(`/gateway/file?label=${encodeURIComponent(lab)}&path=${encodeURIComponent(p)}`) + '&dl=1'
     try {
       const head = await fetch(u, { method: 'HEAD' })
       if (!head.ok) {

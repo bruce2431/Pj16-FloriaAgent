@@ -1,4 +1,5 @@
 // 事件绑定（mountWork）与启动一次（initWork）。（符号经单 IIFE 共享作用域可见）
+import { activeWorkLabel } from '../../core/util.js'
 /* @module sidebar/work/work-mount.js */
   // ---------- 事件 ----------
   function mountWork() {
@@ -12,6 +13,9 @@
     cardBus.setSourceMarker({
       mark: async (p, marks) => {
         if (!marks.length) { wkEdSetErrMarks('', []); return }
+        // 先存 store（pending）：当前在别的文件时旧文档不清、不标；openWorkFile 换完文档后 renderEdBody
+        // 按 store 自动回填，跨文件跳转标红不丢。
+        wkEdSetErrMarks(p, marks)
         await openWorkFile(p)
         wkEdSetErrMarks(p, marks)
         wkEdScrollToLine(marks[0].l0)
@@ -24,6 +28,7 @@
       cmds: ['scroll', 'reveal', 'locate', 'state'],
       handlers: {
         reveal: async (a) => {
+          if (!state.workProj && state.sessionProject) await selectProject(state.sessionProject, { navigate: false })
           if (!state.workProj) throw new Error('没有当前项目')
           const raw = String((a && a.path) || '').replace(/\\/g, '/')
           const pre = state.workProj + '/'
@@ -31,18 +36,19 @@
           return revealWorkDir(path)
         },
         scroll: async (a) => {
-          if (!state.workProj) throw new Error('没有当前项目')
+          const label = activeWorkLabel()
+          if (!label) throw new Error('没有当前项目')
           const raw = String((a && a.path) || '').replace(/\\/g, '/')
           if (!raw) throw new Error('缺少文件路径')
-          const pre = state.workProj + '/'
-          const path = raw.startsWith(pre) ? raw.slice(pre.length) : raw
+          const pre = label + '/'
+          const path = raw === label ? '' : raw.startsWith(pre) ? raw.slice(pre.length) : raw
           const line = Number(a && a.line) || 0
           await openWorkFile(path)
           if (line) wkEdScrollToLine(line)
           return { path, line }
         },
-        locate: () => ({ file: state.workFile || '', project: state.workProj || '' }),
-        state: () => ({ project: state.workProj || '', file: state.workFile || '' }),
+        locate: () => ({ file: state.workFile || '', project: activeWorkLabel() }),
+        state: () => ({ project: activeWorkLabel(), file: state.workFile || '' }),
       },
     })
     registerWorkRows()
@@ -119,9 +125,27 @@
       const d = e.target.closest('[data-wkdir]')
       if (d) {
         const p = d.dataset.wkdir
-        if (wkOpen.has(p)) wkOpen.delete(p)
-        else wkOpen.add(p)
-        renderFileSection()
+        const li = d.closest('.wk-li')
+        if (wkOpen.has(p)) {
+          // 收起：先移除 open 让网格行过渡到 0fr，动画结束后再重渲（顺带释放子树 DOM）。
+          wkOpen.delete(p)
+          if (li && li.classList.contains('open')) {
+            li.classList.remove('open')
+            setTimeout(renderFileSection, 300)
+          } else {
+            renderFileSection()
+          }
+        } else {
+          // 展开：重渲出子树后给该行补一次 0fr→1fr 入场动画。
+          wkOpen.add(p)
+          renderFileSection()
+          const next = [...$('wk-body').querySelectorAll('[data-wkdir]')].find((el) => el.dataset.wkdir === p)
+          const nli = next && next.closest('.wk-li')
+          if (nli) {
+            nli.classList.add('wk-anim')
+            nli.addEventListener('animationend', () => nli.classList.remove('wk-anim'), { once: true })
+          }
+        }
         return
       }
       const f = e.target.closest('[data-wkfile]')
@@ -148,7 +172,9 @@
       if (!row) return
       wkDragPath = row.dataset.wkfile || row.dataset.wkdir
       e.dataTransfer.setData('text/plain', wkDragPath)
-      e.dataTransfer.effectAllowed = 'move'
+      e.dataTransfer.setData('application/x-floria-wktree', JSON.stringify({ path: wkDragPath, dir: row.hasAttribute('data-wkdir') }))
+      // 树内移动用 move、拖到底栏用 copy：copyMove 二者皆可（effectAllowed=move 会让底栏 copy 被浏览器拒收）
+      e.dataTransfer.effectAllowed = 'copyMove'
     })
     body.addEventListener('dragover', (e) => {
       if (!wkDragPath) return

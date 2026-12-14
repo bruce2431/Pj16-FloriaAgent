@@ -12,12 +12,18 @@ import { navigate } from '../../../chat/route.js'
 import { pluginsKind } from './kind-plugins.js'
 import { appsKind } from './kind-apps.js'
 import { modelsKind } from './models-view.js'
+import { agentsKind, commandsKind, hooksKind, mcpKind } from './kind-config.js'
 /* @module views/cards/plugins/plugins-card.js */
 
-  // 顶层四类；插件与技能共用一件（kind 由 state.mgrView.kind 决定）。
+  // 顶层八类；插件与技能共用一件（kind 由 state.mgrView.kind 决定），
+  // 子代理/命令/钩子/MCP 共用只读配置件（kind-config.js）。
   const KINDS = [
     { id: 'plugins', label: '插件', mod: pluginsKind },
     { id: 'skills', label: '技能', mod: pluginsKind },
+    { id: 'agents', label: '子代理', mod: agentsKind },
+    { id: 'commands', label: '命令', mod: commandsKind },
+    { id: 'hooks', label: '钩子', mod: hooksKind },
+    { id: 'mcp', label: 'MCP', mod: mcpKind },
     { id: 'apps', label: '应用', mod: appsKind },
     { id: 'models', label: '模型', mod: modelsKind },
   ]

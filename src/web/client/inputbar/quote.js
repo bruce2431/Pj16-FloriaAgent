@@ -8,6 +8,7 @@ import { findSession } from '../engine/sessions.js'
 import { quoteActions } from '../engine/ext-runtime.js'
 import { IS_TOUCH_DEVICE, viewportBottom } from '../core/device.js'
 import { openCommentComposer } from '../feature/comment/comment-composer.js'
+import { sideBrowserFrameBySource, sideBrowserFrameLabel } from '../feature/side-browser/side-browser-host.js'
 import { gwSend, syncGwSend } from './send.js'
 /* @module inputbar/quote.js */
   // ---------- 选中引用（quote）----------
@@ -232,7 +233,9 @@ import { gwSend, syncGwSend } from './send.js'
       if (hit || !el.contentWindow) return
       if (el.contentWindow === src) hit = el
     })
-    return hit
+    if (hit) return hit
+    const sb = sideBrowserFrameBySource(src)
+    return sb ? sb.frame : null
   }
   // 坐标换算：预览页给的是 **iframe 内视口坐标**（0,0 = 帧左上角），叠上帧自身的位置即是宿主视口坐标。
   // 浮窗落点只需 left/bottom（openQuotePop 用这两项 + 视口 clamp）。
@@ -261,7 +264,7 @@ import { gwSend, syncGwSend } from './send.js'
       rect: quoteFrameRect(frame, d.rect),
       frame: frame.contentWindow,
       file: typeof d.pdf === 'string' ? d.pdf : '',
-      proj: frame.dataset.label || '',
+      proj: (frame.dataset && frame.dataset.label) || sideBrowserFrameLabel(frame) || '',
       p0,
       p1: p1 || p0,
     })

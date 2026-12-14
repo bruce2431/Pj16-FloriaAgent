@@ -26,9 +26,10 @@ import { state } from './ui-state.js'
       const d = JSON.parse(raw)
       if (!d || !d.mgrView) return
       const m = { ...state.mgrView, ...d.mgrView }
-      // 枚举边界归一（持久化区 = 外部边界）：kind∈{plugins,skills,apps}，脏值回落缺省；
+      // 枚举边界归一（持久化区 = 外部边界）：kind 取插件卡 KINDS 全集，脏值回落缺省；
       // 旧版本的 cat（公开/个人）已随市场入口移除，读盘时丢弃。
-      if (m.kind !== 'plugins' && m.kind !== 'skills' && m.kind !== 'apps') m.kind = 'plugins'
+      const KINDS = ['plugins', 'skills', 'agents', 'commands', 'hooks', 'mcp', 'apps', 'models']
+      if (!KINDS.includes(m.kind)) m.kind = 'plugins'
       delete m.cat
       state.mgrView = m
     } catch { /* 忽略 */ }

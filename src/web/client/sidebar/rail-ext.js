@@ -3,6 +3,7 @@
 import { I } from '../core/icons.js'
 import { esc } from '../core/util.js'
 import { activePreviewFrame, railExtItems, setRailExtItems } from '../feature/preview-frame.js'
+import { activeSideBrowserFrame, sideBrowserFrameBySource, sideBrowserFrameLabel } from '../feature/side-browser/side-browser-host.js'
 import { registerExtCards } from '../engine/ext-runtime.js'
 /* @module sidebar/rail-ext.js */
   // ---------- 预览页注册的侧栏快捷按钮（2026-09-23） ----------
@@ -22,7 +23,14 @@ import { registerExtCards } from '../engine/ext-runtime.js'
   function frameBySource(root, src) {
     if (!src) return null
     for (const el of root.querySelectorAll('.preview-frame')) if (el.contentWindow === src) return el
-    return null
+    const sb = sideBrowserFrameBySource(src)
+    return sb ? sb.frame : null
+  }
+  function frameLabel(f) {
+    return (f && f.dataset && f.dataset.label) || sideBrowserFrameLabel(f) || ''
+  }
+  function activeFrame() {
+    return activePreviewFrame(document) || activeSideBrowserFrame()
   }
   function renderRailExt() {
     const box = $('rail-ext')
@@ -32,7 +40,7 @@ import { registerExtCards } from '../engine/ext-runtime.js'
       .join('')
     box.querySelectorAll('.rail-ico').forEach((b) =>
       b.addEventListener('click', () => {
-        const f = activePreviewFrame(document)
+        const f = activeFrame()
         if (f && f.contentWindow) f.contentWindow.postMessage({ type: 'floria-rail-action', id: b.dataset.railId }, '*')
       }),
     )
@@ -52,7 +60,7 @@ import { registerExtCards } from '../engine/ext-runtime.js'
       if (cards) {
         // 卡片化二期：预览页实时申报外部卡（同 id 覆盖静态清单项）。字段校验与 preview.json 来源共用
         // engine/ext-decl.js 的同一份过滤器——两条外部输入不给两处各写一套；label 取帧上锚定的项目。
-        if (f === activePreviewFrame(document)) registerExtCards(f.dataset.label || '', d.cards, false)
+        if (f === activeFrame()) registerExtCards(frameLabel(f), d.cards, false)
         return
       }
       // 边界校验（外部输入）：id 必为非空串、icon 必是 I 表自有键（含 constructor 之类的原型键不收）
@@ -60,7 +68,7 @@ import { registerExtCards } from '../engine/ext-runtime.js'
         .filter((it) => it && typeof it.id === 'string' && it.id && Object.prototype.hasOwnProperty.call(I, it.icon))
         .map((it) => ({ id: it.id, icon: it.icon, title: typeof it.title === 'string' ? it.title : '' }))
       f.__railItems = items
-      if (f !== activePreviewFrame(document)) return // 隐藏帧只记账，不改当前侧栏
+      if (f !== activeFrame()) return // 隐藏帧只记账，不改当前侧栏
       setRailExtItems(items)
       renderRailExt()
     })

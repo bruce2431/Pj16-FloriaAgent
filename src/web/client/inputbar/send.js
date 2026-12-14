@@ -13,9 +13,9 @@ import { turnLive } from '../chat/approval-state.js'
 import { setBtnMode } from '../chat/turn-live.js'
 import { pendingImages, pendingFiles, clearPendingImages, clearPendingFiles } from './images.js'
 import { serializeInput, closeMentionPop } from './mention.js'
-import { fileLinkMarkdown } from '../core/mention-syntax.js'
+import { fileLinkMarkdown, relPathBetween } from '../core/mention-syntax.js'
 import { summaryPluginNames } from '../chat/summary.js'
-import { webCreating, firstSendHash, newWebSession, getNewSessionAgentTeams, setNewSessionAgentTeams } from '../sidebar/recent.js'
+import { webCreating, firstSendHash, newWebSession } from '../sidebar/recent.js'
 import { getNewSessionModel, setNewSessionModel, getNewSessionProvider, setNewSessionProvider } from './model-select.js'
 /* @module inputbar/send.js */
   // 摘要插件清单（按会话）→ send 帧带外字段 plugins：CLI 走与 @ 点名同一登记函数，
@@ -66,9 +66,6 @@ import { getNewSessionModel, setNewSessionModel, getNewSessionProvider, setNewSe
       const prevProvider = getNewSessionProvider()
       setNewSessionModel('')
       setNewSessionProvider('')
-      // Team 模式开关同样一次性：消费即清（新建下一次默认关），失败随回滚还原。
-      const prevAgentTeams = getNewSessionAgentTeams()
-      setNewSessionAgentTeams(false)
       // 丝滑过渡（2026-08-30）：不等 wsession 返回（spawn CLI 窗口+注册常 >1s，期间空态冻结
       // 是「不丝滑」根源）——发送瞬间即进会话视觉：输入栏 FLIP 沉底 + 趴栏淡出 + 首条消息
       // 乐观上屏（气泡+正在处理折叠）。pre 标记 + hash 暂空：renderSession 创建中不洗
@@ -81,7 +78,7 @@ import { getNewSessionModel, setNewSessionModel, getNewSessionProvider, setNewSe
       addUser(text, imgs, files)
       composerSetText('')
       syncGwSend()
-      const d = await newWebSession(tgt || undefined, prevModel || undefined, prevProvider || undefined, prevAgentTeams)
+      const d = await newWebSession(tgt || undefined, prevModel || undefined, prevProvider || undefined)
       if (!d || !d.hash) {
         setFirstSendHash('') // 事务终止：创建失败，乐观 DOM 随下方空态回滚一并清空
         setPendingUserMsgs(pendingUserMsgs.filter((p) => p.hash)) // 丢弃无归属（hash=''）的乐观项
@@ -93,7 +90,6 @@ import { getNewSessionModel, setNewSessionModel, getNewSessionProvider, setNewSe
         state.newProject = prevNew
         setNewSessionModel(prevModel)
         setNewSessionProvider(prevProvider)
-        setNewSessionAgentTeams(prevAgentTeams)
         composerFocus()
         return true
       }
@@ -155,19 +151,9 @@ import { getNewSessionModel, setNewSessionModel, getNewSessionProvider, setNewSe
   // 上传文件按会话 cwd 相对路径进 md 链接（用户定案「使用相对路径」）——CLI/模型
   // Read 按会话启动根解析即得文件；落盘同轮定案改跟随会话（上传带 sid/project，网关按会话根落盘）
   // → 同会话上传+发送恒为 <配置根>/file-cache/<会话id>/<名> 的 cwd 相对形；跨会话/跨目录按 B 的 cwd
-  // 相对化。Windows 大小写不敏感、\ / 通用；跨盘符无法相对 → 原样绝对路径
-  // （物理上唯一正确表示）。cwd 未知（异常旧记录）同退绝对路径——不是兜底分支，是「无 cwd 就无法相对化」的诚实表示。
-  function relPath(fromDir, toPath) {
-    const seg = (p) => String(p).replace(/\//g, '\\').split('\\').filter((s) => s.length > 0)
-    const a = seg(fromDir)
-    const b = seg(toPath)
-    if (a[0] && b[0] && /^[a-z]:$/i.test(a[0]) && /^[a-z]:$/i.test(b[0]) && a[0].toLowerCase() !== b[0].toLowerCase()) return toPath
-    let i = 0
-    while (i < a.length && i < b.length && a[i].toLowerCase() === b[i].toLowerCase()) i++
-    return '../'.repeat(Math.max(0, a.length - i)) + b.slice(i).join('/')
-  }
+  // 相对化。换算唯一实现见 core/mention-syntax.js relPathBetween。
   function relUploadPath(abs) {
-    return sessionCwd ? relPath(sessionCwd, abs) : abs
+    return sessionCwd ? relPathBetween(sessionCwd, abs) : abs
   }
 
 export {

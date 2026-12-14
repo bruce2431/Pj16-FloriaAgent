@@ -1,11 +1,11 @@
 // 新建会话下栏（2026-12-05）：输入卡下方三个入口——选择项目 / 文件 / 插件。
 // 会话态隐藏（#input-wrap.docked），只在 #empty-hint 空态出现。项目入口 = 当前项目（与侧栏同步）。
 import { I } from '../core/icons.js'
-import { iconHtml } from '../core/icon-spec.js'
+import { iconHtml, pluginIconBase } from '../core/icon-spec.js'
 import { mentionIconHtml } from '../feature/mention-icons.js'
 import { apiUrl } from '../engine/gateway.js'
 import { esc, toast, newSessionProject, setNewSessionProject, sortedProjects } from '../core/util.js'
-import { loadMgrData, loadProjectPlugins } from '../sidebar/mgr-data.js'
+import { ensureProjectCatalog, loadGlobalMgrData } from '../sidebar/mgr-data.js'
 import { popLayer } from '../core/pop-layer.js'
 /* @module inputbar/hero-bar.js */
 
@@ -292,21 +292,16 @@ import { popLayer } from '../core/pop-layer.js'
       if (typeof n !== 'string' || !n || seen.has(n)) return
       seen.add(n)
       // 条目自声明图标（与 chip/工具栏同判据）：项目件带项目 label 取图，全局件走便携根。
-      let ico = ''
-      if (x.icon) {
-        const dir = `.claude/plugins/${x.k || x.n}/`
-        const lab = scope === 'project' ? label : ''
-        ico = iconHtml(x.icon, `/gateway/file?label=${encodeURIComponent(lab)}&path=${encodeURIComponent(dir)}`)
-      }
+      const ico = x.icon ? iconHtml(x.icon, pluginIconBase('plugin', x.k || x.n, scope === 'project' ? label : '')) : ''
       out.push({ name: n, desc: x.d || '', enabled: x.en !== 0, scope, iconHtml: ico || mentionIconHtml('plugin', n) })
     }
-    try {
-      const proj = label ? await loadProjectPlugins(label) : { plugins: [] }
-      for (const x of proj.plugins || []) push(x, 'project')
-    } catch { /* 项目清单失败不影响全局清单 */ }
-    const m = await loadMgrData()
-    const per = (m && m.plugins && m.plugins.personal) || []
-    for (const x of per) push(x, 'global')
+    // 项目清单与全局清单并行拉取；项目件先入，同名遮蔽全局件。
+    const [local, m] = await Promise.all([
+      ensureProjectCatalog(label).catch(() => ({ plugins: [] })),
+      loadGlobalMgrData(),
+    ])
+    for (const x of local.plugins || []) push(x, 'project')
+    for (const x of (m && m.plugins && m.plugins.personal) || []) push(x, 'global')
     pluginCache = { at: Date.now(), items: out }
     return out
   }

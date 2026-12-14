@@ -130,6 +130,11 @@ import { applyPanes, renderTopbar, syncOpenTabs } from './work.js'
     // 高度不变量：克隆按原行矩形落位、标题恒单行（.row-peek .title nowrap），行高与列表流都不变。
     // 是否允许由调用方决定（hover 绑 pointerType；长按菜单直调 force）。
     if (!el || peekSrc === el) return
+    // 文件树行仅在名称被截断时延展；没截断时克隆与原行同底，读作两层标签。
+    if (el.dataset.peekOverflow === '1') {
+      const t = el.querySelector('.wk-name, .title') || el
+      if (t.scrollWidth <= t.clientWidth + 1) return
+    }
     peekClear()
     const r = el.getBoundingClientRect()
     if (!r.width || !r.height) return
@@ -153,6 +158,14 @@ import { applyPanes, renderTopbar, syncOpenTabs } from './work.js'
     }
     c.style.minWidth = Math.round(r.width) + 'px'
     c.style.maxWidth = Math.max(120, window.innerWidth - r.left - 8) + 'px'
+    // 克隆挂在 #pop-layer（#sidebar 外），拿不到侧栏主题覆盖：把源行的颜色令牌抄到克隆上，
+    // 否则黑夜侧栏悬停色 #3c3e3d 会被全局悬停色 #2a2a2a 顶替，叠出深浅两层。
+    const cs = getComputedStyle(el)
+    for (const k of ['--hover', '--active', '--selected', '--text', '--text-2', '--text-3']) {
+      const v = cs.getPropertyValue(k)
+      if (v) c.style.setProperty(k, v.trim())
+    }
+    if (el.closest('.wk-li.open')) c.classList.add('open')
     popLayer().appendChild(c)
     peekEl = c
     peekSrc = el
@@ -171,9 +184,13 @@ import { applyPanes, renderTopbar, syncOpenTabs } from './work.js'
     peekStart(el)
     return true
   }
-  function bindRowPeek(root, sel) {
+  // opts.onlyOverflow：仅在名称被省略号截断时才让该行延展；是否截断由 peekStart 统一判定
+  // （重渲恢复也走同一入口）。文件树行启用本项。
+  function bindRowPeek(root, sel, opts) {
     if (!root || !sel) return
+    const onlyOverflow = !!(opts && opts.onlyOverflow)
     root.querySelectorAll(sel).forEach((el) => {
+      if (onlyOverflow) el.dataset.peekOverflow = '1'
       el.addEventListener('pointerenter', (e) => { if (e.pointerType !== 'touch') peekStart(el) })
       el.addEventListener('pointerleave', peekClear)
       // 触屏点击/长按：按下即拓宽（click 在导航重建之后才到，那时旧节点已脱离文档，故落在 pointerdown）。
@@ -220,7 +237,7 @@ import { applyPanes, renderTopbar, syncOpenTabs } from './work.js'
   // expandRoot = 行所在的滚动容器（chat = #recent-body；work 下沉区 = #wk-body）。
   function bindSessExpand(root, expandRoot) {
     // 逐事件按 pointerType 分流（见上）：触控板/鼠标 → peek，手指长按 → openRowMenu 直调 expandStart。
-    bindRowPeek(root, '.sess-item')
+    bindRowPeek(root, '.sess-item', { onlyOverflow: true })
     expandBindRoot(expandRoot || bodyEl)
   }
 
@@ -574,21 +591,6 @@ import { applyPanes, renderTopbar, syncOpenTabs } from './work.js'
   // 2026-08-24 防双 spawn：web 会话创建中标志（POST /gateway/wsession 等 CLI 注册最长 20s），
   // 创建期间 gwSend 空态分支再次发送直接忽略，杜绝「每发一条新建一个会话」。
   let webCreating = false
-  // Team 模式待定槽（2026-11-30）：首页开关，只作用于本次新建会话——随 wsession body.agentTeams
-  // 下发，网关仅在 true 时给子进程 argv 加 --agent-teams；消费即清（下次新建默认关）。
-  let newSessionAgentTeams = false
-  function getNewSessionAgentTeams() { return newSessionAgentTeams }
-  function setNewSessionAgentTeams(v) { newSessionAgentTeams = v === true; renderTeamToggle() }
-  function renderTeamToggle() {
-    const el = $('team-toggle')
-    if (!el) return
-    el.classList.toggle('on', newSessionAgentTeams)
-    el.setAttribute('aria-pressed', newSessionAgentTeams ? 'true' : 'false')
-  }
-  $('team-toggle')?.addEventListener('click', () => {
-    setNewSessionAgentTeams(!newSessionAgentTeams)
-  })
-  renderTeamToggle()
   // 首条消息事务（2026-09-06 根治三态）：值=进行中事务的会话 hash，''=无事务。语义唯一——
   // 「该会话首条乐观 DOM（气泡+proc 折叠）是权威」：renderSession/refreshSession 空 fetch 不洗盘、
   // queue-dock 不渲染（注入中消息不降级「排队中」形态）、真实数据落盘即收口销毁（渲染权威接管）。
@@ -598,7 +600,7 @@ import { applyPanes, renderTopbar, syncOpenTabs } from './work.js'
   // 分层治理 4C（2026-10-10）：engine/live.js 的读取口（写侧仍是尾部 setFirstSendHash）——每次现读，
   // 调用方严禁缓存返回值。
   function getFirstSendHash() { return firstSendHash }
-  async function newWebSession(projectLabel, model, provider, agentTeams) {
+  async function newWebSession(projectLabel, model, provider) {
     if (needToken()) return toast('请先完成 token 验证')
     if (webCreating) return null
     webCreating = true
@@ -611,8 +613,6 @@ import { applyPanes, renderTopbar, syncOpenTabs } from './work.js'
       if (model) body.model = model
       // 同 ID 多供应商：随模型下发所选供应商 Key，网关 spawn 时注入 FLORIA_SESSION_PROVIDER 精确路由
       if (model && provider) body.provider = provider
-      // Team 模式：仅 true 才带字段（网关判 parsed.agentTeams === true 才注入 CLAUDE_CODE_EXPERIMENTAL_AGENT_TEAMS=1）。
-      if (agentTeams === true) body.agentTeams = true
       const res = await fetch(apiUrl('/gateway/wsession'), { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body) })
       const d = await res.json()
       if (!d.hash || !d.id) throw new Error(d.error || 'bad response')
@@ -702,8 +702,8 @@ import { applyPanes, renderTopbar, syncOpenTabs } from './work.js'
       const el = [...root.querySelectorAll('.sess-item')].find((x) => x.dataset.hash === prevExpand.hash)
       if (el) { peekFocus(el); return }
     }
-    const hit = document.elementFromPoint(mouseXY[0], mouseXY[1])?.closest('.sess-item')
-    if (hit && hit.dataset.hash && root.contains(hit)) peekFocus(hit)
+    const hit = document.elementFromPoint(mouseXY[0], mouseXY[1])?.closest('.sess-item, [data-wkfile], [data-wkdir]')
+    if (hit && root.contains(hit)) peekFocus(hit)
   }
   // 恢复出口：指针型操作走横向延展 clone（与 hover 同一终态）；手指触控只补底色高亮（行高不动）
   function peekFocus(el) { if (canPeek()) peekStart(el); else expandStart(el) }
@@ -726,8 +726,6 @@ export {
   expandClear,
   expandStart,
   firstSendHash,
-  getNewSessionAgentTeams,
-  setNewSessionAgentTeams,
   isPinned,
   itemHtml,
   mouseXY,

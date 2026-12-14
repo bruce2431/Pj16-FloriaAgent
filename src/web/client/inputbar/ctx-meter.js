@@ -63,7 +63,7 @@ import { setPanel } from '../sidebar/recent.js'
   // 分类分段条 + 图例行（分类估算带 `~`，与 provider 精确总量不强行对齐——dsh 同口径）。
   // 分类键与顺序固定；`fixed` = 系统提示 + 工具 schema（转录取不到，取用量与消息估算的差值）。
   const CTX_ROWS = [
-    ['fixed', '系统与工具', 's-system'],
+    ['fixed', '系统提示与工具', 's-system'],
     ['user', '用户消息', 's-user'],
     ['assistant', '助手回复', 's-assistant'],
     ['thinking', '思考', 's-thinking'],
@@ -71,64 +71,108 @@ import { setPanel } from '../sidebar/recent.js'
     ['toolResult', '工具结果', 's-toolresult'],
     ['attachment', '附件', 's-attach'],
   ]
+  const CTX_REST = CTX_ROWS.slice(1)
+  const CTX_SCHEMA_CLS = ['s-ts0', 's-ts1', 's-ts2', 's-ts3', 's-ts4']
+  // 饼图/图例的组成：系统提示、各工具 schema、剩余系统、消息与工具消耗。
+  function ctxParts(context) {
+    const b = context.breakdown || {}
+    const parts = []
+    const schemas = Array.isArray(context.toolSchemas) ? context.toolSchemas : []
+    if ((context.systemPrompt || 0) > 0 || schemas.length) {
+      if ((context.systemPrompt || 0) > 0) {
+        parts.push({ label: '系统提示', cls: 's-system', tokens: context.systemPrompt })
+      }
+      schemas.forEach((t, i) => {
+        if ((t.tokens || 0) > 0) {
+          parts.push({ label: '工具 ' + t.name, cls: CTX_SCHEMA_CLS[i % CTX_SCHEMA_CLS.length], tokens: t.tokens })
+        }
+      })
+      if ((b.fixed || 0) > 0) parts.push({ label: '其他系统开销', cls: 's-fixed', tokens: b.fixed })
+    } else {
+      parts.push({ label: '系统提示与工具', cls: 's-system', tokens: b.fixed || 0 })
+    }
+    for (const [k, label, cls] of CTX_REST) {
+      if ((b[k] || 0) > 0) parts.push({ label, cls, tokens: b[k] })
+    }
+    return parts.filter((p) => p.tokens > 0)
+  }
   const pctOfWindow = (tokens, contextWindow) => {
     if (!(contextWindow > 0)) return '0%'
     const p = (tokens / contextWindow) * 100
     return p < 1 && p > 0 ? '<1%' : Math.round(p) + '%'
   }
 
+  // 环形饼图（ECharts pie blocks 风格）：分类按估算占比分扇区，缺口 = 未用空间；
+  // 中心显示已用百分比。颜色与图例共用 s-* 色。
+  const CTX_PIE_R = 46
+  function ctxPieHtml(context, percent) {
+    const parts = ctxParts(context)
+    const total = parts.reduce((sum, p) => sum + p.tokens, 0)
+    const usedFrac = Math.max(0, Math.min(1, context.usedTokens / context.contextWindow))
+    const circ = 2 * Math.PI * CTX_PIE_R
+    let offset = 0
+    let segs = ''
+    if (parts.length && total > 0 && usedFrac > 0) {
+      for (const p of parts) {
+        const frac = (p.tokens / total) * usedFrac
+        if (!(frac > 0)) continue
+        const len = frac * circ
+        segs += '<circle class="ctx-pie-seg ' + p.cls + '" cx="60" cy="60" r="' + CTX_PIE_R + '"' +
+          ' stroke-dasharray="' + len.toFixed(2) + ' ' + Math.max(0, circ - len).toFixed(2) + '"' +
+          ' stroke-dashoffset="' + (-offset).toFixed(2) + '" transform="rotate(-90 60 60)">' +
+          '<title>' + esc(p.label + ' ~' + formatTokensCompact(p.tokens) + ' · ' + pctOfWindow(p.tokens, context.contextWindow)) + '</title>' +
+          '</circle>'
+        offset += len
+      }
+    }
+    return '<div class="ctx-pie-wrap">' +
+      '<svg class="ctx-pie" viewBox="0 0 120 120" role="img" aria-label="上下文占比饼图">' +
+      '<circle class="ctx-pie-track" cx="60" cy="60" r="' + CTX_PIE_R + '"/>' +
+      segs +
+      '<text class="ctx-pie-pct" x="60" y="60">' + percent + '%</text>' +
+      '<text class="ctx-pie-sub" x="60" y="76">已用</text>' +
+      '</svg></div>'
+  }
+
   function ctxPanelHtml(context, percent, reading) {
     const fmt = formatTokensCompact
     const figures = '~' + fmt(context.usedTokens) + ' / ' + fmt(context.contextWindow)
-    const b = context.breakdown
-    const rows = b ? CTX_ROWS.filter(([k]) => (b[k] || 0) > 0) : []
-    const total = rows.reduce((sum, [k]) => sum + (b[k] || 0), 0)
+    const parts = ctxParts(context)
 
-    // 分段条：总长 = provider 精确 percent，内部按估算比例分色（dsh parts.filter(width>0)：
-    // 0 宽段不渲染，避免 .ctx-segment 的 min-width 在空上下文画出填充）。
-    let segs = ''
-    if (b && total > 0) {
-      segs = rows.map(([k, , cls]) => {
-        const width = percent * (b[k] || 0) / total
-        return '<div class="ctx-segment ' + cls + '" style="width:' + width.toFixed(3) + '%"></div>'
-      }).join('')
-    } else if (percent > 0) {
-      segs = '<div class="ctx-segment" style="width:' + percent + '%"></div>'
-    }
-
-    // 自动压缩阈值线（未配置阈值/超出窗口不画）。
+    // 自动压缩阈值（未配置阈值/超出窗口不显示）。
     const th = context.autoCompactThreshold
-    const markLeft = th > 0 && th < context.contextWindow ? (th / context.contextWindow) * 100 : 0
-    const mark = markLeft > 0
-      ? '<div class="ctx-mark" style="left:' + markLeft.toFixed(2) + '%" title="自动压缩阈值"></div>'
-      : ''
 
-    const legend = rows.length
-      ? '<div class="ctx-rows">' + rows.map(([k, label, cls]) =>
-          '<div class="ctx-row"><span class="ctx-sw ' + cls + '"></span>' +
-          '<span class="ctx-name">' + label + '</span>' +
-          '<span class="ctx-val">~' + fmt(b[k] || 0) +
-          '<em>' + pctOfWindow(b[k] || 0, context.contextWindow) + '</em></span></div>',
+    const legend = parts.length
+      ? '<div class="ctx-rows">' + parts.map((p) =>
+          '<div class="ctx-row"><span class="ctx-sw ' + p.cls + '"></span>' +
+          '<span class="ctx-name">' + esc(p.label) + '</span>' +
+          '<span class="ctx-val">~' + fmt(p.tokens) +
+          '<em>' + pctOfWindow(p.tokens, context.contextWindow) + '</em></span></div>',
         ).join('') + '</div>'
       : ''
 
-    // 输入明细（provider 精确 usage）：缓存命中 / 缓存写入 / 新鲜输入。
+    // 输入明细（provider 精确 usage）：缓存命中 / 未命中（打叉）/ 缓存写入。
     const u = context.usage
     const usageHtml = u
       ? '<div class="ctx-block"><div class="ctx-sub">输入明细</div>' +
         '<div class="ctx-kv"><span>缓存命中</span><span>' + fmt(u.cacheRead || 0) + '</span></div>' +
+        '<div class="ctx-kv ctx-miss"><span>缓存未命中 ×</span><span>' + fmt(u.input || 0) + '</span></div>' +
         '<div class="ctx-kv"><span>缓存写入</span><span>' + fmt(u.cacheCreate || 0) + '</span></div>' +
-        '<div class="ctx-kv"><span>新鲜输入</span><span>' + fmt(u.input || 0) + '</span></div>' +
         '</div>'
       : ''
 
-    // Top 工具/附件消耗（转录估算）：排名前 5。
+    // 工具明细（转录估算）：按工具名拆分「调用 / 结果」token，前 10，各工具独立色点。
+    const TOOL_COLORS = ['#1e3a8a', '#1d4ed8', '#2563eb', '#3b82f6', '#4d6bfe', '#60a5fa', '#7b93ff', '#93a8ff', '#b0c0ff', '#cdd7ff']
+    const toolRows = context.toolDetail && context.toolDetail.length
+      ? '<div class="ctx-block"><div class="ctx-sub">工具明细</div>' + context.toolDetail.slice(0, 10).map((it, i) =>
+          '<div class="ctx-kv"><span class="ctx-ellip"><i class="ctx-tool-dot" style="background:' +
+          TOOL_COLORS[i % TOOL_COLORS.length] + '"></i>' + esc(it.name) + '</span>' +
+          '<span>调 ~' + fmt(it.call || 0) + ' · 果 ~' + fmt(it.result || 0) + '</span></div>',
+        ).join('') + '</div>'
+      : ''
     const topList = (items) => items.slice(0, 5).map((it) =>
       '<div class="ctx-kv"><span class="ctx-ellip">' + esc(it.name) + '</span><span>~' + fmt(it.tokens) + '</span></div>',
     ).join('')
-    const topTools = context.topTools && context.topTools.length
-      ? '<div class="ctx-block"><div class="ctx-sub">Top 工具</div>' + topList(context.topTools) + '</div>'
-      : ''
     const topAtts = context.topAttachments && context.topAttachments.length
       ? '<div class="ctx-block"><div class="ctx-sub">Top 附件</div>' + topList(context.topAttachments) + '</div>'
       : ''
@@ -143,8 +187,8 @@ import { setPanel } from '../sidebar/recent.js'
       '<span class="ctx-percent">' + reading + '</span>' +
       '<span class="ctx-figures">' + figures + '</span>' +
       '</div>' +
-      '<div class="ctx-bar">' + segs + mark + '</div>' +
-      legend + foot + usageHtml + topTools + topAtts
+      ctxPieHtml(context, percent) +
+      legend + foot + usageHtml + toolRows + topAtts
   }
 
   function setCtxOpen(open) {

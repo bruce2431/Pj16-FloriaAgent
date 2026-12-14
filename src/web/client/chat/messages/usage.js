@@ -101,6 +101,80 @@ import { usageMeterEl, usageBtnEl, usagePanelEl } from '../../engine/state.js'
     return c.label
   }
 
+  // 每回合组合图：柱 = 该回合 token，线 = 该回合花费（eCharts 组合图同构，双序列各自归一）。
+  // 数据 = CLI usage-state 的 turns 数组，每点 = 一条 assistant API 响应（并发工具块按响应 id 去重）。
+  const CHART_W = 256
+  const CHART_H = 84
+  const CHART_PAD = 4
+  const CHART_VIEW_MAX = 60
+  function fmtTurnCost(costUsd, rate) {
+    const n = costUsd * (rate || 1)
+    const sym = rate ? '¥' : '$'
+    if (!(n > 0)) return sym + '0'
+    if (n >= 1) return sym + n.toFixed(2)
+    if (n >= 0.01) return sym + n.toFixed(4)
+    return sym + n.toFixed(6)
+  }
+  function usageChartHtml(u) {
+    const turns = u.turns
+    if (!Array.isArray(turns)) return ''
+    const all = turns
+      .map((p) => ({
+        turn: Number(p.turn) || 0,
+        tokens: Number(p.tokens) || 0,
+        costUsd: Number(p.costUsd) || 0,
+      }))
+      .filter((p) => p.tokens > 0)
+    if (!all.length) return ''
+    const pts = all.slice(-CHART_VIEW_MAX)
+    const rate = Number(u.cost && u.cost.usd) > 0 && Number(u.cost && u.cost.cny) > 0
+      ? Number(u.cost.cny) / Number(u.cost.usd)
+      : null
+    const maxTok = Math.max(...pts.map((p) => p.tokens))
+    const maxCost = Math.max(...pts.map((p) => p.costUsd))
+    const n = pts.length
+    const slot = (CHART_W - CHART_PAD * 2) / n
+    const barW = Math.max(2, Math.min(8, slot * 0.7))
+    const baseY = CHART_H - CHART_PAD
+    const plotH = CHART_H - CHART_PAD * 2
+    const xAt = (i) => CHART_PAD + slot * (i + 0.5)
+    const costY = (v) => baseY - (maxCost > 0 ? (v / maxCost) * plotH : 0)
+    const tipOf = (p) =>
+      '第 ' + p.turn + ' 回合 · ' + fmtTok(p.tokens) + ' tok' +
+      (p.costUsd > 0 ? ' · ' + fmtTurnCost(p.costUsd, rate) : '')
+    let bars = ''
+    for (let i = 0; i < n; i++) {
+      const h = Math.max(1, (pts[i].tokens / maxTok) * plotH)
+      bars += '<rect class="um-chart-bar" data-tip="' + tipOf(pts[i]) + '" x="' + (xAt(i) - barW / 2).toFixed(1) +
+        '" y="' + (baseY - h).toFixed(1) + '" width="' + barW.toFixed(1) + '" height="' + h.toFixed(1) + '" rx="1"/>'
+    }
+    const line = maxCost > 0
+      ? '<polyline class="um-chart-line" points="' +
+        pts.map((p, i) => xAt(i).toFixed(1) + ',' + costY(p.costUsd).toFixed(1)).join(' ') + '"/>' +
+        (n <= 40
+          ? pts.map((p, i) =>
+              '<circle class="um-chart-dot" data-tip="' + tipOf(p) + '" cx="' + xAt(i).toFixed(1) +
+              '" cy="' + costY(p.costUsd).toFixed(1) + '" r="1.6"/>',
+            ).join('')
+          : '')
+      : ''
+    // 透明命中列：盖满绘图区，细柱/空白处也能悬停出提示
+    let hits = ''
+    for (let i = 0; i < n; i++) {
+      hits += '<rect class="um-chart-hit" data-tip="' + tipOf(pts[i]) + '" x="' + (CHART_PAD + slot * i).toFixed(1) +
+        '" y="' + CHART_PAD + '" width="' + slot.toFixed(1) + '" height="' + plotH + '" fill="transparent"/>'
+    }
+    const peakCost = maxCost > 0 ? ' · 最高 ' + fmtTurnCost(maxCost, rate) : ''
+    const lineLegend = maxCost > 0 ? '<span class="um-lg"><i class="um-dot-line"></i>花费</span>' : ''
+    return '<div class="um-chart-head"><span>每回合</span>' +
+      '<span>第 ' + pts[0].turn + '–' + pts[n - 1].turn + ' 回合</span></div>' +
+      '<div class="um-chart-legend"><span class="um-lg"><i class="um-dot-bar"></i>Token</span>' + lineLegend +
+      '<span class="um-chart-peak">峰值 ' + fmtUsage(maxTok) + peakCost + '</span></div>' +
+      '<svg class="um-chart" viewBox="0 0 ' + CHART_W + ' ' + CHART_H + '" role="img" aria-label="每回合 token 与花费组合图">' +
+      '<line class="um-chart-base" x1="' + CHART_PAD + '" y1="' + baseY + '" x2="' + (CHART_W - CHART_PAD) + '" y2="' + baseY + '"/>' +
+      bars + line + hits + '</svg>'
+  }
+
   function usagePanelHtml(u) {
     const costLabel = usageCostLabel(u)
     const costNote = u.cost && u.cost.unpriced && Number(u.cost.usd) > 0 ? ' · 含未定价模型' : ''
@@ -117,10 +191,15 @@ import { usageMeterEl, usageBtnEl, usagePanelEl } from '../../engine/state.js'
       .join('')
     return '<div class="um-head"><span class="um-title">' + ICON_USAGE + '会话用量</span>' +
       '<span class="um-total">' + fmtTok(u.total) + ' tok</span></div>' +
+      usageChartHtml(u) +
       '<div class="um-rows">' + rows + '</div>'
   }
 
   function renderUsageMeter(u) {
+    // 老 CLI 的 SSE usage-state 不带 turns：保留上一次（会话首屏由网关补全）的回合点
+    if (u && typeof u === 'object' && !Array.isArray(u.turns) && um.data && Array.isArray(um.data.turns)) {
+      u = { ...u, turns: um.data.turns }
+    }
     um.data = u && typeof u === 'object' ? u : null
     const total = um.data ? Number(um.data.total) || 0 : 0
     if (!um.data || total <= 0) {
@@ -138,8 +217,40 @@ import { usageMeterEl, usageBtnEl, usagePanelEl } from '../../engine/state.js'
     usageBtnEl.title = '会话 token 用量：' + text + (costLabel ? ' · 总消费 ' + costLabel : '')
     usageBtnEl.setAttribute('aria-label', usageBtnEl.title)
     usagePanelEl.innerHTML = usagePanelHtml(um.data)
+    bindChartTip()
     usageMeterEl.hidden = false
     if (um.open) usagePanelEl.hidden = false
+  }
+
+  // 图表悬停提示：挂 body 避开 #input-wrap 的 transform（transform 会让 position:fixed
+  // 以它为包含块，坐标整体偏移；面板自身的 overflow 也会裁切内部浮层）。
+  let chartTip = null
+  function chartTipEl() {
+    if (!chartTip) {
+      chartTip = document.createElement('div')
+      chartTip.className = 'um-tip'
+      chartTip.hidden = true
+      document.body.appendChild(chartTip)
+    }
+    return chartTip
+  }
+  function bindChartTip() {
+    const chart = usagePanelEl.querySelector('.um-chart')
+    if (!chart) return
+    const tip = chartTipEl()
+    chart.addEventListener('pointermove', (e) => {
+      const text = e.target && e.target.getAttribute && e.target.getAttribute('data-tip')
+      if (!text) {
+        tip.hidden = true
+        return
+      }
+      tip.textContent = text
+      tip.hidden = false
+      const half = tip.offsetWidth / 2
+      tip.style.left = Math.max(8 + half, Math.min(window.innerWidth - 8 - half, e.clientX)) + 'px'
+      tip.style.top = Math.max(tip.offsetHeight + 8, e.clientY - 12) + 'px'
+    })
+    chart.addEventListener('pointerleave', () => { tip.hidden = true })
   }
 
   function setUsageOpen(open) {

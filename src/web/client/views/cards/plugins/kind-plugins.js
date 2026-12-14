@@ -3,7 +3,7 @@
 // 数据源 = mgr-data 的 MGR[kind].personal；启停 = 目录内 .disabled（POST /gateway/plugins/enable）。
 
 import { MgrUI } from '../../../core/mgr-ui.js'
-import { iconHtml } from '../../../core/icon-spec.js'
+import { iconHtml, pluginIconBase } from '../../../core/icon-spec.js'
 import { MGR, MGR_ERR, MGR_LOADING, loadMgrData } from '../../../sidebar/mgr-data.js'
 import { state } from '../../../engine/state.js'
 import { toast } from '../../../core/util.js'
@@ -35,9 +35,7 @@ import {
   // 目录图片经 /gateway/file 按当前项目 label 读取；未声明 icon 返回空串 → 回落首字色块。
   function iconFor(kind, x) {
     if (!x.icon) return ''
-    const dir = `.claude/${kind === 'skills' ? 'skills' : 'plugins'}/${x.k || x.n}/`
-    const base = `/gateway/file?label=${encodeURIComponent(state.workProj || '')}&path=${encodeURIComponent(dir)}`
-    return iconHtml(x.icon, base)
+    return iconHtml(x.icon, pluginIconBase(kind === 'skills' ? 'skill' : 'plugin', x.k || x.n, state.workProj || ''))
   }
 
   // 行：{n 名称, d 描述, v 版本, k 目录名, en 启用态, icon 可选}；行动作位 = 真开关。
