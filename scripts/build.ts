@@ -300,6 +300,19 @@ if (genMirror.exitCode !== 0) {
   process.exit(genMirror.exitCode ?? 1)
 }
 
+// 前端缓存版本戳：每次构建自动 +1 index.html 的 app.js?v 与 sw.js 的 CACHE/FORCE_RELOAD_ONCE，
+// 旧客户端在 SW 激活时整页重载一次防新旧前端混跑。必须在 gen-web-assets 之前。
+const stampWeb = Bun.spawnSync({
+  cmd: [BUN_BIN, 'scripts/stamp-web-version.ts'],
+  cwd: process.cwd(),
+  stdout: 'inherit',
+  stderr: 'inherit',
+})
+if (stampWeb.exitCode !== 0) {
+  console.error('[build] 前端版本戳失败（stamp-web-version），终止构建')
+  process.exit(stampWeb.exitCode ?? 1)
+}
+
 // 前端资源打包：把 src/web/public/ → src/web/gateway/web-assets.generated.ts（内置网关 PRIVATE_GATEWAY 内嵌 serve 用）
 // 生成产物会打进 exe，因此每次构建都自动重跑，保证 exe 内前端为最新。
 const genWeb = Bun.spawnSync({

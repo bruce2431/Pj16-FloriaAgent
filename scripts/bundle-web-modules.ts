@@ -92,6 +92,7 @@ const PIECES: { file: string; part: number }[] = [
   { file: 'views/cards/ext/ext-card.js', part: 1 },
   // 插件卡按类拆件（2026-12-09）：类模块先于壳（壳顶层 KINDS 直接取用类单例，须避开 TDZ）。
   { file: 'views/cards/plugins/kind-plugins.js', part: 1 },
+  { file: 'views/cards/plugins/kind-config.js', part: 1 },
   { file: 'views/cards/plugins/kind-apps.js', part: 1 },
   { file: 'views/cards/plugins/models-view.js', part: 1 },
   { file: 'views/cards/plugins/plugins-card.js', part: 1 },
