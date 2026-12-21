@@ -21,6 +21,7 @@ import { renderUsageMeter } from './messages/usage.js'
 import { renderSummary } from './summary.js'
 import { closeMentionPop } from '../inputbar/mention.js'
 import { applySessionEffort, applySessionModel, syncSeatToGlobalDefault } from '../inputbar/model-select.js'
+import { applySessionPermissionMode } from '../inputbar/permission-select.js'
 import { gwSend, syncGwSend } from '../inputbar/send.js'
 import { renderMgr } from '../sidebar/mgr.js'
 import { firstSendHash, newWebSession, renderRecent } from '../sidebar/recent.js'
@@ -127,7 +128,7 @@ import { cardBus } from '../engine/card-bus.js'
     // 须落在 state.mgr / state.preview 定值之后（上面分支），并随后重落高亮（重渲可能重建按钮节点）。
     renderMgrTabs()
     syncMgrTabs()
-    syncSideBrowserScope({ forceShow: r.name === 'preview' }) // 管理卡 / 插件页 / 空态隐藏侧栏浏览器，仅在会话卡与编辑卡共存
+    syncSideBrowserScope() // 侧边浏览器全局可见：不按项目/语境隐藏，展开状态跨路由保持
   }
 
   // 同步管理 tab 高亮（route/renderRecent 前调用）
@@ -280,6 +281,7 @@ import { cardBus } from '../engine/card-bus.js'
     renderProjSeat()
     // 回首页无待定新会话选择 → 模型 seat 回落凭据池全局默认（web 不再改全局默认，2026-10-11）
     syncSeatToGlobalDefault()
+    applySessionPermissionMode(null) // 离场清会话权限模式归属（首页座显示新会话目标模式，默认）
     openCard('session') // 整卡换回会话卡（须先于 flipInput：隐藏卡的矩形为零，FLIP 会退化成硬切）
     flipInput(true) // docked/in-session 移除 + 挂回 stage 一并由 FLIP 处理（旧位取变更前矩形）
   }
@@ -309,6 +311,7 @@ import { cardBus } from '../engine/card-bus.js'
     // 2026-11-06 思考等级会话隔离（C）：切换瞬间清掉上一会话的档位归属（回全局默认），
     // 等本次 fetchMessages 回程按本会话上报值校准——否则加载窗口内座显仍是上一会话的档位。
     applySessionEffort(undefined)
+    applySessionPermissionMode(null) // 切会话：清上一会话权限模式归属，等本次回程校准
     stageRelease()
     clearTakeover() // 切换会话：清掉残留的提问/审批 takeover（输入栏恢复）
     closeHdrPop() // 切换会话：顶栏项目弹层收起
@@ -357,7 +360,7 @@ import { cardBus } from '../engine/card-bus.js'
     inputWrap.classList.add('docked')
     chatArea.classList.add('in-session')
     fetchMessages(s.id)
-      .then(({ messages, context, usage, filesState, model, modelTs, effort, cwd, file, queued, tasks, deltaSeq }) => {
+      .then(({ messages, context, usage, filesState, model, modelTs, effort, permissionMode, cwd, file, queued, tasks, deltaSeq }) => {
         if (state.currentHash !== hash) return
         setSessionCwd(cwd)
         // 2026-09-08 事件流统一 P1：首载回程同样重置 delta 本地基线（与 refreshSession 对称，
@@ -385,6 +388,7 @@ import { cardBus } from '../engine/card-bus.js'
         live.lastDataTs = (messages.length && messages[messages.length - 1].timestamp) || 0 // 切会话：基线硬重置为本会话末条 ts
         applySessionModel(model, modelTs) // 2026-08-24：打开会话即用 CLI 上报的实际模型校准 seat
         applySessionEffort(effort) // 2026-11-06：思考等级同链——本会话上报档位校准座显（缺键=未改过 → 全局默认）
+        applySessionPermissionMode(permissionMode) // 权限模式同链：会话上报模式校准座显（缺键=默认）
         renderCtxMeter(context)
         renderUsageMeter(usage)
         renderSummary(filesState)
@@ -410,7 +414,7 @@ import { cardBus } from '../engine/card-bus.js'
         // stampMsgIn(new Set()) 会对其重播 fadeup（「正在处理」创建/接管瞬间闪现重现）
         if (firstSendHash !== hash && !txTakeover) stampMsgIn(new Set())
         const last = messages.length ? messages[messages.length - 1] : null
-        live.curSig = messages.length + ':' + (last ? (last.timestamp || '') : '') + ':' + (last && last.blocks.length ? last.blocks[last.blocks.length - 1].kind : '')
+        live.curSig = messages.length + ':' + (last ? (last.timestamp || '') : '') + ':' + (last && last.blocks.length ? last.blocks[last.blocks.length - 1].kind : '') + ':' + (last ? last.blocks.length : 0) + ':' + (last && last.stopReason ? last.stopReason : '')
         // 记录末尾真实用户消息基线（=「回合开启消息」，与 live.js 同一条规则）：首屏默认不钉顶
         // （只有实时同步新增用户消息才唤出）。**注入引导消息（injected:true）恒排除**——它们是段内
         // 引导气泡（渲染为 data-t="g…"），不是回合开启消息；旧实现漏此过滤 → 末条 user 为引导消息

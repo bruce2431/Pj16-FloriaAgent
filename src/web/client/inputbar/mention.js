@@ -192,7 +192,7 @@ import { pickEnter } from './toolbar/pick.js'
     else insertMention(it.kind, it.name, it.sid)
   }
 
-  // 进入目录（浮窗行尾按钮 / Tab 键的唯一落点）：下钻重渲，把手势留在同一个浮窗里。
+  // 进入目录（Tab 键）：下钻重渲，把手势留在同一个浮窗里。
   function enterMentionDir(it) {
     if (!it || (it.kind !== 'pathup' && !(it.kind === 'path' && it.ptype === 'dir'))) return false
     pickEnter(it).then(() => { if (cmd.open) renderCmdPop() })

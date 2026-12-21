@@ -557,7 +557,8 @@ import { popLayer } from '../../core/pop-layer.js'
       activateMention({ kind: 'path', ptype: 'file', path, line: info.line || 0 })
       return
     }
-    if (/^(?:https?:|mailto:)/i.test(url)) window.open(url, '_blank', 'noopener')
+    if (/^https?:\/\//i.test(url)) { openUrlInSideBrowser(url); return }
+    if (/^mailto:/i.test(url)) window.open(url, '_blank', 'noopener')
   }
 
   // 关一枚文件 tab（顶栏文件 pill 的 ×，p = 该 pill 的路径）：从开放集 state.wkFiles 移除。关的是

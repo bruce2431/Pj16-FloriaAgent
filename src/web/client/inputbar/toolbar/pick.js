@@ -149,8 +149,8 @@ import { pickHome } from './scope.js'
       }
       return items
     }
-    // 层内上行（2026-11-10 目录行交互对齐 dsh）：目录行点击 = 引用该目录，行尾「进入目录」按钮 / Tab
-    // = 下钻；此前目录行点击即下钻、另设「引用此目录」固定行，两个手势挤在同一层里反而要记两套。
+    // 层内上行（2026-11-10 目录行交互对齐 dsh）：目录行点击 = 引用该目录，Tab = 下钻；
+    // 此前目录行点击即下钻、另设「引用此目录」固定行，两个手势挤在同一层里反而要记两套。
     if (pick.path) items.push({ kind: 'pathup', name: '上级目录', path: pickParent() })
     if (pick.loading || !pick.entries) return items
     for (const e of pick.entries) {

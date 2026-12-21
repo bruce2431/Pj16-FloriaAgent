@@ -83,6 +83,9 @@ export interface BackendProc {
   child: ChildProcess | null
   /** 从注册表收养（pid 可能是已退出的启动器 shim），存活以端口就绪探测为准 */
   adopted?: boolean
+  /** 启动状态机：launching 仍可等待，failed 带 lastError */
+  state?: 'launching' | 'ready' | 'failed'
+  lastError?: string
 }
 
 export interface BpSession {

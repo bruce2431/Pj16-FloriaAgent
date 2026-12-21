@@ -10,8 +10,36 @@ import { apiUrl } from '../engine/gateway.js'
 import { live, state } from '../engine/state.js'
 import { findSession } from '../engine/sessions.js'
 import { isGlobalLabel } from '../engine/ext-runtime.js'
-import { activeWorkLabel } from '../../core/util.js'
+import { activeWorkLabel, toast } from '../../core/util.js'
 /* @module feature/side-browser/side-browser-host.js */
+
+  // 引擎卡调用：POST /gateway/card-call（label=@engine）→ SubPj6 托管的 moli 驱动库。
+  // 契约见 SubPj5 20261220212507-无头引擎选型与方案/方案.md 第 3 节；回执统一 {ok:true,result}|{ok:false,error:{code,message}}。
+  const ENGINE_CARD_LABEL = '@engine'
+  function normalizeEngineReply(status, data) {
+    if (status === 200 && data && data.ok === true) return { ok: true, result: data.result }
+    if (status === 200 && data && data.ok === false) {
+      const e = data.error
+      if (e && typeof e === 'object') return { ok: false, error: { code: String(e.code || 'E_INTERNAL'), message: String(e.message || '引擎错误') } }
+      const text = String(e || '引擎错误')
+      const codeHit = /E_[A-Z_]+/.exec(text)
+      return { ok: false, error: { code: codeHit ? codeHit[0] : 'E_INTERNAL', message: text } }
+    }
+    if (status === 409) return { ok: false, error: { code: 'E_ENGINE_DOWN', message: '引擎卡不在场' } }
+    if (status === 503) return { ok: false, error: { code: 'E_ENGINE_DOWN', message: '无在线持卡浏览器' } }
+    if (status === 504) return { ok: false, error: { code: 'E_TIMEOUT', message: '引擎命令超时' } }
+    return { ok: false, error: { code: 'E_INTERNAL', message: String((data && (data.error || data.message)) || ('HTTP ' + status)) } }
+  }
+  function engineCardCall(cmd, args) {
+    const timeoutMs = cmd === 'page.frame' || cmd === 'page.state' ? 4000 : 15000
+    return fetch(apiUrl('/gateway/card-call'), {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ cmd, label: ENGINE_CARD_LABEL, args: args || {}, timeoutMs }),
+    })
+      .then((res) => res.json().catch(() => null).then((data) => normalizeEngineReply(res.status, data)))
+      .catch((err) => ({ ok: false, error: { code: 'E_ENGINE_DOWN', message: String((err && err.message) || err) } }))
+  }
 
   // 起始页磁贴 = 本项目每个 preview 卡各一项（名称取 card.json title，URL 各自独立），
   // 有传统单页预览时再补一项「<项目 label> 主页」。卡表来自网关 /gateway/preview-cards；
@@ -103,12 +131,90 @@ import { activeWorkLabel } from '../../core/util.js'
     return fetchPreviewLinks(label)
   }
 
+  // 起始页搜索面板数据源：全部有预览的项目链接（各项目磁贴同口径，附 project 名）。
+  let allLinksCache = null // { at, links }
+  function allProjectLinks() {
+    if (allLinksCache && Date.now() - allLinksCache.at < PREVIEW_LINKS_TTL) return Promise.resolve(allLinksCache.links)
+    return fetch(apiUrl('/gateway/sessions'))
+      .then((r) => (r.ok ? r.json() : null))
+      .then((d) => {
+        const groups = Array.isArray(d && d.groups) ? d.groups : []
+        const labels = groups
+          .filter((g) => g && g.hasPreview && typeof g.label === 'string' && g.label && !isGlobalLabel(g.label))
+          .map((g) => g.label)
+        return Promise.all(labels.map((label) =>
+          projectPreviewLinks(label).then((links) =>
+            (Array.isArray(links) ? links : []).map((l) => ({ ...l, project: label }))),
+        )).then((parts) => {
+          const out = []
+          for (const part of parts) for (const l of part) out.push(l)
+          allLinksCache = { at: Date.now(), links: out }
+          return out
+        })
+      })
+      .catch(() => [])
+  }
+
+  // 侧栏浏览器启动钩子：进入 /backend/<label>/… 前先让网关执行该卡启动脚本并等就绪；
+  // 成功后 fetch 已带回 floria_bp2 代理票，随后 iframe 同源导航直接放行（不在 URL 放 token）。
+  async function launchSideBrowserTarget(info) {
+    const raw = String((info && info.url) || '')
+    if (!raw) return { ok: true }
+    let u
+    try {
+      u = new URL(raw, location.href)
+    } catch {
+      return { ok: false, error: '无效的启动地址' }
+    }
+    if (u.origin !== location.origin || !u.pathname.startsWith('/backend/')) return { ok: true }
+    let label = ''
+    try {
+      label = decodeURIComponent(u.pathname.slice('/backend/'.length).split('/').filter(Boolean)[0] || '')
+    } catch {
+      label = ''
+    }
+    if (!label) return { ok: false, error: '缺少项目 label' }
+    const ctl = new AbortController()
+    const timer = setTimeout(() => ctl.abort(), 25000)
+    try {
+      const res = await fetch(apiUrl('/gateway/preview/launch'), {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ label, url: u.pathname + u.search }),
+        signal: ctl.signal,
+      })
+      const d = await res.json().catch(() => null)
+      if (!res.ok || !d || d.ok === false) {
+        return { ok: false, error: (d && d.error) || '启动失败（HTTP ' + res.status + '）' }
+      }
+      return { ok: true, name: d.name || '', localName: (info && info.localName) || '' }
+    } catch (e) {
+      if (e && e.name === 'AbortError') return { ok: false, error: '启动超时，请重试' }
+      return { ok: false, error: '启动请求失败：' + String((e && e.message) || e) }
+    } finally {
+      clearTimeout(timer)
+    }
+  }
+
   const FILES_LINK = { name: '文件', page: 'files', path: '', mark: 'F', color: '#6b7280' }
 
   function homeLinks() {
     const links = [FILES_LINK]
+    // 终端标签页（2026-12-16）：当前会话在线 CLI 进程的交互终端；命令不写转录、不进消息流。
+    const sid = state.currentHash || ''
+    if (sid) {
+      const curLabel = activeWorkLabel()
+      links.push({
+        name: '终端',
+        page: 'terminal',
+        session: sid,
+        label: curLabel && !isGlobalLabel(curLabel) ? curLabel : '',
+        mark: '>_',
+        color: '#334155',
+      })
+    }
     // 起始页磁贴跟随项目选择器；项目选择器为「全局（默认）」时回退到当前会话所属项目。
-    // 仅当会话本身也属全局（sessionProject 为空）时才只留「文件」。
+    // 仅当会话本身也属全局（sessionProject 为空）时只留「文件」「终端」。
     const label = activeWorkLabel()
     if (!label || isGlobalLabel(label)) return links
     const hit = previewLinksCache.get(label)
@@ -188,7 +294,8 @@ import { activeWorkLabel } from '../../core/util.js'
         label: src.label, url: new URL(nav.url, location.href).href, card, payload,
         timer: setTimeout(() => { pendingCardInit = null }, 8000),
       }
-      sideBrowserCtl.navigateInternal(nav.url, nav.localName)
+      // 新开标签页打开目标卡并激活（保留原 PDF 标签）；当前仍是空白起始页时组件会就地复用该标签。
+      sideBrowserCtl.dispatch('open', { url: nav.url, localName: nav.localName })
     })
   }
 
@@ -205,22 +312,16 @@ import { activeWorkLabel } from '../../core/util.js'
     btn.title = on ? '收起侧边浏览器' : '侧边浏览器'
   }
 
-  // 侧栏浏览器与插件/管理页互斥：只在会话卡或编辑卡在场时显示；全局空态、插件页、管理卡、项目预览
-  // 一律 suppress（保留 open 状态，回到会话/编辑卡自动恢复）。
-  function syncSideBrowserScope(opts) {
+  // 可见性全局化：不再按项目/语境隐藏侧栏浏览器——展开状态只由用户开合决定，
+  // 切换项目、新建会话、空态、编辑卡、插件页与管理卡均保持展开。
+  function syncSideBrowserScope() {
     if (!sideBrowserCtl) return
-    const shown = state.wkMainTab === 'file' && !!state.workFile
-      ? 'file'
-      : state.wkMainTab === 'plugins' ? 'plugins' : 'chat'
-    // #preview 路由本身就是「在侧栏浏览器打开项目预览」，强制放行。
-    const force = !!(opts && opts.forceShow)
-    const allow = force || (!state.mgr && !state.preview && shown !== 'plugins' &&
-      (shown === 'file' || !!state.currentHash))
-    sideBrowserCtl.setSuppressed(!allow)
+    sideBrowserCtl.setSuppressed(false)
   }
 
   // 项目切换后重渲起始页磁贴（缓存按 label 分键，refreshHome 只清签名重取）。
   function refreshSideBrowserHome() {
+    allLinksCache = null
     try { if (sideBrowserCtl) sideBrowserCtl.refreshHome() } catch { /* 未挂载时忽略 */ }
   }
 
@@ -236,6 +337,9 @@ import { activeWorkLabel } from '../../core/util.js'
       appOrigin: location.origin,
       configUrl: '/browser/Config/tabs.json',
       getHomeLinks: homeLinks,
+      getStartLinks: allProjectLinks,
+      launchTarget: launchSideBrowserTarget,
+      engineCall: engineCardCall,
       onChange: syncBrowserButton,
       // 自动注册：组件为 /preview/<label>/、/backend/<label>/ web 帧上报 mount/unmount/active，
       // 这里把帧挂进卡片总线——预览卡（floria-pv）的 broadcast 与 src-open 才能经同一总线到达。
@@ -269,9 +373,10 @@ import { activeWorkLabel } from '../../core/util.js'
     cardBus.registerInlineCard({
       instanceId: SIDE_BROWSER_INSTANCE,
       ns: SIDE_BROWSER_INSTANCE,
-      cmds: ['open', 'load', 'page', 'back', 'forward', 'reload', 'close', 'state', 'locate'],
+      cmds: ['open', 'load', 'page', 'back', 'forward', 'reload', 'close', 'state', 'locate', 'engine'],
       handlers: {
         open: invoke('open'),
+        engine: invoke('engineOpen'),
         load: invoke('load'),
         page: invoke('page'),
         back: invoke('back'),
@@ -300,9 +405,38 @@ import { activeWorkLabel } from '../../core/util.js'
     syncBrowserButton()
   }
 
+// 外链统一落点：侧边浏览器新标签打开（md 链接、README 链接、编辑卡外链共用）。
+function openUrlInSideBrowser(url) {
+  const href = String(url || '').trim()
+  if (!href) return Promise.resolve(null)
+  return cardBus.callCard({ instanceId: SIDE_BROWSER_INSTANCE }, 'open', { url: href }, { timeoutMs: 15000 }).then((ack) => {
+    if (ack && ack.ok === false) throw new Error(ack.error || '打开失败')
+    return ack ? ack.result : null
+  }).catch((e) => {
+    toast((e && e.message) || String(e))
+    return null
+  })
+}
+
+// 应用内全部 http(s) 链接 → 侧边浏览器（不占系统浏览器新标签）。跳过侧栏浏览器自身、
+// 带 download 的链接、修饰键点击与拖选文本的收尾点击（与 chip 跳转同一守卫）。
+document.addEventListener('click', (e) => {
+  if (e.defaultPrevented || e.button !== 0 || e.metaKey || e.ctrlKey || e.shiftKey || e.altKey) return
+  const a = e.target && e.target.closest ? e.target.closest('a[href]') : null
+  if (!a || a.closest('#side-browser') || a.hasAttribute('download')) return
+  const href = String(a.getAttribute('href') || '').trim()
+  if (!/^https?:\/\//i.test(href)) return
+  const sel = window.getSelection()
+  if (sel && !sel.isCollapsed && String(sel).trim()) return
+  e.preventDefault()
+  openUrlInSideBrowser(href)
+})
+
 export {
   activeSideBrowserFrame,
+  allProjectLinks,
   initSideBrowser,
+  openUrlInSideBrowser,
   projectPreviewLinks,
   refreshSideBrowserHome,
   sideBrowserFrameBySource,

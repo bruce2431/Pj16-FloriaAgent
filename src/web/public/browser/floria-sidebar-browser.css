@@ -22,18 +22,38 @@
 }
 #side-browser.dsb-host[hidden] { display: none !important; }
 
-/* 展开态：会话卡让出右侧列（面板宽 + 右缘 2px + 4px 缝）；插件管理卡在场时浏览器不显示也不缩卡。 */
-#chat-area.has-browser:not(:has(#plugins-card:not([hidden]))) > #session-card,
-#chat-area.has-browser > #work-editor {
-  margin-right: calc(var(--dsb-width, 460px) + 6px);
+/* 出入场：展开自右缘滑入淡显；收起反向播放（dsb-leaving 由组件挂上，播完再 hidden）。 */
+@keyframes dsb-enter {
+  from { opacity: 0; transform: translateX(28px); }
+  to { opacity: 1; transform: translateX(0); }
+}
+@keyframes dsb-leave {
+  from { opacity: 1; transform: translateX(0); }
+  to { opacity: 0; transform: translateX(28px); }
+}
+#side-browser.dsb-host:not([hidden]) { animation: dsb-enter 0.22s cubic-bezier(0.22, 0.61, 0.36, 1); }
+#side-browser.dsb-host.dsb-leaving { animation: dsb-leave 0.18s cubic-bezier(0.4, 0, 1, 1) forwards; pointer-events: none; }
+
+/* 展开态：主区内容让出右侧列（面板宽 + 右缘 2px + 4px 缝），插件页与管理卡同口径。 */
+#chat-area > #session-card,
+#chat-area > #work-editor,
+#chat-area > #wk-plugins-pane,
+#chat-area > .view-card.mgr,
+#chat-area > .chat-topbar {
   transition: margin-right 0.2s cubic-bezier(0.22, 0.61, 0.36, 1);
 }
+#chat-area.has-browser > #session-card,
+#chat-area.has-browser > #work-editor,
+#chat-area.has-browser > #wk-plugins-pane,
+#chat-area.has-browser > .view-card.mgr {
+  margin-right: calc(var(--dsb-width, 460px) + 6px);
+}
 #chat-area.dsb-resizing > #session-card,
-#chat-area.dsb-resizing > #work-editor { transition: none; }
+#chat-area.dsb-resizing > #work-editor,
+#chat-area.dsb-resizing > #wk-plugins-pane,
+#chat-area.dsb-resizing > .view-card.mgr { transition: none; }
 #chat-area.dsb-resizing,
 #chat-area.dsb-resizing * { cursor: col-resize !important; user-select: none !important; }
-
-#chat-area:has(#plugins-card:not([hidden])) > #side-browser.dsb-host { display: none !important; }
 
 /* 全屏态（折叠钮左侧按钮）：浏览器铺满 #chat-area，会话卡不再右缩，左缘拖宽把手隐藏。 */
 #side-browser.dsb-host.dsb-full {
@@ -185,6 +205,22 @@
 .dsb-tab:hover .dsb-tabClose,
 .dsb-tab.dsb-tabActive .dsb-tabClose { visibility: visible; opacity: 1; }
 .dsb-tabClose:hover { color: var(--text); background: var(--field-3); }
+
+.dsb-tabAdd {
+  display: grid;
+  flex: none;
+  width: 28px;
+  height: 28px;
+  margin-left: 2px;
+  padding: 0;
+  color: var(--text-2);
+  background: transparent;
+  border: 0;
+  border-radius: 6px;
+  place-items: center;
+  cursor: pointer;
+}
+.dsb-tabAdd:hover { color: var(--text); background: var(--hover); }
 
 .dsb-stripFill { flex: 1 1 auto; min-width: 0; }
 .dsb-stripChrome { display: flex; flex: none; gap: 2px; align-items: center; }
@@ -343,6 +379,71 @@
   background: var(--dsb-bg-base);
 }
 
+/* 引擎载体（AI 专用浏览器）：画面由 page.frame 轮询帧填充，输入转发到无头引擎。 */
+.dsb-engineSurface {
+  position: relative;
+  display: flex;
+  flex: 1 1 auto;
+  min-width: 0;
+  min-height: 0;
+  overflow: hidden;
+  outline: none;
+  background: var(--dsb-bg-base);
+  cursor: default;
+  touch-action: none;
+}
+.dsb-engineFrame {
+  display: block;
+  width: 100%;
+  height: 100%;
+  object-fit: fill;
+  user-select: none;
+}
+.dsb-engineError {
+  position: absolute;
+  inset: 0;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  padding: 24px 18px;
+  text-align: center;
+  font-size: 13px;
+  color: var(--text-2, #666);
+  background: var(--dsb-bg-base);
+}
+
+/* AI 接管视觉：Agent 光标气泡、受控标签页呼吸描边、侧栏面板整体光环。 */
+.dsb-engineCursor { cursor: default; }
+.dsb-engineCursorLabel { font-variant-numeric: tabular-nums; }
+@keyframes dsb-aiPulse {
+  0%, 100% { box-shadow: inset 0 0 0 1px color-mix(in srgb, var(--accent, #7c5cff) 50%, transparent), 0 0 0 0 transparent; }
+  50% { box-shadow: inset 0 0 0 1px var(--accent, #7c5cff), 0 0 22px 0 color-mix(in srgb, var(--accent, #7c5cff) 40%, transparent); }
+}
+@keyframes dsb-aiDot {
+  0%, 100% { opacity: .35; transform: scale(.85); }
+  50% { opacity: 1; transform: scale(1.15); }
+}
+#side-browser.dsb-host.dsb-aiActive .dsb-pane {
+  border-radius: inherit;
+  animation: dsb-aiPulse 1.6s ease-in-out infinite;
+}
+.dsb-tab.dsb-tabAi {
+  background: color-mix(in srgb, var(--accent, #7c5cff) 14%, var(--active, transparent));
+  box-shadow: inset 0 0 0 1px color-mix(in srgb, var(--accent, #7c5cff) 60%, transparent);
+  color: var(--text);
+}
+.dsb-tab.dsb-tabAi .dsb-tabTitle::after {
+  content: "";
+  flex: none;
+  width: 6px;
+  height: 6px;
+  margin-left: 4px;
+  border-radius: 50%;
+  background: var(--accent, #7c5cff);
+  box-shadow: 0 0 6px var(--accent, #7c5cff);
+  animation: dsb-aiDot 1s ease-in-out infinite;
+}
+
 .dsb-placeholder {
   position: absolute;
   inset: 0;
@@ -350,6 +451,43 @@
   pointer-events: none;
 }
 .dsb-placeholder[hidden] { display: none; }
+
+/* 应用启动态：进入 /backend 目标前等待网关启动脚本就绪，失败给重试。 */
+.dsb-launch-state {
+  position: absolute;
+  inset: 0;
+  z-index: 2;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  gap: 12px;
+  padding: 24px 18px;
+  color: var(--dsb-label-secondary);
+  background: var(--dsb-bg-base);
+  font-size: 12px;
+  text-align: center;
+}
+.dsb-launch-spin {
+  width: 22px;
+  height: 22px;
+  border: 2px solid var(--dsb-border-l);
+  border-top-color: var(--dsb-focus);
+  border-radius: 999px;
+  animation: dsb-spin 0.8s linear infinite;
+}
+@keyframes dsb-spin { to { transform: rotate(360deg); } }
+.dsb-launch-msg { max-width: 100%; line-height: 1.5; word-break: break-word; }
+.dsb-launch-retry {
+  padding: 4px 14px;
+  border: 1px solid var(--dsb-border-l);
+  border-radius: var(--dsb-radius-sm);
+  background: var(--dsb-hover);
+  color: var(--dsb-label-primary);
+  font: inherit;
+  cursor: pointer;
+}
+.dsb-launch-retry:hover { background: var(--dsb-bg-layer-); }
 
 /* 起始页（2026-12-06）：隐式标签页，居中搜索栏 + 常用磁贴。 */
 .dsb-start {
@@ -366,52 +504,27 @@
   pointer-events: auto;
 }
 
-.dsb-startSearch {
-  display: flex;
-  align-items: center;
-  gap: 8px;
-  box-sizing: border-box;
+/* 起始页搜索：参考液态玻璃 GlassSearch 组件的挂载位（样式由组件自带 Tailwind 产物提供）。 */
+.dsb-startSearchHost {
+  position: relative;
+  z-index: 2;
   width: 100%;
   max-width: 420px;
-  height: 38px;
-  padding: 0 6px 0 12px;
-  background: var(--dsb-bg-layer-1);
-  border: 0.5px solid var(--dsb-border-l2);
-  border-radius: 999px;
-}
-.dsb-startSearch:focus-within { border-color: var(--dsb-focus); }
-.dsb-startMag {
-  display: inline-flex;
-  flex: none;
-  color: var(--dsb-label-tertiary);
-}
-.dsb-startMag svg { display: block; }
-.dsb-startInput {
-  flex: 1 1 auto;
-  min-width: 0;
-  height: 100%;
-  padding: 0;
   color: var(--dsb-label-primary);
+}
+/* 宿主全局 input:focus-visible 蓝色描边会套在组件输入框上（组件自带 outline-none 被更高特指度盖住）。 */
+.dsb-startSearchHost input:focus-visible { outline: none; }
+/* 组件按 Tailwind 项目假设自带 preflight（清除 UA 的 input/button 描边与内垫）；宿主未启用 preflight，
+   只在该挂载位内补回这一层重置，不污染宿主全局。 */
+:where(.dsb-startSearchHost) :where(input, button) {
+  box-sizing: border-box;
+  margin: 0;
+  padding: 0;
+  color: inherit;
   font: inherit;
-  font-size: 13px;
   background: transparent;
   border: 0;
-  outline: none;
 }
-.dsb-startInput::placeholder { color: var(--dsb-label-tertiary); }
-.dsb-startGo {
-  flex: none;
-  height: 28px;
-  padding: 0 14px;
-  color: #fff;
-  font: inherit;
-  font-size: 12px;
-  background: var(--dsb-focus);
-  border: 0;
-  border-radius: 999px;
-  cursor: pointer;
-}
-.dsb-startGo:hover { filter: brightness(1.06); }
 
 .dsb-startGrid {
   display: grid;

@@ -10,9 +10,10 @@ import { cardBus } from '../engine/card-bus.js'
 import { apiUrl } from '../engine/gateway.js'
 import { ALL, state } from '../engine/state.js'
 import { findSession, hashOf, loadSessions, sessionCwd } from '../engine/sessions.js'
-import { joinFsPath, unescapeMentionPath } from '../core/mention-syntax.js'
+import { decPath, joinFsPath, pj15UrlOf, unescapeMentionPath } from '../core/mention-syntax.js'
 import { sessionProjLabel, toast } from '../core/util.js'
 import { setCurrentProject } from '../sidebar/work.js'
+import { allProjectLinks } from './side-browser/side-browser-host.js'
 /* @module feature/mention-nav.js */
 
   const MENTION_NAV_CARD_TIMEOUT = 15000
@@ -31,14 +32,16 @@ import { setCurrentProject } from '../sidebar/work.js'
       return { kind: 'path', ptype: el.dataset.mptype === 'dir' ? 'dir' : 'file', path: el.dataset.mname || '', line: Number(el.dataset.mline) || 0 }
     }
     if (m === 'plugin') return { kind: 'plugin', name: el.dataset.mname || '' }
+    if (m === 'pj15') return { kind: 'href', href: el.dataset.mhref || '' }
     return null
   }
 
   // 链接解析产物（core/mention-syntax.js 的 parseRefUrl）→ 跳转目标。
-  // session{sid}、plugin/skill{name}、dir{path}、quote{qkind,idx|path,p0}、pj15（外部页自己消费）。
+  // session{sid}、plugin/skill{name}、dir{path}、quote{qkind,idx|path,p0}。
   function mentionTargetFromSpec(spec) {
     if (!spec || typeof spec !== 'object') return null
     if (spec.kind === 'session') return { kind: 'session', sid: spec.sid || '' }
+    if (spec.kind === 'pj15url') return { kind: 'href', href: spec.href || '' }
     if (spec.kind === 'plugin' || spec.kind === 'skill') return { kind: 'plugin', name: spec.name || '' }
     if (spec.kind === 'dir') return { kind: 'path', ptype: 'dir', path: spec.path || '' }
     if (spec.kind === 'quote') {
@@ -154,33 +157,61 @@ import { setCurrentProject } from '../sidebar/work.js'
     await callMentionCard({ instanceId: 'floria-work-plugins' }, 'openDetail', { name: n }, 20000)
   }
 
+  // 侧边浏览器「编辑标签页」打开项目内文件：文件链接与变更卡文件行共用这一落点。
+  function openEditorPage(project, rel) {
+    return callMentionCard({ instanceId: 'floria-side-browser' }, 'page', {
+      id: 'edit',
+      payload: { label: project, path: rel, session: state.currentHash },
+    })
+  }
+
+  // Pj15 条目 → 浏览器可达的真地址：项目归属由预览链接解析，地址形态只由 pj15UrlOf 一处构造。
+  async function resolvePj15Url(f) {
+    if (!f || !(String(f.path || '').trim() || String(f.id || '').trim())) return ''
+    const refLabel = String(f.label || '').trim()
+    const links = await allProjectLinks()
+    const hit = links.find((l) => l && l.project && refLabel && (l.project.indexOf(refLabel) >= 0 || l.localName === refLabel))
+      || links.find((l) => l && /Pj15/i.test(String(l.project || '')))
+    if (!hit || !hit.url) return ''
+    const bm = /^\/backend\/([^/?#]+)\//.exec(String(hit.url))
+    if (!bm) return ''
+    const origin = typeof location !== 'undefined' && location.origin ? location.origin : ''
+    return pj15UrlOf(origin, decPath(bm[1]), f)
+  }
+
+  // 链接 → 侧边浏览器可打开的地址：http(s)/local:/应用内路径原样透传。
+  async function openHrefInSideBrowser(href) {
+    const url = String(href || '').trim()
+    if (!/^https?:\/\//i.test(url) && !/^local:/i.test(url) && !url.startsWith('/')) throw new Error('无法解析链接：' + url)
+    return callMentionCard({ instanceId: 'floria-side-browser' }, 'open', { url })
+  }
+
   // ---------- 唯一入口 ----------
   async function runMentionTarget(t) {
     if (t.kind === 'session') return activateSessionChip(t)
     if (t.kind === 'reply') return callMentionCard({ instanceId: 'floria-chat' }, 'scroll', { line: t.idx })
     if (t.kind === 'plugin') return activatePluginChip(t.name)
+    if (t.kind === 'href') return openHrefInSideBrowser(t.href)
     if (t.kind === 'ref') {
       // 引用 chip 保持原行为：不自动切模式/项目，卡内门禁失败由 toast 呈现
       return callMentionCard({ instanceId: 'floria-work' }, 'scroll', { path: t.path, line: t.line || 0 })
     }
     if (t.kind === 'path') {
       const r = resolveMentionPath(t.path)
-      await ensureMentionWork(r.project)
-      if (t.ptype === 'dir') return callMentionCard({ instanceId: 'floria-work' }, 'reveal', { path: r.rel })
-      return callMentionCard({ instanceId: 'floria-work' }, 'scroll', { path: r.rel, line: t.line || 0 }) // 文件链接带行号（`[名](路径:行)`）
+      if (t.ptype === 'dir') {
+        await ensureMentionWork(r.project)
+        return callMentionCard({ instanceId: 'floria-work' }, 'reveal', { path: r.rel })
+      }
+      return openEditorPage(r.project, r.rel)
     }
   }
 
-  // 变更卡文件行入口（chat/messages/change-card.js 调用）：改动 = 本轮 diff，统一走侧边浏览器
-  // 「编辑标签页」（与普通文件链接不同，后者进主区编辑器）。
+  // 变更卡文件行入口（chat/messages/change-card.js 调用）：改动 = 本轮 diff，统一走侧边浏览器「编辑标签页」。
   async function openChangedFile(rawPath) {
     // 改动记录里是文件系统原始路径（Windows 反斜杠）；先归一分隔符——resolveMentionPath 的
     // unescape 会把「\X」当转义符吃掉整条路径。
     const r = resolveMentionPath(String(rawPath == null ? '' : rawPath).replace(/\\/g, '/'))
-    return callMentionCard({ instanceId: 'floria-side-browser' }, 'page', {
-      id: 'edit',
-      payload: { label: r.project, path: r.rel, session: state.currentHash },
-    })
+    return openEditorPage(r.project, r.rel)
   }
 
   // 消息内文件引用 chip 的「在资源管理器中打开」（dsh 文件卡同形）：复用 work 文件树同一条

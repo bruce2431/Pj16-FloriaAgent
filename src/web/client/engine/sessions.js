@@ -65,7 +65,7 @@ import { toast } from '../core/util.js'
 
   let sessionCwd = null // 当前会话启动根（网关 /gateway/session 附带，取自 jsonl 记录 cwd）；变更卡相对路径显示用
   async function fetchMessages(sessionId) {
-    if (needToken()) return { messages: [], context: null, usage: null, model: null, modelTs: null, effort: undefined } // token 门锁定态
+    if (needToken()) return { messages: [], context: null, usage: null, model: null, modelTs: null, effort: undefined, permissionMode: null } // token 门锁定态
     const res = await fetch(apiUrl('/gateway/session?id=' + encodeURIComponent(sessionId)))
     const data = await res.json()
     if (!Array.isArray(data.messages)) throw new Error(data.error || 'bad response')
@@ -82,7 +82,8 @@ import { toast } from '../core/util.js'
     // effort（2026-11-06 每会话思考等级）：网关有该会话档位镜像才给键——缺键 = 该会话没改过档
     // （web 回落全局默认），null = 明确 Off。
     // filesState = 摘要浮层快照（CLI files-state 上报：粘贴/上传文件 + send_user_file 新建文件），无则 null。
-    return { messages: data.display || data.messages, context: data.context || null, usage: data.usage || null, filesState: data.filesState || null, model: data.model || null, modelTs: data.modelTs || null, effort: data.effort, vision: !!data.vision, cwd: data.cwd || null, queued: Array.isArray(data.queued) ? data.queued : [], tasks: Array.isArray(data.tasks) ? data.tasks : [], file: typeof data.file === 'string' ? data.file : null, deltaSeq: typeof data.deltaSeq === 'number' ? data.deltaSeq : null }
+    // permissionMode = 该会话权限模式（CLI 上报 / 网关启动记录），无则 null（默认）。
+    return { messages: data.display || data.messages, context: data.context || null, usage: data.usage || null, filesState: data.filesState || null, model: data.model || null, modelTs: data.modelTs || null, effort: data.effort, permissionMode: typeof data.permissionMode === 'string' ? data.permissionMode : null, vision: !!data.vision, cwd: data.cwd || null, queued: Array.isArray(data.queued) ? data.queued : [], tasks: Array.isArray(data.tasks) ? data.tasks : [], file: typeof data.file === 'string' ? data.file : null, deltaSeq: typeof data.deltaSeq === 'number' ? data.deltaSeq : null }
   }
   // 模型 seat 校准（applySessionModel）已于 2026-10-10 分层治理 4B 迁入 inputbar/model-select.js——
   // 它操作的是输入栏状态（MODEL_CUR/modelUserPicked），归 feature 层；engine 不得 import feature。

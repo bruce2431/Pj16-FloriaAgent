@@ -138,7 +138,6 @@ import { composerAppendToken } from './composer-cm.js'
     const toComposer = tgtEd === 'composer'
     const workPath = String(filePath || '')
     for (const f of files) {
-      toast('正在上传 ' + (f.name || '文件') + '…')
       const att = await uploadFile(f, { kind: 'file', workFile: toComposer ? '' : workPath })
       if (!att) continue
       if (toComposer) {
@@ -151,7 +150,6 @@ import { composerAppendToken } from './composer-cm.js'
           ? '当前文件类型未配置正文上传槽位，已作为会话附件保存'
           : '已作为会话附件保存（该槽位无正文引用）')
       }
-      toast('已上传 ' + att.name)
     }
     if (toComposer) syncGwSend()
   }

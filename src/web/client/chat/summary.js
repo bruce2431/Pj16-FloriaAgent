@@ -273,7 +273,6 @@ import { stageSync } from './stage.js'
   }
 
   // 插件行（2026-12-05）：清单内条目，点名称打开插件信息页，右侧 × 从清单移除（不改磁盘启停）。
-  // 名字带 summary 前缀：hero-bar.js 另有 pluginRowHtml，同一 IIFE 内后定义会覆盖（名称断案）。
   function summaryPluginRowHtml(e) {
     return (
       '<div class="summary-row summary-plugin">' +
@@ -432,7 +431,6 @@ import { stageSync } from './stage.js'
         })
         const data = await res.json()
         if (!res.ok || !data.ok) throw new Error(data.error || '创建失败')
-        toast('已创建「' + data.path + '」')
         if (!isDir) openSummaryFile(data.path)
       },
     })
@@ -469,9 +467,7 @@ import { stageSync } from './stage.js'
           bad = f.name + '：' + (e.message || e)
         }
       }
-      if (bad && !okN) toast('上传失败：' + bad)
-      else if (bad) toast(`已上传 ${okN} 个，失败：${bad}`)
-      else toast(`已上传 ${okN} 个文件`)
+      if (bad) toast('上传失败：' + bad)
     })
     inp.click()
   }

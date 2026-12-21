@@ -30,7 +30,7 @@
   <link rel="stylesheet" href="/webui/floria-web.css?v=17" />
   <link rel="stylesheet" href="/styles.css?v=790" />
   <!-- 侧边浏览器（GUI 形态）：右列抽屉样式，对照 SubPj6-FloriaGUI；只在 chat 模式由宿主挂载。 -->
-  <link rel="stylesheet" href="/browser/floria-sidebar-browser.css?v=7" />
+  <link rel="stylesheet" href="/browser/floria-sidebar-browser.css?v=1032" />
 </head>
 <body>
 <div id="app">
@@ -41,13 +41,9 @@
     <aside id="panel">
       <div class="panel-inner">
         <div class="panel-header">
-          <!-- 左上角项目选择器：显示当前项目名，文字颜色即连接状态（灰=未连接，白=已连接，
-               由 setConn 切 .conn-on）。弹层挂 body（fixed），见 inputbar/commands.js。 -->
-          <div class="hdr-proj">
-            <button id="hdr-proj-seat" class="hdr-proj-seat" title="项目" aria-label="项目" aria-haspopup="menu">
-              <span class="hdr-proj-ico"></span><span class="hdr-proj-label">全局</span><span class="hdr-proj-chev"></span>
-            </button>
-          </div>
+          <!-- 左上角项目选择器：液态玻璃 Select 挂载点（inputbar/commands.js → mountProjectSelect）。
+               文字颜色即连接状态（灰=未连接，白=已连接，setConn 切 .hdr-proj 的 .conn-on）。 -->
+          <div class="hdr-proj" id="hdr-proj"></div>
           <!-- 顶栏三件套：🔍搜索 / 🌙日夜 / ⇤折叠。搜索覆盖层 = 全部会话 + 当前项目文件。 -->
           <div class="panel-actions">
             <button id="panel-search" class="act-btn" title="搜索"></button>
@@ -213,6 +209,15 @@
                   <!-- 文件上传：+ 浮窗「上传文件」行触发；POST /gateway/upload 按槽位落盘（会话附件进 file-cache/） -->
                   <input id="file-upload" type="file" multiple hidden />
                   <button id="cmd-btn" class="add" title="命令" aria-label="命令" aria-haspopup="listbox"></button>
+                  <!-- 权限模式座（与模型座同一套件：.trigger chip + 弹层清单，#model-pop 同款样式；
+                       会话态显示该会话上报模式，首页显示新会话目标模式，随建会话下发 --permission-mode）。 -->
+                  <div id="perm-root" class="model-root perm-root">
+                    <button id="perm-seat" class="trigger" title="权限模式" aria-label="权限模式" aria-haspopup="menu">
+                      <span class="triggerLabel"></span>
+                      <span class="chevron"></span>
+                    </button>
+                    <div id="perm-pop" hidden></div>
+                  </div>
                   <!-- 工作文件夹标识（2026-09-02；2026-12-08 去弹层）：只在会话态显示，只读锁定
                        （.locked 白底无箭头，#chat-area.in-session 门控）；项目切换唯一入口 =
                        左上角顶栏选择器（弹层 DOM 在 inputbar/commands.js 动态挂 body）。 -->
@@ -236,16 +241,6 @@
                   </div>
                   <button id="send-btn" class="primary" title="只读查看 · 无法发送" aria-label="发送"></button>
                 </div>
-              </div>
-              <!-- 新建会话下栏（2026-12-05）：项目 / 文件 / 插件三入口。项目入口复用
-                   state.newProject 选择语义（原输入行目标项目 seat 在空态隐藏）；文件列历史
-                   .claude/file-cache（网关 /gateway/fs 只读列举）；插件按 .disabled 标记分
-                   「启用」与「连接插件」两栏。本阶段只读渲染，不接挂载/启停动作。
-                   会话态（#input-wrap.docked）隐藏。 -->
-              <div id="hero-bar" class="hero-bar" aria-label="新建会话选项">
-                <button type="button" class="hb-tab" data-hb="project" aria-haspopup="dialog"><span class="hb-ico"></span><span class="hb-txt">选择项目</span></button>
-                <button type="button" class="hb-tab" data-hb="files" aria-haspopup="dialog"><span class="hb-ico"></span><span class="hb-txt">文件</span></button>
-                <button type="button" class="hb-tab" data-hb="plugins" aria-haspopup="dialog"><span class="hb-ico"></span><span class="hb-txt">插件</span></button>
               </div>
               <!-- composer takeover（2026-10-24 用户定案：底栏不再变形）：审批/提问卡是浮在输入栏
                    上方的独立图层（absolute bottom:100%，覆盖消息流、不推聊天区），从底栏背后上滑出/
@@ -294,55 +289,8 @@
     <div id="side-browser" hidden></div>
   </main>
 
-  <!-- 搜索覆盖层 -->
-  <div id="search-overlay">
-    <div id="search-box">
-      <div class="s-top">
-        <span class="s-title">搜索</span>
-        <button id="search-close" title="关闭">✕</button>
-      </div>
-      <div class="search-row"><span id="s-mag"></span><input id="search-input" placeholder="搜索全部对话…"></div>
-      <div id="search-results"></div>
-    </div>
-  </div>
-  
-  <!-- 风险确认门（dsh RiskConfirmation + Modal：全屏遮罩 + 居中对话框） -->
-  <div id="risk-modal" hidden></div>
-  <!-- 会话重命名弹窗（2026-08-24 侧栏行操作 · DSH rename dialog 移植：mask + dialog + input + 确认） -->
-  <div id="rename-modal" hidden>
-    <div class="mask"></div>
-    <div class="dialog" role="dialog" aria-modal="true" aria-label="重命名会话">
-      <div class="header">
-        <h2 class="title">重命名会话</h2>
-        <button type="button" class="close" aria-label="关闭"><svg viewBox="0 0 16 16" fill="currentColor"><path d="M14.1168 13.197L13.197 14.1167L1.8833 2.80303L2.80309 1.88324L14.1168 13.197Z"/><path d="M13.197 1.88326L14.1168 2.80305L2.80309 14.1168L1.8833 13.197L13.197 1.88326Z"/></svg></button>
-      </div>
-      <div class="body">
-        <input id="rename-input" class="rename-input" type="text" placeholder="输入新标题" maxlength="200" autocomplete="off"/>
-        <div id="rename-error" class="rename-error" role="alert" hidden></div>
-      </div>
-      <div class="footer">
-        <button type="button" class="button outline" id="rename-cancel">取消</button>
-        <button type="button" class="button primary" id="rename-ok">重命名</button>
-      </div>
-    </div>
-  </div>
-  <!-- 大文件下载确认弹窗（work 文件行「下载」；复用 #rename-modal 的 mask/dialog/header/body/footer 骨架） -->
-  <div id="dl-modal" hidden>
-    <div class="mask"></div>
-    <div class="dialog" role="dialog" aria-modal="true" aria-label="确认下载">
-      <div class="header">
-        <h2 class="title">下载大文件</h2>
-        <button type="button" class="close" aria-label="关闭"><svg viewBox="0 0 16 16" fill="currentColor"><path d="M14.1168 13.197L13.197 14.1167L1.8833 2.80303L2.80309 1.88324L14.1168 13.197Z"/><path d="M13.197 1.88326L14.1168 2.80305L2.80309 14.1168L1.8833 13.197L13.197 1.88326Z"/></svg></button>
-      </div>
-      <div class="body">
-        <div id="dl-modal-text"></div>
-      </div>
-      <div class="footer">
-        <button type="button" class="button outline" id="dl-cancel">取消</button>
-        <button type="button" class="button primary" id="dl-ok">仍要下载</button>
-      </div>
-    </div>
-  </div>
+  <!-- 全部中央弹窗（搜索 / 风险确认 / 重命名 / 下载 / 资料库 / 模型 / 大图）改由
+       window.FloriaGlassDialog 液态玻璃壳动态渲染，不再在此保留静态弹窗 DOM。 -->
 </div>
 
 <!-- 弹窗层（2026-12-10 用户定案）：所有浮动弹层（下拉 / 行菜单 / 浮窗 / 浮起克隆）统一挂这里。
@@ -374,6 +322,12 @@
 <!-- 侧边浏览器组件（2026-12-09）：SubPj5 包构建的全局 IIFE，挂 window.FloriaSideBrowser；
      side-browser-host.js 显式取用，缺失即抛错，故须在 app.js 之前加载。 -->
 <script src="/browser/floria-side-browser.iife.js?v=1"></script>
-<script src="/app.js?v=950"></script>
+<!-- 中央弹窗液态玻璃壳（2026-12-18）：SubPj5 包构建的全局 IIFE，挂 window.FloriaGlassDialog；
+     各中央弹窗经 open() 调用，须在 app.js 之前加载。 -->
+<script src="/browser/floria-glass-dialog.iife.js?v=1032"></script>
+<!-- 液态玻璃菜单族（2026-12-18）：SubPj5 包构建的全局 IIFE，挂 window.FloriaGlassMenus
+     （右键菜单 / 侧栏项目选择器），须在 app.js 之前加载。 -->
+<script src="/browser/floria-glass-menus.iife.js?v=1032"></script>
+<script src="/app.js?v=1032"></script>
 </body>
 </html>

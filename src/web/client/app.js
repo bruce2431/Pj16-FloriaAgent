@@ -13,16 +13,17 @@ import { setChar } from './core/char.js'
 import { GATEWAY, HOT_RELOAD, initGateway, detectGateway, setGatewayPorts } from './engine/gateway.js'
 import { I } from './core/icons.js'
 import { initLive } from './engine/live-connection.js'
-import { setLiveEffortHook, setLiveModelHook, setLivePorts } from './engine/live.js'
+import { setLiveEffortHook, setLiveModelHook, setLivePermissionHook, setLivePorts } from './engine/live.js'
 import { applySessionEffort, applySessionModel } from './inputbar/model-select.js'
+import { applySessionPermissionMode } from './inputbar/permission-select.js'
 import { bootRegistry, isCardAllowedInContext } from './engine/registry.js'
 import { loadSessions } from './engine/sessions.js'
-import { inputEl, overlay, sInput, sidebar, state } from './engine/state.js'
+import { inputEl, sidebar, state } from './engine/state.js'
 import { isMobile } from './core/util.js'
 import { initCodeBlock } from './core/markdown.js'
 import { saveMgrView } from './core/storage.js'
 import { gwSend, syncGwSend } from './inputbar/send.js'
-import { openSearch, renderSearch } from './sidebar/bubble-search.js'
+import { openSearch } from './sidebar/bubble-search.js'
 import { renderProject } from './sidebar/mgr.js'
 import { setPanel, newWebSession, renderRecent, getFirstSendHash, setFirstSendHash } from './sidebar/recent.js'
 import { initWork, ensureWork } from './sidebar/work.js'
@@ -30,7 +31,6 @@ import { loadMgrData, loadModelsData } from './sidebar/mgr-data.js'
 import { closeMentionPop, onInputChange } from './inputbar/mention.js'
 import { initSideBrowser } from './feature/side-browser/side-browser-host.js'
 import './feature/mention-icons.js' // 注册 chip 插件/技能的自声明图标解析（副作用模块）
-import { initHeroBar } from './inputbar/hero-bar.js'
 // 分层治理 4C/4D（2026-10-10）：engine/{live,gateway,auth}.js 的 feature 端口实参——入口（layer 4）统一接线。
 import { absorbPending, fmtDur, getCharNote, getLastSegInfo, getPendingUserMsgs, isEndStop, isRealUser, messagesHtml, queueClaimAdopt, setPendingUserMsgs, stampMsgIn, statusFlags } from './chat/messages.js'
 import { claimStartTs, syncTurnLive, addSystem } from './chat/turn-live.js'
@@ -109,12 +109,7 @@ import { renderSummary } from './chat/summary.js'
     else { saveMgrView(); navigate('#mgr/' + k) }
   })
 
-  // 搜索
-  $('s-mag').innerHTML = I.mag
-  sInput.addEventListener('input', renderSearch)
-  $('search-close').addEventListener('click', () => overlay.classList.remove('show'))
-  overlay.addEventListener('click', (e) => { if (e.target === overlay) overlay.classList.remove('show') })
-
+  // 搜索弹窗的输入与关闭由液态玻璃壳（sidebar/bubble-search.js）自管。
 
 /* @module __app__ #2 */
   // ---------- 启动 ----------
@@ -151,6 +146,7 @@ import { renderSummary } from './chat/summary.js'
     })
     setLiveModelHook(applySessionModel) // 实时同步：CLI 上报模型 → 校准输入栏模型 seat
     setLiveEffortHook(applySessionEffort) // 2026-11-06 思考等级同链：实时刷新回程校准本会话档位
+    setLivePermissionHook(applySessionPermissionMode) // 权限模式同链：SSE 上报模式校准输入栏权限座
     setPanel(false)
     setChar(1) // 启动默认形象
     // 2026-08-30 改定案（用户）：刷新保留当前界面——/session/<hash> 直进恢复，boot 不再把会话路径
@@ -167,7 +163,6 @@ import { renderSummary } from './chat/summary.js'
     bootRegistry()
     initWork()
     initSideBrowser() // 侧边浏览器（右缘抽屉）：挂载 + inline 卡注册
-    initHeroBar() // 新建会话下栏（项目/文件/插件）：只读渲染，空态显示
     route()
     if (GATEWAY) initGateway()
     else if (window.__FLORIA_DEMO__) composerPlaceholder('输入消息，Enter 发送') // ?demo=1：无后端但界面按可编辑态展示

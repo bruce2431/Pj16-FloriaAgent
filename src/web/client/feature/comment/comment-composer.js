@@ -53,7 +53,7 @@ import { popLayer } from '../../core/pop-layer.js'
         resolved: false,
       }
       cmtClosePop()
-      if (await cmtAdd(snap.proj || state.workProj, entry)) toast('已添加评论')
+      await cmtAdd(snap.proj || state.workProj, entry)
     }
     pop.querySelector('.cmp-ok').addEventListener('click', submit)
     ta.addEventListener('keydown', (e) => {

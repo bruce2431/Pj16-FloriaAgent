@@ -40,7 +40,6 @@ import { isTempProjLabel } from '../../core/util.js'
           renderFileSection()
           applyPanes() // 顶栏文件名 pill 跟着新路径重渲
         }
-        toast('已重命名为「' + data.name + '」')
       },
     })
   }
@@ -85,7 +84,6 @@ import { isTempProjLabel } from '../../core/util.js'
         applyPanes() // 删掉当前打开的文件 → 文件 tab 退场、下沉格切回聊天/空
         loadProjectTree(state.workProj, true)
       }
-      toast('已移入 ' + data.trash)
     } catch (e) {
       toast('删除失败：' + (e.message || e))
     }
@@ -97,7 +95,6 @@ import { isTempProjLabel } from '../../core/util.js'
     const lab = label == null ? state.workProj : label
     const curWork = lab === state.workProj
     try {
-      toast('正在归档「' + baseOf(p) + '」…')
       const res = await fetch(apiUrl('/gateway/file/archive'), {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
@@ -115,7 +112,6 @@ import { isTempProjLabel } from '../../core/util.js'
         applyPanes()
         loadProjectTree(state.workProj, true)
       }
-      toast('已归档到 ' + data.path + '，原目录移入 ' + data.trash)
     } catch (e) {
       toast('归档失败：' + (e.message || e))
     }
@@ -182,7 +178,6 @@ import { isTempProjLabel } from '../../core/util.js'
     if (!label) return
     try {
       if (state.workProj === label && wkEdDirty) await wkEdFlush() // 未保存编辑先落盘，否则归档包缺最新内容
-      toast('正在归档「' + label + '」…')
       const res = await fetch(apiUrl('/gateway/project/archive'), {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
@@ -191,7 +186,6 @@ import { isTempProjLabel } from '../../core/util.js'
       const data = await res.json().catch(() => ({}))
       if (!res.ok || !data.ok) throw new Error(data.error || '归档失败')
       await wkAfterProjectGone(label)
-      toast('已归档到 ' + data.archive)
     } catch (e) {
       toast('归档失败：' + (e.message || e))
     }
@@ -207,7 +201,6 @@ import { isTempProjLabel } from '../../core/util.js'
       const data = await res.json().catch(() => ({}))
       if (!res.ok || !data.ok) throw new Error(data.error || '删除失败')
       await wkAfterProjectGone(label)
-      toast('已移入 ' + data.trash)
     } catch (e) {
       toast('删除失败：' + (e.message || e))
     }
@@ -245,7 +238,6 @@ import { isTempProjLabel } from '../../core/util.js'
         renderWorkChrome()
         renderFileSection()
         renderTopbar()
-        toast('项目已重命名为「' + next + '」')
       },
     })
   }
@@ -278,9 +270,9 @@ import { isTempProjLabel } from '../../core/util.js'
       key: (el) => el.dataset.wkfile || el.dataset.wkdir || null,
       ...fileRowMenuSpec((el) => ({ path: el.dataset.wkfile || el.dataset.wkdir || '', dir: !!el.dataset.wkdir })),
     })
-    // 项目行由 feature/project-picker 渲染（.pk-row + data-pk）；项目下拉入口 = 左上角顶栏弹层。
+    // 项目行由左上角液态玻璃项目选择器渲染（.pk-row + data-pk）。
     registerRowMenu({
-      sel: '.hdr-proj-pop .pk-row',
+      sel: '.hdr-proj-select .pk-row',
       key: (el) => el.dataset.pk || null,
       ...projectRowMenuSpec(),
     })

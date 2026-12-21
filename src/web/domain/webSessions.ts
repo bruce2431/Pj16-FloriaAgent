@@ -1,7 +1,8 @@
 import { spawn, type ChildProcess } from 'node:child_process'
 import { randomUUID } from 'node:crypto'
-import { existsSync } from 'node:fs'
-import { join, resolve } from 'node:path'
+import { copyFileSync, existsSync, mkdirSync, readdirSync, renameSync, statSync } from 'node:fs'
+import { basename, join, resolve, sep } from 'node:path'
+import { feature } from 'bun:bundle'
 import { WebSocket } from 'ws'
 import { getPortableRoot } from '../../utils/envUtils.js'
 import {
@@ -21,7 +22,7 @@ import {
 } from '../core/state.js'
 import { triggerStopLocalGateway } from '../gateway/transport.js'
 import type { EjectTarget, WebSessionProc } from '../core/types.js'
-import { isPidAlive, killTree, killTreeExcept } from '../core/utils.js'
+import { isDir, isPidAlive, killTree, killTreeExcept } from '../core/utils.js'
 import { killBackend, reclaimIdleBackends } from './backends.js'
 import { findProjects } from './projects.js'
 
@@ -40,14 +41,77 @@ export function sessionProjectRootOf(sessionId: string): { projectLabel?: string
 
 export function webSessionProjectRoot(project: string | undefined): string {
   if (project && project.trim()) {
-    const g = findProjects(getPortableRoot()).find((x) => x.label === project)
+    const root = getPortableRoot()
+    const g = findProjects(root).find((x) => x.label === project)
     if (g) return resolve(g.dir, '..', '..')
+    // 未登记项目（尚无 .claude/projects）但确为工作区根下的顶层目录：直接作为项目根。
+    const name = project.trim()
+    const direct = resolve(root, name)
+    if (name && !name.includes('/') && !name.includes('\\') && direct.startsWith(resolve(root) + sep) && isDir(direct)) {
+      return direct
+    }
   }
   return getPortableRoot()
 }
 
-export function webSessionExe(): string {
-  return process.execPath
+const CLI_EXE_RE = /^(cli(?:-dev)?)-(\d{14})(?:-(.+))?\.exe$/i
+
+function listCliExes(dir: string): { path: string; name: string; ts: string }[] {
+  let names: string[] = []
+  try {
+    names = readdirSync(dir)
+  } catch {
+    return []
+  }
+  const out: { path: string; name: string; ts: string }[] = []
+  for (const name of names) {
+    const m = CLI_EXE_RE.exec(name)
+    if (!m) continue
+    const p = join(dir, name)
+    try {
+      if (!statSync(p).isFile()) continue
+    } catch {
+      continue
+    }
+    out.push({ path: p, name, ts: m[2]! })
+  }
+  return out.sort((a, b) => a.ts.localeCompare(b.ts))
+}
+
+function moveToTrash(filePath: string, baseDir: string): void {
+  try {
+    const trashDir = join(baseDir, '.trash')
+    mkdirSync(trashDir, { recursive: true })
+    // Windows：正在运行的 exe 不能删，但同卷可改名移走
+    renameSync(filePath, join(trashDir, basename(filePath)))
+  } catch (e) {
+    console.warn(`[gateway] 旧 exe 移入 .trash 失败（下次重试）${filePath}：${(e as Error).message}`)
+  }
+}
+
+// 按目标 cwd 选会话 exe：优先 cwd 最新本地 exe；缺失或落后于全局根最新构建时，
+// 清走 cwd 旧 exe（移 .trash）并拷入全局根最新产物后再启动。
+export function webSessionExe(cwd?: string): string {
+  try {
+    const root = getPortableRoot()
+    const targetDir = cwd ? resolve(cwd) : root
+    const globalNewest = listCliExes(root).at(-1)
+    if (!globalNewest) return process.execPath
+    if (resolve(targetDir) === resolve(root)) return globalNewest.path
+    const local = listCliExes(targetDir)
+    const localNewest = local.at(-1)
+    if (localNewest && localNewest.ts >= globalNewest.ts) {
+      for (const old of local.slice(0, -1)) moveToTrash(old.path, targetDir)
+      return localNewest.path
+    }
+    for (const old of local) moveToTrash(old.path, targetDir)
+    const dest = join(targetDir, globalNewest.name)
+    copyFileSync(globalNewest.path, dest)
+    return dest
+  } catch (e) {
+    console.warn(`[gateway] 会话 exe 选择失败，回落当前进程：${(e as Error).message}`)
+    return process.execPath
+  }
 }
 
 export function detachWebSessionClient(ws: WebSocket): void {
@@ -75,7 +139,7 @@ export function spawnWebSession(
   resume: string | undefined,
   project: string | undefined,
   sidForNew?: string,
-  opts?: { model?: string; provider?: string },
+  opts?: { model?: string; provider?: string; permissionMode?: string },
 ): Promise<string> {
   if (gwState.ejecting) return Promise.reject(new Error('网关正在安全卸载'))
   if (resume && webSessions.has(resume)) {
@@ -114,8 +178,17 @@ export function spawnWebSession(
         : storedLaunch?.provider
       : undefined
     if (launchModel) args.push('--model', launchModel)
+    // 首页选的权限模式：随启动参数固化（会话从出生即带该模式；不走事后补投，避免注册竞速）。
+    const launchPermissionMode = opts?.permissionMode?.trim()
+    if (launchPermissionMode) args.push('--permission-mode', launchPermissionMode)
+    // 仅新建会话选了跳过权限时才携带该开关（放行 bypass 可用性）；普通会话与中途切换不携带。
+    if (launchPermissionMode === 'bypassPermissions') args.push('--allow-dangerously-skip-permissions')
     const cwd = webSessionProjectRoot(effectiveProject)
-    const exe = webSessionExe()
+    // 全局根（无项目）会话启用 KAIROS 常驻助手；项目会话保持经典一问一答。
+    if (feature('KAIROS') && resolve(cwd) === resolve(getPortableRoot())) {
+      args.push('--assistant')
+    }
+    const exe = webSessionExe(cwd)
     const gwUrl = `http://127.0.0.1:${gwState.currentPort}`
     console.log(
       `[gateway] wsession: spawn 开始 resume=${resume ?? '新建'} sid=${sid} project=${effectiveProject ?? '(笔/全局根)'} model=${launchModel ?? '(默认)'} provider=${launchProvider ?? '(默认)'} exe=${exe} cwd=${cwd}`,

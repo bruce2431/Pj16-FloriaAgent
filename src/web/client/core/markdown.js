@@ -1,6 +1,6 @@
 // Markdown 渲染 + relTime（2026-09-10 web-src 模块化切割自 app.js v287；唯一手改处，web/app.js 为生成物）
 
-import { esc } from './util.js'
+import { esc, unesc } from './util.js'
 import { fileIcon } from './icons.js'
 import { MATH_SRC_BLOCK_BRACKET, MATH_SRC_BLOCK_DOLLAR, MATH_SRC_INLINE_DOLLAR, MATH_SRC_INLINE_PAREN, mathInlineOk } from './math-spec.js'
 import { parseRefUrl, refChipHtml } from './mention-syntax.js'
@@ -96,9 +96,7 @@ import { parseRefUrl, refChipHtml } from './mention-syntax.js'
       return r && r.html ? r.html : null
     } catch (_) { return null }
   }
-  // esc 的逆（markdown.js 入口已整体转义一次；closeCode 拿到的 raw 是**已转义**文本，喂给高亮前要还原，
-  // 否则 `<`→`&lt;` 被 lowlight 再转成 `&amp;lt;` 显示错）。&amp; 必须最后解（防 `&amp;lt;` 二次解码）。
-  const unesc = (s) => String(s).replace(/&lt;/g, '<').replace(/&gt;/g, '>').replace(/&quot;/g, '"').replace(/&#39;/g, "'").replace(/&amp;/g, '&')
+  // esc/unesc 唯一真源在 core/util.js（&amp; 最后解，防 `&amp;lt;` 二次解码）。
   // 代码块 HTML：头栏（语言名 + 换行/复制按钮）+ pre>code（高亮 HTML 或已转义纯文本）。
   // data-md=fence 挂最外层（复制/选区复制靠它还原源码）；复制按钮的原文由消费端读 pre>code.textContent
   // （高亮只包 span 不改文本，textContent 即原始代码，无需另存）。lang 已是 esc 后文本，直接落属性不再转义。
@@ -173,9 +171,9 @@ import { parseRefUrl, refChipHtml } from './mention-syntax.js'
         try { shown = decodeURI(u) } catch (_) { /* 非法编码原样 */ }
         return `<span class="mention-chip m-path m-att" title="${shown}"><span class="mc-ic">${fileIcon(u)}</span><span class="mc-t">${label}</span></span>`
       }
-      // 应用内引用（floria:session/plugin/skill/dir/pj15/quote…）：唯一解析口在 core/mention-syntax.js，
-      // 图标由 scheme 推导，显示文字只取方括号内——链接地址绝不上屏。
-      if (parseRefUrl(u)) return refChipHtml(u, t)
+      // 应用内引用（floria: 引用 + Pj15 详情真地址）：唯一解析口 core/mention-syntax.js 的 parseRefUrl，
+      // 图标由 scheme/扩展名推导，显示文字只取方括号内——链接地址绝不上屏。
+      if (parseRefUrl(unesc(u))) return refChipHtml(unesc(u), t)
       // 文件引用 `[`名`](路径:行号)`：解析与展示文本口径归 @floria/cm6（parseFileLink 单真源），
       // 这里只落 chip DOM（与 @ 文件 chip 同族 + 行号跳转凭据），点击由 feature/mention-nav 派发。
       const fl = window.FloriaCM6 && window.FloriaCM6.parseFileLink ? window.FloriaCM6.parseFileLink(u) : null

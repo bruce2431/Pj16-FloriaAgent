@@ -27,7 +27,11 @@ export function triggerIdleShutdownCheck(): void {
 }
 
 export function hasClients(): boolean {
-  return cliClients.size > 0 || sockets.size > 0 || sseClients.size > 0 || webSessions.size > 0
+  if (cliClients.size > 0 || sseClients.size > 0 || webSessions.size > 0) return true
+  for (const ws of sockets) {
+    if (!(ws as unknown as { __floriaEngineHost?: boolean }).__floriaEngineHost) return true
+  }
+  return false
 }
 
 /** 统一群发：逐个发送并吞掉单个客户端断开异常。 */

@@ -5,6 +5,7 @@
 // 包产物 /cm6/floria-cm6.iife.js 先于 app.js 同步加载（window.FloriaCM6），编辑器逻辑零复制。
 import { activateMention, mentionTargetFromSpec } from '../feature/mention-nav.js'
 import { foldQuoteBodies, parseRefUrl, refChipDom } from '../core/mention-syntax.js'
+import { permEscape, permMove, psel } from './permission-select.js'
 /* @module inputbar/composer-cm.js */
   // cmView = 包内 composer 视图的共享镜像：mention.js 等模块直接读它（旧实现由本件声明）。
   // 包实例在 mount() 建视图，之后只有 ensure()；此处保持同步，勿改成局部变量。
@@ -27,10 +28,11 @@ import { foldQuoteBodies, parseRefUrl, refChipDom } from '../core/mention-syntax
       close: () => closeCmdPop(),
       render: () => renderCmdPop(),
     },
+    // 模型座与权限模式座同一个弹层套件：共用方向键/Escape 键程（按当前打开的弹层分派）
     model: {
-      isOpen: () => msel.open,
-      escape: () => modelEscape(),
-      move: (d) => mselMove(d),
+      isOpen: () => msel.open || psel.open,
+      escape: () => (msel.open ? modelEscape() : permEscape()),
+      move: (d) => (msel.open ? mselMove(d) : permMove(d)),
     },
     mention: {
       isOpen: () => mention.open,
@@ -43,7 +45,7 @@ import { foldQuoteBodies, parseRefUrl, refChipDom } from '../core/mention-syntax
     },
     chips: {
       build: (kind, name, sid, ptype) => buildMentionChip(kind, name, sid, ptype),
-      // 应用内引用（floria: 链接）的唯一解析/渲染口由宿主提供：包内只认 Link 节点，不硬编码 scheme。
+      // 应用内引用（floria: 链接与 Pj15 详情真地址）的唯一解析/渲染口由宿主提供：包内只认 Link 节点，不硬编码 scheme。
       refLink: (url) => parseRefUrl(url),
       refChip: (url, text) => refChipDom(url, text, { variant: 'input' }),
       fileIcon: (p) => fileIcon(p),

@@ -9,7 +9,7 @@ import { ALL } from '../../engine/state.js'
 import { GLOBAL_MGR, projCatalogOf } from '../../sidebar/mgr-data.js'
 import { pendingImages, uploadedMentionItems } from '../images.js'
 import { MENTION_PLUGIN_ICON, MENTION_SESSION_ICON, MENTION_SKILL_ICON, mention } from '../mention.js'
-import { MOCK_COMMANDS, cmd } from '../commands.js'
+import { MOCK_COMMANDS, cmd, scheduleCmdRender } from '../commands.js'
 import { projElementsOf } from './elements.js'
 import { pick, pickAll, pickItems, pickSearchKick } from './pick.js'
 import { matchScore, pickHome, sessionOwn, sortSessions } from './scope.js'
@@ -212,7 +212,7 @@ import { matchScore, pickHome, sessionOwn, sortSessions } from './scope.js'
           const base = items.length
           items.push(...pickItems(q))
           pushSearchState(items, base)
-          pickSearchKick(() => { if (cmd.open) renderCmdPop() })
+          pickSearchKick(scheduleCmdRender)
         } else items.push(...pickItems('').filter((it) => it.kind === 'pathup' || match(it.name)))
       }
       return items
@@ -220,7 +220,7 @@ import { matchScore, pickHome, sessionOwn, sortSessions } from './scope.js'
     if (q) {
       items.push(...mentionItems(q))
       pushSearchState(items)
-      pickSearchKick(() => { if (cmd.open) renderCmdPop() }) // 清单未跑完 → 流式补渲
+      pickSearchKick(scheduleCmdRender) // 清单未跑完 → 流式补渲（按帧合并）
       return items
     }
     // 首屏入口：两个上传动作 + 已上传附件的引用行 + 四类入口

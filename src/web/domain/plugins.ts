@@ -1,6 +1,8 @@
+import { randomUUID } from 'node:crypto'
 import { existsSync, mkdirSync, readdirSync, readFileSync, writeFileSync } from 'node:fs'
 import { dirname, join, relative } from 'node:path'
 import { isCustomizationDirEnabled } from '../../utils/customizationToggle.js'
+import { computeNextCronRun, parseCronExpression } from '../../utils/cron.js'
 import { getBuiltInAgents } from '../../tools/AgentTool/builtInAgents.js'
 import { isDir, readJsonObject } from '../core/utils.js'
 
@@ -264,11 +266,56 @@ function readPluginComponents(pluginsDir: string): { agents: Item[]; commands: I
   return { agents, commands }
 }
 
+// 定时任务：<base>/.claude/scheduled_tasks.json（durable 任务；会话级任务不在盘上，网关不可见）。
+const CRON_FILE_REL = '.claude/scheduled_tasks.json'
+
+function readCronTaskFile(baseDir: string): { obj: Record<string, unknown>; tasks: Record<string, unknown>[] } {
+  const obj = readJsonObject(join(baseDir, CRON_FILE_REL)) || {}
+  const raw = Array.isArray(obj.tasks) ? obj.tasks : []
+  const tasks = raw.filter((t): t is Record<string, unknown> => !!t && typeof t === 'object' && !Array.isArray(t))
+  return { obj, tasks }
+}
+
+function cronNextAt(cron: string): string {
+  const fields = parseCronExpression(cron)
+  if (!fields) return ''
+  const next = computeNextCronRun(fields, new Date())
+  return next ? next.toISOString() : ''
+}
+
+export function readCronItems(baseDir: string, src: string): Item[] {
+  const { tasks } = readCronTaskFile(baseDir)
+  return tasks.map((t) => {
+    const id = str(t.id)
+    const cron = str(t.cron)
+    const prompt = str(t.prompt)
+    const recurring = t.recurring === true
+    const permanent = t.permanent === true
+    const summary = oneLine(prompt).slice(0, 80)
+    return {
+      n: summary || id,
+      d: `${cron} · ${recurring ? '重复' : '单次'}${permanent ? ' · 内置' : ''}`,
+      k: `${CRON_FILE_REL}#${id}`,
+      id,
+      cron,
+      prompt,
+      recurring,
+      permanent,
+      createdAt: typeof t.createdAt === 'number' ? new Date(t.createdAt).toISOString() : '',
+      lastFiredAt: typeof t.lastFiredAt === 'number' ? new Date(t.lastFiredAt).toISOString() : '',
+      nextAt: cronNextAt(cron),
+      src,
+      path: CRON_FILE_REL,
+    }
+  })
+}
+
 export function readConfigItems(baseDir: string, label = ''): {
   agents: Item[]
   commands: Item[]
   hooks: Item[]
   mcp: Item[]
+  cron: Item[]
 } {
   const src = label ? '项目 ' + label : '全局'
   const claudeDir = join(baseDir, '.claude')
@@ -279,6 +326,7 @@ export function readConfigItems(baseDir: string, label = ''): {
     commands: [...readCommandsDir(join(claudeDir, 'commands'), baseDir, src), ...comp.commands].sort(sortN),
     hooks: readHookItems(baseDir, src).sort(sortN),
     mcp: readMcpItems(baseDir, src).sort(sortN),
+    cron: readCronItems(baseDir, src).sort(sortN),
   }
 }
 
@@ -460,7 +508,43 @@ export function saveConfigItem(
     writeFileEnsured(fp, JSON.stringify(obj, null, 2) + '\n')
     return { key: `.mcp.json#${name}` }
   }
+  if (kind === 'cron') {
+    const cron = oneLine(fields.cron)
+    if (!parseCronExpression(cron)) throw new Error('cron 表达式非法（5 字段：分 时 日 月 周）')
+    const prompt = str(fields.prompt).replace(/\r\n/g, '\n').trim()
+    if (!prompt) throw new Error('提示词不能为空')
+    const recurring = fields.recurring === true || fields.recurring === '1' || fields.recurring === 'true'
+    const m = /^\.claude\/scheduled_tasks\.json#(.+)$/.exec(key)
+    if (key && !m) throw new Error('该任务不可编辑')
+    const fp = join(baseDir, CRON_FILE_REL)
+    const { obj, tasks } = readCronTaskFile(baseDir)
+    if (m) {
+      const t = tasks.find((x) => str(x.id) === m[1])
+      if (!t) throw new Error('原任务已变化，请刷新后重试')
+      t.cron = cron
+      t.prompt = prompt
+      if (recurring) t.recurring = true
+      else delete t.recurring
+      writeFileEnsured(fp, JSON.stringify({ ...obj, tasks }, null, 2) + '\n')
+      return { key: `${CRON_FILE_REL}#${m[1]}` }
+    }
+    const id = randomUUID().slice(0, 8)
+    tasks.push({ id, cron, prompt, createdAt: Date.now(), ...(recurring ? { recurring: true } : {}) })
+    writeFileEnsured(fp, JSON.stringify({ ...obj, tasks }, null, 2) + '\n')
+    return { key: `${CRON_FILE_REL}#${id}` }
+  }
   throw new Error('未知配置类型：' + kind)
+}
+
+// 删除（当前仅定时任务支持）：按 key 从 scheduled_tasks.json 移除。
+export function removeConfigItem(baseDir: string, kind: string, key: string): void {
+  if (kind !== 'cron') throw new Error('该类型不支持删除')
+  const m = /^\.claude\/scheduled_tasks\.json#(.+)$/.exec(key)
+  if (!m) throw new Error('该任务不可删除')
+  const { obj, tasks } = readCronTaskFile(baseDir)
+  const next = tasks.filter((t) => str(t.id) !== m[1])
+  if (next.length === tasks.length) throw new Error('任务不存在（可能已删除）')
+  writeFileEnsured(join(baseDir, CRON_FILE_REL), JSON.stringify({ ...obj, tasks: next }, null, 2) + '\n')
 }
 
 export function listPlugins(root: string): Record<string, unknown> {
@@ -484,5 +568,6 @@ export function listPlugins(root: string): Record<string, unknown> {
     commands: { personal: extras.commands },
     hooks: { personal: extras.hooks },
     mcp: { personal: extras.mcp },
+    cron: { personal: extras.cron },
   }
 }

@@ -5,12 +5,11 @@
 import { I } from '../core/icons.js'
 import { loadSessions } from '../engine/sessions.js'
 import { state } from '../engine/state.js'
-import { esc, toast, newSessionProject } from '../core/util.js'
-import { popLayer } from '../core/pop-layer.js'
+import { esc, toast, newSessionProject, sortedProjects, glassDialog, glassMenus } from '../core/util.js'
 import { isTouch } from '../core/device.js'
-import { createProjectPicker } from '../feature/project-picker/project-picker.js'
 import { MENTION_PLUGIN_ICON, MENTION_SESSION_ICON, MENTION_SKILL_ICON, MENTION_UP_ICON, closeMentionPop, enterMentionDir, mention, mentionChipIcon, openMentionPopPlus, resetMention, selectMentionItem } from './mention.js'
 import { MODEL_CUR, closeModelPop } from './model-select.js'
+import { closePermPop } from './permission-select.js'
 import { syncGwSend } from './send.js'
 import { renderTaskDock } from '../chat/task-dock.js'
 import { ensureProjectCatalog, loadGlobalMgrData, MODELS } from '../sidebar/mgr-data.js'
@@ -28,6 +27,7 @@ import { selectProject, setCurrentProject } from '../sidebar/work.js'
   // 模型目录 = 真实 Claude 模型（对齐 dsh ModelDirectory：provider 分组 + reasoning.defaultEffort/efforts[]）。
   // 待网关接口就绪后替换数据源，交互逻辑不变。
   const MOCK_COMMANDS = [
+    { name: 'btw', desc: '侧问：不打断主对话', claim: true },
     { name: 'compact', desc: '压缩当前会话上下文', claim: true },
     { name: 'model', desc: '切换模型', claim: true },
     { name: 'permission', desc: '调整权限模式', claim: true },
@@ -53,7 +53,14 @@ import { selectProject, setCurrentProject } from '../sidebar/work.js'
   // 工具栏是 @ 与「+」的唯一弹窗（2026-10-25/2026-11-08 用户定案）：两种手势都在底栏留一个锚点
   // （@ 的位置 / + 点击时的光标位置），此后输入的文本即查询词，结果扁平混排、选中替换该区间。
   // elementSrc = 元素视图当前来源入口（与 view='element' 配对；'' = 预览页顶层声明）。
-  const cmd = { open: false, view: '', elementSrc: '', status: 'pending', items: [], active: 0, prevActive: 0, submitting: false, confirming: null, acknowledged: false, error: null, vpKey: '' }
+  // active = 高亮行下标；-1 = 未选（打开/进视图/查询变化时不默认高亮任何行，方向键或鼠标才选中）。
+  const cmd = { open: false, view: '', elementSrc: '', status: 'pending', items: [], active: -1, prevActive: -1, submitting: false, confirming: null, acknowledged: false, error: null, vpKey: '' }
+  // 工具栏列表的持久节点（见 renderCmdPop）：.viewport / .error 与按 key 复用的行节点。
+  let vpEl = null
+  let errEl = null
+  let rowNodes = new Map()
+  let renderRaf = 0
+  let mouseDownHandledAt = -1
   // 模型菜单状态（对齐 dsh ModelSelect Pane：root | model | effort）
   const msel = { open: false, pane: 'root', active: 0 }
   const cmdPop = $('cmd-pop')
@@ -61,44 +68,37 @@ import { selectProject, setCurrentProject } from '../sidebar/work.js'
   const modelSeatEl = $('model-seat')
 
   // ---- 项目选择器 ----
-  // 唯一交互入口 = 左上角（侧栏顶栏）选择器，实现 = feature/project-picker/project-picker.js，
+  // 唯一交互入口 = 左上角（侧栏顶栏）选择器（液态玻璃 Select），
   // 数据源 = state.projects（后端 findProjects）。底栏 #proj-seat 只在会话态显示只读工作文件夹
   // 标识（CSS：#chat-area.in-session 门控），无弹层能力。
   const projSeatEl = $('proj-seat')
   projSeatEl.querySelector('.projIco').innerHTML = I.folder
   projSeatEl.querySelector('.chevron').innerHTML = I.dshChevDown
-  // 左上角（侧栏顶栏）项目选择器：弹层挂 body（fixed），避开侧栏 overflow 裁切。
-  const hdrSeatEl = $('hdr-proj-seat')
-  hdrSeatEl.querySelector('.hdr-proj-ico').innerHTML = I.folder
-  hdrSeatEl.querySelector('.hdr-proj-chev').innerHTML = I.dshChevDown
-  const hdrPop = document.createElement('div')
-  hdrPop.className = 'hdr-proj-pop'
-  hdrPop.hidden = true
-  popLayer().appendChild(hdrPop)
-  function placeHdrPop() {
-    const r = hdrSeatEl.getBoundingClientRect()
-    const w = Math.min(280, window.innerWidth - 16)
-    hdrPop.style.width = w + 'px'
-    hdrPop.style.left = Math.max(8, Math.min(r.left, window.innerWidth - w - 8)) + 'px'
-    hdrPop.style.top = r.bottom + 6 + 'px'
+  // 左上角（侧栏顶栏）项目选择器：液态玻璃 Select（window.FloriaGlassMenus.mountProjectSelect）。
+  // 选项行带 .pk-row[data-pk]：work-rows.js 的行右键菜单注册选择器 .hdr-proj-select .pk-row 消费。
+  const hdrProjRoot = $('hdr-proj')
+  function projectSelectOptions() {
+    const rows = [{ value: '', label: '全局（默认）', iconHtml: I.pen }]
+    for (const g of sortedProjects()) rows.push({ value: g.label, label: g.label, iconHtml: I.folder })
+    return rows
   }
-  const hdrPicker = createProjectPicker({
-    pop: hdrPop,
-    seat: hdrSeatEl,
-    allowGlobal: true,
-    // 顶栏选择器恒可展开（会话态也允许切到别的项目 → 离开当前会话）。
-    canOpen: () => true,
-    beforeOpen: async () => {
+  const hdrSelect = glassMenus().mountProjectSelect({
+    container: hdrProjRoot,
+    options: projectSelectOptions(),
+    value: state.workProj || '',
+    title: state.currentHash ? '切换项目' : '当前项目：' + (state.workProj || '全局（默认）'),
+    defaultValueText: '全局',
+    folderIconHtml: I.folder,
+    chevronIconHtml: I.dshChevDown,
+    onBeforeOpen: async () => {
       if (cmd.open) closeCmdPop()
       if (msel.open) closeModelPop()
       closeMentionPop()
       // 列表未拉到时先补一次，避免只显示「全局（默认）」行。
       if (!state.projects.length) { try { await loadSessions() } catch { /* 空态呈现 */ } }
-      placeHdrPop()
+      hdrSelect.setOptions(projectSelectOptions())
     },
-    // 顶栏 = 侧栏筛选项目（workProj），不随底栏新会话目标变化（2026-12-09 用户定案）。
-    getSelected: () => state.workProj || '',
-    onPick: (label) => {
+    onValueChange: (label) => {
       // 渲染由 selectProject 链内的 renderWorkChrome/navigate 落定后触发（selectProject 为 async，此处勿抢跑）。
       if (state.currentHash) selectProject(label || '') // 会话态：切项目 = 离开当前会话
       else setCurrentProject(label || '')
@@ -117,20 +117,11 @@ import { selectProject, setCurrentProject } from '../sidebar/work.js'
     if (projSeatEl.title !== title) projSeatEl.title = title
     projSeatEl.classList.toggle('locked', locked)
     // 顶栏 = 侧栏筛选项目（workProj）；底栏选目标项目不改这里（会话态切项目 = 离开当前会话）。
-    const hdrLabel = state.workProj || '全局'
-    const hdrLabelEl = hdrSeatEl.querySelector('.hdr-proj-label')
-    if (hdrLabelEl.textContent !== hdrLabel) hdrLabelEl.textContent = hdrLabel
-    const hdrTitle = state.currentHash ? '切换项目' : '当前项目：' + (state.workProj || '全局（默认）')
-    if (hdrSeatEl.title !== hdrTitle) hdrSeatEl.title = hdrTitle
-    if (hdrPicker.isOpen()) hdrPicker.render() // 项目增删后下拉就地刷新（行快照）
+    hdrSelect.setValue(state.workProj || '')
+    hdrSelect.setOptions(projectSelectOptions())
+    hdrSelect.setTitle(state.currentHash ? '切换项目' : '当前项目：' + (state.workProj || '全局（默认）'))
   }
-  function closeHdrPop() { hdrPicker.close() }
-  // 顶栏弹层外点关闭（弹层挂 body，不在 ctx-meter 的底栏外点链里）。
-  document.addEventListener('pointerdown', (e) => {
-    if (!hdrPicker.isOpen()) return
-    if (hdrPop.contains(e.target) || hdrSeatEl.contains(e.target)) return
-    closeHdrPop()
-  }, true)
+  function closeHdrPop() { hdrSelect.close() }
   renderProjSeat()
 
   // 逐命令字形（同 dsh ui-commands presentation.ts 的 HOST_FACES 语义：每个内置命令各有图标，
@@ -154,11 +145,13 @@ import { selectProject, setCurrentProject } from '../sidebar/work.js'
   function openCmdPop() {
     const fresh = !cmd.open
     if (msel.open) closeModelPop()
+    closePermPop()
     cmd.open = true
     cmd.view = '' // 每次打开都回首屏入口（手势起点一致）
     cmd.elementSrc = ''
     cmd.status = 'ready'
-    cmd.active = 0
+    cmd.active = -1
+    cmd.prevActive = -1
     cmd.confirming = null
     cmd.acknowledged = false
     cmd.error = null
@@ -171,12 +164,13 @@ import { selectProject, setCurrentProject } from '../sidebar/work.js'
     if (fresh && !isTouch()) composerFocus()
     if (fresh) {
       // 首次打开确保全局技能/插件清单与目录层已加载（异步），加载完用当前状态重渲
-      loadGlobalMgrData().then(() => { if (cmd.open) renderCmdPop() }).catch(() => {})
+      loadGlobalMgrData().then(scheduleCmdRender).catch(() => {})
       // 当前项目自己的插件/技能（按 label 缓存，同一项目只拉一次）：落地后重渲技能组。
-      ensureProjectCatalog(pickHome()).then(() => { if (cmd.open) renderCmdPop() }).catch(() => {})
+      ensureProjectCatalog(pickHome()).then(scheduleCmdRender).catch(() => {})
       // 预览页声明的元素（同按上下文缓存）：落地后首屏决定是否出现「元素」入口。
-      ensureProjectElements(pickHome()).then(() => { if (cmd.open) renderCmdPop() }).catch(() => {})
-      refreshPick(() => { if (cmd.open && pickProgressRenders()) renderCmdPop() })
+      ensureProjectElements(pickHome()).then(scheduleCmdRender).catch(() => {})
+      // 文件索引流式进度：按帧合并重渲，不随每批结果各刷一遍整表。
+      refreshPick(() => { if (cmd.open && pickProgressRenders()) scheduleCmdRender() })
     }
   }
   function openCmdPopMention() { openCmdPop() }
@@ -193,13 +187,16 @@ import { selectProject, setCurrentProject } from '../sidebar/work.js'
     // 收起即清内容：`.viewport` 连同其 scrollTop 一起消失，下次开窗从顶部起（不把上一轮的
     // 滚动量搬进新一屏——那会让首个分组标题被裁掉半截，用户实报「工具栏又有重叠」）。
     cmdPop.innerHTML = ''
+    vpEl = null
+    errEl = null
+    rowNodes.clear()
+    if (renderRaf) { cancelAnimationFrame(renderRaf); renderRaf = 0 }
     cmd.vpKey = ''
     // 2026-11-06 D：工具栏收起 → 任务浮窗重新按本会话清单渲染（互斥解除，恢复收敛/展开态）
     renderTaskDock()
     // @ 锚点/查询词随弹窗一起复位（resetMention 只碰数据，不回调本函数，无环）
     resetMention()
-    const rm = $('risk-modal')
-    if (!rm.hidden) closeRiskModal()
+    if (riskCtrl) closeRiskModal()
   }
   // 行图标唯一判据：按 kind 取内置字形；插件/技能优先用条目自声明图标（与管理列表同源）。
   function rowIcon(it) {
@@ -218,133 +215,251 @@ import { selectProject, setCurrentProject } from '../sidebar/work.js'
       default: return CMD_ICON[it.name] || I.dshPlus
     }
   }
+  // 流式进度/异步加载的合并重渲：一帧最多一次，避免每批索引结果各刷一遍整表。
+  function scheduleCmdRender() {
+    if (!cmd.open || renderRaf) return
+    renderRaf = requestAnimationFrame(() => {
+      renderRaf = 0
+      if (cmd.open) renderCmdPop()
+    })
+  }
+  // 行节点身份键：同一屏内条目顺序/增删变化时按 key 复用节点（内容未变不碰 DOM）。
+  function rowKey(it, used) {
+    let base
+    switch (it.kind) {
+      case 'session': base = 'session:' + (it.sid || it.name); break
+      case 'path': base = 'path:' + (it.ptype || '') + ':' + (it.path || it.name); break
+      case 'pathup': base = 'pathup:' + (it.path || ''); break
+      case 'pathwait': base = 'pathwait:' + it.name + ':' + (it.desc || ''); break
+      case 'element': base = 'element:' + ((it.el && it.el.card) || '') + ':' + it.name; break
+      case 'entry': base = 'entry:' + it.view + ':' + (it.src || ''); break
+      case 'skill': case 'plugin': base = it.kind + ':' + it.name + ':' + (it.proj || ''); break
+      case 'cmd': base = 'cmd:' + it.name; break
+      case 'attref': base = 'attref:' + (it.md || it.name); break
+      default: base = it.kind + ':' + it.name
+    }
+    const n = used.get(base) || 0
+    used.set(base, n + 1)
+    return n ? base + '#' + n : base
+  }
+  // 行内 HTML（按钮本身由节点复用持有，只更新其内容）。
+  function rowInnerHtml(it) {
+    const ico = rowIcon(it)
+    const label = it.kind === 'cmd' ? `/${it.name}` : it.name
+    const detail = it.kind === 'path' ? it.path : it.desc
+    const tag = it.proj ? `<span class="projTag">${esc(projTag(it.proj))}</span>` : ''
+    return `<span class="rowIco">${ico}</span><span class="label">${esc(label)}</span>${detail ? `<span class="detail">${esc(detail)}</span>` : ''}${tag}`
+  }
+  // 按 key 复用/增删/排序行与分组标题节点：不重建 .viewport，不重建未变行 ⇒
+  // 流式进度追加时滚动位置自然保持、鼠标悬停行不被替换（悬停过渡不复位、不闪烁）。
+  function syncCmdViewport(flat) {
+    const prev = rowNodes
+    const next = new Map()
+    const ordered = []
+    const used = new Map()
+    const take = (key) => {
+      let n = prev.get(key)
+      if (n) prev.delete(key)
+      return n
+    }
+    let lastGrp = ''
+    for (let i = 0; i < cmd.items.length; i++) {
+      const it = cmd.items[i]
+      const g = it.grp || groupOf(it)
+      const grp = g === '文件' ? '文件 · ' + pickLabel() : g
+      // 「返回」行不单立分组标题（2026-11-06 D）：视图内此前先印「导航」再印该类标题，
+      // 两条上箭头/分组叠在顶部像重复了一栏；返回行随该视图的标题下呈现即可。
+      if (!(flat || it.kind === 'back' || grp === lastGrp)) {
+        const gkey = rowKey({ kind: 'grp', name: grp }, used)
+        let gn = take(gkey)
+        if (!gn) {
+          gn = document.createElement('div')
+          gn.className = 'grp'
+        }
+        if (gn.textContent !== grp) gn.textContent = grp
+        next.set(gkey, gn)
+        ordered.push(gn)
+      }
+      if (it.kind !== 'back') lastGrp = grp
+      const key = rowKey(it, used)
+      let b = take(key)
+      if (!b) {
+        b = document.createElement('button')
+        b.type = 'button'
+        b.setAttribute('role', 'option')
+        b.dataset.key = key
+        b._content = null
+      }
+      next.set(key, b)
+      ordered.push(b)
+      const active = i === cmd.active
+      const content = rowInnerHtml(it)
+      if (b._content !== content) { b.innerHTML = content; b._content = content }
+      const cls = active ? 'row rowActive' : 'row'
+      if (b.className !== cls) b.className = cls
+      const sel = active ? 'true' : 'false'
+      if (b.getAttribute('aria-selected') !== sel) b.setAttribute('aria-selected', sel)
+      if (b.dataset.idx !== String(i)) b.dataset.idx = String(i)
+    }
+    for (const n of prev.values()) n.remove()
+    rowNodes = next
+    // 按目标顺序就位：只移动位置不对的节点（已在位的节点零操作）。
+    let cursor = vpEl.firstElementChild
+    for (const n of ordered) {
+      if (n === cursor) cursor = cursor.nextElementSibling
+      else vpEl.insertBefore(n, cursor)
+    }
+  }
+  // 高亮行滚进 .viewport 可视区（只滚列表自身，不牵动页面其它滚动容器）。
+  function scrollRowIntoView(row) {
+    const r = row.getBoundingClientRect()
+    const v = vpEl.getBoundingClientRect()
+    if (r.top < v.top) vpEl.scrollTop -= v.top - r.top
+    else if (r.bottom > v.bottom) vpEl.scrollTop += r.bottom - v.bottom
+  }
   function renderCmdPop() {
     if (!cmd.open) return
     // dsh confirmation gate：确认态下命令卡隐藏，改由全屏 RiskConfirmation 模态接管
     if (cmd.confirming) { cmdPop.hidden = true; renderRiskModal(); return }
+    if (!vpEl) {
+      vpEl = document.createElement('div')
+      vpEl.setAttribute('role', 'listbox')
+      vpEl.className = 'viewport'
+      cmdPop.appendChild(vpEl)
+    }
+    if (!errEl) {
+      errEl = document.createElement('div')
+      errEl.className = 'error'
+      errEl.setAttribute('role', 'alert')
+      errEl.hidden = true
+      cmdPop.appendChild(errEl)
+    }
     // 单页分组渲染（无 tab）：四组行列表；已选附件缩略图不在本浮窗重复显示（见下）。
     // 独立搜索框已退役（2026-10-14 待办 20 返修）：过滤文本 = 底栏输入框，列表随底栏
     // 打字自动变化（ctx-meter 在底栏 input 事件里调 renderCmdPop）。
     cmd.items = cmdEntries()
-    // 视图切换/查询变化后条目数会变：高亮下标夹回合法区间，否则回车会选中 undefined。
-    cmd.active = Math.min(cmd.active, Math.max(0, cmd.items.length - 1))
-    // 滚动位置跨重渲保持（2026-11-05 根因）：列表在文件索引流式进度/数据落地时会整体重渲，
-    // 旧实现每次 innerHTML 重建 .viewport（scrollTop 归零）+ 无条件 scrollIntoView 高亮行（多为第 0 行）
-    // ⇒ 用户拖条/滚轮后立刻被打回顶部，表现为「根本划不动」。现在搬运旧滚动量，
-    // 且只有**高亮行真的变了**（键盘/点击导航）才把它滚进视野。
+    // 视图切换/查询变化后条目数会变：高亮下标夹回合法区间（-1 = 未选保持未选）。
+    if (cmd.active >= cmd.items.length) cmd.active = cmd.items.length - 1
     // 只在「同一屏」内搬运滚动量：视图/查询/浏览层变了就归零（见 cmdViewKey）。
     const vpKey = cmdViewKey()
-    const prevVp = cmdPop.querySelector('.viewport')
-    const keepTop = prevVp && cmd.vpKey === vpKey ? prevVp.scrollTop : 0
+    const sameView = cmd.vpKey === vpKey
+    const keepTop = sameView ? vpEl.scrollTop : 0
     const prevActive = cmd.prevActive
-    let html = ''
+    cmdPop.hidden = false
     if (cmd.error !== null) {
-      html += `<div class="error" role="alert"><span class="errorText">${esc(cmd.error)}</span>${cmd.status === 'failed' ? `<button type="button" class="retry">重试</button>` : ''}</div>`
+      errEl.hidden = false
+      errEl.innerHTML = `<span class="errorText">${esc(cmd.error)}</span>${cmd.status === 'failed' ? `<button type="button" class="retry">重试</button>` : ''}`
+      if (vpEl.childElementCount) vpEl.replaceChildren()
+      rowNodes.clear()
     } else {
-      // 待发附件的唯一可见回显 = 底栏 `#img-pills`（inputbar/images.js renderImgPills）；
-      // 本浮窗只做选择/上传入口，不再重复渲染缩略图（2026-10-22 用户实测：同一批图在浮窗与底栏各出现一次）。
+      if (!errEl.hidden || errEl.firstChild) { errEl.hidden = true; errEl.replaceChildren() }
+      if (!sameView) { rowNodes.clear(); vpEl.replaceChildren() }
       // 搜索结果（@ 后有查询词）= 扁平时间线，不印分组标题（用户定案「不隔离」）；@ 无词/+ 模式 = 入口视图分组。
       // 未进视图的跨类搜索才是扁平时间线；进了某类视图仍按组显示（导航行与该类标题）。
-      const flat = !cmd.view && !!mention.q.trim()
-      let lastGrp = ''
-      html += `<div role="listbox" class="viewport">${cmd.items.map((it, i) => {
-        const g = it.grp || groupOf(it)
-        const grp = g === '文件' ? '文件 · ' + pickLabel() : g
-        // 「返回」行不单立分组标题（2026-11-06 D）：视图内此前先印「导航」再印该类标题，
-        // 两条上箭头/分组叠在顶部像重复了一栏；返回行随该视图的标题下呈现即可。
-        const gh = flat || it.kind === 'back' || grp === lastGrp ? '' : `<div class="grp">${esc(grp)}</div>`
-        if (it.kind !== 'back') lastGrp = grp
-        const on = i === cmd.active ? ' rowActive' : ''
-        const ico = rowIcon(it)
-        const label = it.kind === 'cmd' ? `/${it.name}` : it.name
-        const detail = it.kind === 'path' ? it.path : it.desc
-        const tag = it.proj ? `<span class="projTag">${esc(projTag(it.proj))}</span>` : ''
-        // 目录行行尾「进入目录」（与 dsh 同形）：点行 = 引用该目录，点这枚按钮 / 按 Tab = 下钻。
-        // 按钮必须是 span 而非 button（行本身就是 button，HTML 禁嵌套 button）。
-        const dirBtn = it.kind === 'path' && it.ptype === 'dir'
-          ? `<span class="dirEnter" data-direnter role="button" title="进入该目录（Tab）"><span class="de-k">进入目录</span><kbd>Tab</kbd><span class="de-c">›</span></span>`
-          : ''
-        return gh + `<button type="button" role="option" aria-selected="${i === cmd.active}" class="row${on}" data-idx="${i}"><span class="rowIco">${ico}</span><span class="label">${esc(label)}</span>${detail ? `<span class="detail">${esc(detail)}</span>` : ''}${tag}${dirBtn}</button>`
-      }).join('')}</div>`
+      syncCmdViewport(!cmd.view && !!mention.q.trim())
+      vpEl.scrollTop = keepTop
     }
-    cmdPop.innerHTML = html
-    cmdPop.hidden = false
-    // 行选中：鼠标走 pointerdown（按下即选），触摸/键盘仍走 click。
-    // 文件搜索是流式索引，进度批次会整块重渲 `.viewport`（行 DOM 全部替换）；若重渲恰好落在
-    // 按下与抬起之间，浏览器把 click 派发给两元素的**共同祖先**，行监听收不到 ⇒ 第一下白点，
-    // 用户只能再点一次（实报「文件艾特时候需要双击」）。按下态命中当前元素，免疫重渲。
-    // 触摸不提前选：手指按下可能是在滑列表，抬手才该定格。pressed 吃掉同一手势随后的 click
-    // （行未被替换时），键盘 click（detail=0，无 pointerdown）照常生效。
-    cmdPop.querySelectorAll('.row').forEach((b) => {
-      let pressed = false
-      const choose = () => { cmd.active = +b.dataset.idx; cmdSelect() }
-      // 行尾「进入目录」：与行点选分开（同一个委托里判落点），鼠标按下即进、触摸抬手进。
-      const enterDir = () => { cmd.active = +b.dataset.idx; cmdEnterDir() }
-      b.addEventListener('pointerdown', (e) => {
-        if (e.pointerType !== 'mouse' || e.button !== 0) return
-        pressed = true
-        if (e.target.closest('[data-direnter]')) enterDir()
-        else choose()
-      })
-      b.addEventListener('click', (e) => {
-        if (pressed) { pressed = false; return }
-        if (e.target.closest('[data-direnter]')) enterDir()
-        else choose()
-      })
-    })
-    cmdPop.querySelector('.retry')?.addEventListener('click', () => { cmd.error = null; cmd.status = 'ready'; renderCmdPop() })
-    const vp = cmdPop.querySelector('.viewport')
-    if (vp) vp.scrollTop = keepTop
     cmd.vpKey = vpKey
+    // 只有**高亮行真的变了**（键盘/点击导航）才把它滚进视野。
     if (cmd.active !== prevActive) {
-      const on = cmdPop.querySelector('.row.rowActive')
-      if (on) on.scrollIntoView({ block: 'nearest' })
+      const on = vpEl.querySelector('.row.rowActive')
+      if (on) scrollRowIntoView(on)
     }
     cmd.prevActive = cmd.active
   }
-  // 风险确认门（dsh RiskConfirmation + Modal 移植）：全屏遮罩 + 居中对话框，checkbox 勾选后才可确认
+  // 行选中（事件委托，弹窗只挂一次监听）：鼠标走 pointerdown（按下即选），触摸/键盘仍走 click。
+  // 文件搜索是流式索引，按下与抬起之间可能有新批次重渲；按下态即时命中当前行节点，免疫重渲。
+  // mouseDownHandledAt 吃掉同一手势随后的 click（鼠标 click 的 detail ≥ 1；键盘 click 的 detail = 0）。
+  cmdPop.addEventListener('pointerdown', (e) => {
+    if (e.pointerType !== 'mouse' || e.button !== 0) return
+    const row = e.target.closest && e.target.closest('.row')
+    if (!row || !cmdPop.contains(row)) return
+    mouseDownHandledAt = performance.now()
+    cmd.active = +row.dataset.idx
+    cmdSelect()
+  })
+  cmdPop.addEventListener('click', (e) => {
+    const retry = e.target.closest && e.target.closest('.retry')
+    if (retry) { cmd.error = null; cmd.status = 'ready'; renderCmdPop(); return }
+    const row = e.target.closest && e.target.closest('.row')
+    if (!row || !cmdPop.contains(row)) return
+    if (e.detail !== 0 && performance.now() - mouseDownHandledAt < 1000) return
+    cmd.active = +row.dataset.idx
+    cmdSelect()
+  })
+  // 风险确认门（液态玻璃壳）：checkbox 勾选后才可确认
+  let riskCtrl = null
+  function riskBodyHtml(o) {
+    const body = document.createElement('div')
+    body.className = 'fgd-stack'
+    const warning = document.createElement('div')
+    warning.className = 'fgd-warning'
+    warning.innerHTML = I.dshWarn + '<p>' + esc(o.risk) + '</p>'
+    const label = document.createElement('label')
+    label.className = 'fgd-ack'
+    const input = document.createElement('input')
+    input.type = 'checkbox'
+    input.checked = !!cmd.acknowledged
+    const span = document.createElement('span')
+    span.textContent = '我已了解该操作的风险'
+    input.addEventListener('change', () => cmdAck(input.checked))
+    label.appendChild(input)
+    label.appendChild(span)
+    body.appendChild(warning)
+    body.appendChild(label)
+    return body
+  }
   function renderRiskModal() {
     const o = cmd.confirming
-    if (!o) { const m = $('risk-modal'); if (!m.hidden) m.hidden = true; return }
-    const rm = $('risk-modal')
-    rm.innerHTML = `
-      <div class="mask"></div>
-      <div class="dialog" role="dialog" aria-modal="true" aria-label="执行 /${esc(o.name)}？">
-        <div class="header">
-          <h2 class="title">执行 /${esc(o.name)}？</h2>
-          <button type="button" class="close" aria-label="关闭">${I.dshClose}</button>
-        </div>
-        <div class="body">
-          <div class="warning">${I.dshWarn}<p>${esc(o.risk)}</p></div>
-          <label class="acknowledgement"><input type="checkbox" ${cmd.acknowledged ? 'checked' : ''}/><span>我已了解该操作的风险</span></label>
-        </div>
-        <div class="footer">
-          <button type="button" class="button outline">取消</button>
-          <button type="button" class="button primary" ${cmd.acknowledged ? '' : 'disabled'}>确认执行</button>
-        </div>
-      </div>`
-    rm.hidden = false
-    const cb = rm.querySelector('.acknowledgement input')
-    if (cb) cb.addEventListener('change', () => { cmdAck(cb.checked) })
-    // 无需 stopPropagation：外部关闭已改 mousedown+contains（mousedown 在重渲染前命中目标），不再误判（dsh Modal 同语义）
-    rm.querySelector('.mask')?.addEventListener('click', () => closeRiskModal())
-    rm.querySelector('.close')?.addEventListener('click', () => closeRiskModal())
-    rm.querySelector('.outline')?.addEventListener('click', () => closeRiskModal())
-    rm.querySelector('.primary')?.addEventListener('click', () => cmdConfirm())
+    if (!o) {
+      if (riskCtrl) closeRiskModal()
+      return
+    }
+    if (riskCtrl) {
+      riskCtrl.setActionDisabled(1, !cmd.acknowledged)
+      return
+    }
+    const body = riskBodyHtml(o)
+    let ctrl = null
+    ctrl = glassDialog().open({
+      title: '执行 /' + o.name + '？',
+      body,
+      bodyClassName: 'fgd-stack min-h-0 overflow-y-auto',
+      actions: [
+        { label: '取消', variant: 'quiet', value: 'cancel' },
+        {
+          label: '确认执行',
+          variant: 'solid',
+          value: 'confirm',
+          disabled: !cmd.acknowledged,
+          run: () => { cmdConfirm() },
+        },
+      ],
+      onClose: () => {
+        if (riskCtrl !== ctrl) return
+        riskCtrl = null
+        cmd.confirming = null
+        cmd.acknowledged = false
+        renderCmdPop()
+      },
+    })
+    riskCtrl = ctrl
   }
   // 取消确认：清除确认态、恢复命令列表（dsh cancelConfirmation：确认卡关闭、列表重显）
   function closeRiskModal() {
-    const rm = $('risk-modal')
-    rm.hidden = true
-    rm.innerHTML = ''
     cmd.confirming = null
     cmd.acknowledged = false
+    if (riskCtrl) {
+      const c = riskCtrl
+      riskCtrl = null
+      c.close('dismiss')
+    }
     renderCmdPop()
   }
   function cmdMove(d) {
     const n = cmd.items.length
     if (!n) return
-    cmd.active = (cmd.active + d + n) % n
+    cmd.active = cmd.active < 0 ? (d > 0 ? 0 : n - 1) : (cmd.active + d + n) % n
     renderCmdPop()
   }
   // 统一选择分发（2026-09-09 二轮）：图片行=选图（选完 img-file change 关浮窗）；技能/会话=chip 追加输入栏；
@@ -354,8 +469,8 @@ import { selectProject, setCurrentProject } from '../sidebar/work.js'
     if (!it || cmd.submitting) return
     // 入口视图导航（两个模式共用，必须先于 @ 落地判：否则 @ 里点「文件」会被当成插入 [插件:文件] 胶囊）：
     // 入口行 = 进入该类（此后查询词只在该类里搜）；返回行 = 回首屏。
-    if (it.kind === 'entry') { cmd.view = it.view; cmd.elementSrc = it.src || ''; cmd.active = 0; renderCmdPop(); return }
-    if (it.kind === 'back') { cmd.view = ''; cmd.elementSrc = ''; cmd.active = 0; renderCmdPop(); return }
+    if (it.kind === 'entry') { cmd.view = it.view; cmd.elementSrc = it.src || ''; cmd.active = -1; cmd.prevActive = -1; renderCmdPop(); return }
+    if (it.kind === 'back') { cmd.view = ''; cmd.elementSrc = ''; cmd.active = -1; cmd.prevActive = -1; renderCmdPop(); return }
     if (it.kind === 'imgpick') { $('img-file').click(); return }
     if (it.kind === 'filepick') { $('file-upload').click(); return }
     if (it.kind === 'pathwait') return // 占位行不可选（清单未就绪）
@@ -370,8 +485,9 @@ import { selectProject, setCurrentProject } from '../sidebar/work.js'
     // 目录下钻重渲、目录/文件/会话/技能/插件插 chip、上传附件把正文引用写回。
     selectMentionItem(it)
   }
-  // 进入目录（行尾按钮 / Tab 键共用）：只对目录行生效，非目录行不动（Tab 不该把会话/技能当目录钻）。
+  // 进入目录（Tab 键）：只对目录行生效，非目录行不动（Tab 不该把会话/技能当目录钻）。
   function cmdEnterDir() {
+    if (cmd.active < 0) return false
     const it = cmd.items[cmd.active]
     if (!it || !enterMentionDir(it)) return false
     return true
@@ -389,7 +505,6 @@ import { selectProject, setCurrentProject } from '../sidebar/work.js'
     setInputText(o.claim ? `/${o.name} ` : `/${o.name}`)
     closeCmdPop()
     composerFocus()
-    toast(`命令已写入输入栏：/${o.name}（回车发送）`)
   }
   // CM6 接管后 = doc 全文替换（composerSetText 内含 readOnly 阀 + 触发 updateListener → syncGwSend）
   function setInputText(text) {
@@ -419,6 +534,7 @@ export {
   renderCmdPop,
   renderProjSeat,
   renderRiskModal,
+  scheduleCmdRender,
   setInputText,
   toggleCmdPop,
 }

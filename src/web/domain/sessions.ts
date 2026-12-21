@@ -2,6 +2,7 @@ import { existsSync, readdirSync, readFileSync, statSync } from 'node:fs'
 import { stat } from 'node:fs/promises'
 import { basename, join, resolve, sep } from 'node:path'
 import { filterConversationForDisplay } from '../../utils/conversationDisplay.js'
+import { TEAM_LEAD_NAME } from '../../utils/swarm/constants.js'
 import { parseSessionInfoFromLite } from '../../utils/listSessionsImpl.js'
 import {
   extractJsonStringField,
@@ -45,10 +46,16 @@ function extractStartAt(head: string): number | undefined {
   return undefined
 }
 
-/** 组员转录判定：存在同时带 teamName 与 agentName 的记录（主会话无此组合）。 */
+/** 组员转录判定：存在同时带 teamName 与非 leader agentName 的记录（KAIROS 助手主会话每条记录带 teamName + agentName=team-lead，不能算组员）。 */
 function hasTeammateIdentity(head: string): boolean {
   for (const line of head.split('\n')) {
-    if (line.includes('"teamName"') && line.includes('"agentName"')) return true
+    if (!line.includes('"teamName"') || !line.includes('"agentName"')) continue
+    try {
+      const o = JSON.parse(line) as { agentName?: unknown }
+      if (typeof o.agentName === 'string' && o.agentName && o.agentName !== TEAM_LEAD_NAME) return true
+    } catch {
+      // 64KB head 尾部截断的半行：无法判定，跳过（真组员的完整记录仍会命中）。
+    }
   }
   return false
 }

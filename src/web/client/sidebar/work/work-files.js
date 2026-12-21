@@ -26,7 +26,7 @@ import { loadMgrData } from '../mgr-data.js'
     const html = wkBodyHtml()
     if (body.innerHTML === html) return
     expandClear()
-    peekClear()
+    peekClear(true)
     body.innerHTML = html
     bindRowPeek(body, '.wk-row', { onlyOverflow: true })
     reliftAfterRebuild(body)
@@ -118,7 +118,6 @@ import { loadMgrData } from '../mgr-data.js'
     renderEditor()
     applyPanes()
     loadProjectTree(state.workProj, true)
-    toast('已移动到 ' + (dir || '项目根'))
   }
   // silent = 自动对账调用：不置加载态、失败保留旧树。
   async function loadProjectTree(label, silent) {

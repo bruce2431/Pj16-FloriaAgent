@@ -16,6 +16,8 @@ import { toast } from '../core/util.js'
   // 2026-11-06 每会话思考等级（C）：与模型同一条注入钩子——实时刷新回程把该会话上报的档位
   // 交给 feature 层（model-select.js 的 applySessionEffort），座显只看本会话，不串档。
   let onSessionEffort = () => {}
+  // 权限模式同链（会话上报 / SSE → 输入栏权限座校准），由 app 启动序列注入 applySessionPermissionMode。
+  let onSessionPermissionMode = () => {}
 
   // 依赖反转（分层治理 4C，2026-10-10）：engine/live.js 不再静态 import chat/inputbar/sidebar——
   // 渲染出口、暂态/stage、可变状态一律经 app 启动序列注入的端口对象访问。端口内的 getter
@@ -52,7 +54,6 @@ import { toast } from '../core/util.js'
       if (m[1] === bootSwVer) return
       bootSwVer = m[1]
       if (serializeInput().trim() || assetBusy()) { toast('前端有新版本，请手动刷新页面'); return }
-      toast('前端已更新，正在刷新…')
       setTimeout(() => location.reload(), 800)
     } catch { /* 离线等瞬时失败忽略，下次 hello 再对 */ }
   }
@@ -128,6 +129,10 @@ import { toast } from '../core/util.js'
         // 下一次 /gateway/session 拉取才校准，会话空闲时长时间不来 → 底栏停在旧模型。
         // 仅当前会话采纳（其它会话的模型变化与本会话底栏无关），冲突判定见 applySessionModel。
         if (live.curUuid && ev.session === live.curUuid) onSessionModel(ev.model, ev.modelTs)
+      }
+      else if (ev.type === 'permission-mode') {
+        // 权限模式实时校准（CLI 上报 / 切换落地）：网关存值后 SSE 群发，仅当前会话采纳。
+        if (live.curUuid && ev.session === live.curUuid) onSessionPermissionMode(ev.mode)
       }
       else if (ev.type === 'usage-state') {
         // 2026-11-28 用量/上下文实时链（CLI 算、网关只转发）：会话 token 胶囊 + 上下文环即时重渲，
@@ -333,6 +338,17 @@ import { toast } from '../core/util.js'
     return false
   }
 
+  // 折叠开合恢复的结构稳定键：宿主段(data-m|data-t) + 主类名 + 段内同类序号。
+  // 跨类型错配彻底消除；同类内序号偏移只在同段同类折叠增删时发生（后果轻，回落默认收起）。
+  function foldKeyOf(d, root = messagesEl) {
+    const cls = d.className.split(' ')[0]
+    if (d.dataset.m) return `@${d.dataset.m}|${d.dataset.t || ''}|${cls}`
+    const host = d.closest('[data-m]')
+    const scope = host || root
+    const idx = [...scope.querySelectorAll('details.' + cls)].indexOf(d)
+    return `${host ? host.dataset.m + '|' + (host.dataset.t || '') : 'root'}|${cls}#${idx}`
+  }
+
   // 回退快照防御（2026-09-11 三诊根治「发送瞬间跳到上一条消息」真主链）：全量快照必须单调
   // 前进。网关 /gateway/session = 磁盘 jsonl 全量 + CLI 异步上报窗口合并（localGateway.ts
   // mergeDisplayMessages），回合开启时序窗内两源都可能短暂落后（dequeue 落盘前 / display 缓冲
@@ -369,7 +385,7 @@ import { toast } from '../core/util.js'
       const s = findSession(hash)
       if (!s) return
       try {
-        const { messages, context, usage, filesState, model, modelTs, effort, cwd, queued, tasks, file, deltaSeq } = await fetchMessages(s.id)
+        const { messages, context, usage, filesState, model, modelTs, effort, permissionMode, cwd, queued, tasks, file, deltaSeq } = await fetchMessages(s.id)
         // 2026-08-30 串会话根治：会话校验只在 await 前做过一次 → fetch 回程期间用户切到其它
         // 会话时，本响应（A 的整份消息/cwd/模型/上下文/队列快照）会写穿全部全局槽并把 A 的
         // 历史 innerHTML 整页渲染进新会话 DOM（CLI 单进程单会话无此异步边界，web 必须在每个
@@ -388,6 +404,7 @@ import { toast } from '../core/util.js'
         liveUiPort.renderTaskDock()
         onSessionModel(model, modelTs) // 2026-08-24：实时刷新同样按 CLI 上报模型校准 seat（注入的钩子）
         onSessionEffort(effort) // 2026-11-06 思考等级同链：缺键 = 该会话没改过档，null = 明确 Off
+        onSessionPermissionMode(permissionMode) // 权限模式同链：缺键 = 默认
         liveUiPort.renderCtxMeter(context)
         liveUiPort.renderUsageMeter(usage)
         liveUiPort.renderSummary(filesState)
@@ -446,7 +463,9 @@ import { toast } from '../core/util.js'
     if (adoptQueue) liveMsgPort.queueClaimAdopt(adoptQueue) // 队首主张收编（刷新两段式根治，形态由 renderTransient 按 authLive 定）
     liveUiPort.renderTransient() // 暂态区对账重渲（吸收变化/远端快照更新后；权威重建后由下方再渲带降级判定）
     const last = messages.length ? messages[messages.length - 1] : null
-    const sig = messages.length + ':' + (last ? (last.timestamp || '') : '') + ':' + (last && last.blocks.length ? last.blocks[last.blocks.length - 1].kind : '')
+    // sig 含末条 stopReason 与块数：回合收尾常是「末条消息原地由处理中翻成 end_turn」（条数/
+    // 时间戳/末块类型都不变），漏掉这两项会幂等跳过末帧 → 「已处理」折叠偶发不自动收起。
+    const sig = messages.length + ':' + (last ? (last.timestamp || '') : '') + ':' + (last && last.blocks.length ? last.blocks[last.blocks.length - 1].kind : '') + ':' + (last ? last.blocks.length : 0) + ':' + (last && last.stopReason ? last.stopReason : '')
     // 新增用户消息检测（实时同步的钉顶触发点）：末尾真实用户消息索引/时间变了 = 新回合。
     // 注入引导消息（injected:true）不触发钉顶（用户定案：引导消息不钉顶，钉顶只属于新回合开启消息）
     let lastU = -1
@@ -507,18 +526,13 @@ import { toast } from '../core/util.js'
       // liveFoldBody 尾组数随工具增长、think-row 数随思考块增长、回合收口时处理中段转已完成段
       // （liveFoldBody 多组 → groupTools 合并组）。下标错位会把旧 done-fold 的 open 赋给新 tool-fold，
       // 工具折叠体**莫名自动展开**（用户实测「没点开，自己就这么大」）。
-      // 键 = 宿主段(data-m|data-t) + 主类名 + 段内同类序号：跨类型错配彻底消除（思考展开态不会再
-      // 灌给工具折叠）；同类内序号偏移只在同段同类折叠增删时发生（后果轻，回落默认收起）。
-      const foldKey = (d) => {
-        const cls = d.className.split(' ')[0]
-        if (d.dataset.m) return `@${d.dataset.m}|${d.dataset.t || ''}|${cls}`
-        const host = d.closest('[data-m]')
-        const scope = host || messagesEl
-        const idx = [...scope.querySelectorAll('details.' + cls)].indexOf(d)
-        return `${host ? host.dataset.m + '|' + (host.dataset.t || '') : 'root'}|${cls}#${idx}`
+      const openState = new Map()
+      const doneLivePrev = new Set()
+      for (const d of messagesEl.querySelectorAll('details')) {
+        const k = foldKeyOf(d)
+        openState.set(k, d.open)
+        if (d.classList.contains('done-live')) doneLivePrev.add(k)
       }
-      const openState = new Map([...messagesEl.querySelectorAll('details')].map((d) => [foldKey(d), d.open]))
-      const doneLivePrev = new Set([...messagesEl.querySelectorAll('details')].filter((d) => d.classList.contains('done-live')).map(foldKey))
       // 采集刷新前的消息 key（data-m|data-t），重建后只给新增块播放入场动画
       const prevMsgs = new Set([...messagesEl.querySelectorAll('[data-m]')].map((e) => e.dataset.m + '|' + (e.dataset.t || '')))
       // img 换血（2026-09-18 内存峰值/闪烁根治）：整页 innerHTML 重建全部节点 → 全部 <img> 重建且
@@ -543,10 +557,10 @@ import { toast } from '../core/util.js'
       // 处理中折叠（done-live）回复落地 → 自动收起（对齐「回复落地后收起」设计，短回复占位得以重新补回）；
       // 用户手动展开的「已处理」折叠照常恢复。新增折叠（索引越界）保留默认：处理中展开、已处理收起
       ;[...messagesEl.querySelectorAll('details')].forEach((d) => {
-        const k = foldKey(d)
+        const k = foldKeyOf(d)
         if (!openState.has(k)) return // 新增折叠（键不在旧集）保留 HTML 默认：处理中展开、已处理收起
         const finishedNow = doneLivePrev.has(k) && !d.classList.contains('done-live')
-        // 无正文回合（data-nobody）收口时不自动折叠——保留过程证据（对齐 dsh 轮次过程折叠）
+        // 无正文回合（data-nobody）收口时不自动折叠，保留过程证据（对齐 dsh 轮次过程折叠）
         d.open = finishedNow ? !!d.dataset.nobody : openState.get(k)
       })
       // 2026-08-30 乐观改排队区（清单#4③）→ 2026-09-07 暂态区收编：整页重建洗掉 #live-zone
@@ -604,14 +618,6 @@ import { toast } from '../core/util.js'
     //    其余部分删后插回流末锚点前=文档序不变；处理中段恒为末段，旧气泡与流末锚点之间不存在
     //    他段节点）。
     const oldNodes = [...messagesEl.querySelectorAll(`[data-m="${key}"]`)]
-    const foldKeyOf = (d) => {
-      const cls = d.className.split(' ')[0]
-      if (d.dataset.m) return `@${d.dataset.m}|${d.dataset.t || ''}|${cls}`
-      const host = d.closest('[data-m]')
-      const scope = host || messagesEl
-      const idx = [...scope.querySelectorAll('details.' + cls)].indexOf(d)
-      return `${host ? host.dataset.m + '|' + (host.dataset.t || '') : 'root'}|${cls}#${idx}`
-    }
     const prevOpen = new Map()
     for (const n of oldNodes) {
       for (const d of (n.matches('details') ? [n] : []).concat([...n.querySelectorAll('details')])) {
@@ -825,6 +831,7 @@ import { toast } from '../core/util.js'
 // —— 跨模块写入口（切割脚本生成）——
 export function setLiveModelHook(fn) { onSessionModel = fn }
 export function setLiveEffortHook(fn) { onSessionEffort = fn }
+export function setLivePermissionHook(fn) { onSessionPermissionMode = fn }
 // 预览卡文件变化处理器注入（feature/preview-frame.js 模块加载时调用；engine 不 import feature）
 export function setPreviewChangedHook(fn) { onPreviewChanged = typeof fn === 'function' ? fn : () => {} }
 // 资产强刷抑制钩子注入（sidebar/work 层调用；未注入时恒 false）

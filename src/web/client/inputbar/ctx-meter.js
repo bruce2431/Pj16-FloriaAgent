@@ -5,7 +5,7 @@ import { stage, progScrollUntil, stageRelease, stageFollow, stageSync } from '..
 import { gateSubmit } from '../engine/auth.js'
 import { gateAwait, gws } from '../engine/gateway.js'
 import { I } from '../core/icons.js'
-import { sendBtn, ctxMeterEl, ctxBtnEl, ctxPanelEl, usageMeterEl, usageBtnEl, bubblePop, overlay, state } from '../engine/state.js'
+import { sendBtn, ctxMeterEl, ctxBtnEl, ctxPanelEl, usageMeterEl, usageBtnEl, bubblePop, state } from '../engine/state.js'
 import { um, setUsageOpen, closeUsageMeter } from '../chat/messages/usage.js'
 import { toast, isMobile, esc } from '../core/util.js'
 import { renderSettle } from '../chat/transient.js'
@@ -14,6 +14,7 @@ import { cmd, msel, cmdPop, modelPop, modelSeatEl, toggleCmdPop, closeCmdPop, cl
 import { addImageFiles, addUploadFiles } from './images.js'
 import { mention, closeMentionPop, moveMentionSel, selectMention } from './mention.js'
 import { toggleModelPop, closeModelPop, modelEscape, mselMove } from './model-select.js'
+import { togglePermPop, closePermPop, psel, permPop, permSeatEl } from './permission-select.js'
 import { gwSend } from './send.js'
 import { setPanel } from '../sidebar/recent.js'
 /* @module inputbar/ctx-meter.js */
@@ -213,18 +214,16 @@ import { setPanel } from '../sidebar/recent.js'
     if (ctx.open && !ctxMeterEl.contains(e.target)) closeCtxMeter()
     // 会话用量面板：点 #usage-meter 外关闭（同 ContextMeter 语义）
     if (um.open && !usageMeterEl.contains(e.target)) closeUsageMeter()
-    // 风险确认门：点对话框外（遮罩）= 取消（dsh Modal 的 mask onClick=onClose）；点对话框内部不触发「点外关闭」
-    const rm = $('risk-modal')
-    if (!rm.hidden) {
-      const dlg = rm.querySelector('.dialog')
-      if (dlg && !dlg.contains(e.target)) { closeRiskModal(); return }
-    }
+    // 风险确认门开启时点外/Esc 由玻璃壳（UI SDK）收口，本层不越权关闭命令列表
+    if (cmd.confirming) return
     // 命令菜单：点卡片外（+ 按钮除外，其 click toggle 接管开合）= 关闭（dsh PopupSelectView pointerdown capture）。
     // 底栏整体不算外（2026-10-14 待办 20 / 2026-11-08）：过滤文本就在底栏，底栏内任何点击
     // （输入区、附件胶囊、工具行空白）都不得关掉工具栏；各按钮自己的开关语义不变。
     if (cmd.open && !inBottomBar(e)) closeCmdPop()
     // 模型菜单：点 root 外（模型 trigger 除外，其 click toggle 接管开合）= 关闭（dsh ModelSelect mousedown + rootRef.contains）
     if (msel.open && !modelPop.contains(e.target) && !modelSeatEl.contains(e.target)) closeModelPop()
+    // 权限模式菜单：同模型菜单判据（点 trigger 或弹层外关闭）
+    if (psel.open && !permPop.contains(e.target) && !permSeatEl.contains(e.target)) closePermPop()
   })
   // 点击空白关闭弹层（@ 浮窗 / 整理会话 / 最近气泡）
   document.addEventListener('click', (e) => {
@@ -244,7 +243,7 @@ import { setPanel } from '../sidebar/recent.js'
     if (e.key === 'Escape') {
       if (ctx.open) closeCtxMeter()
       if (um.open) closeUsageMeter()
-      if (!$('risk-modal').hidden) closeRiskModal()
+      if (cmd.confirming) closeRiskModal()
     }
   })
 
@@ -332,9 +331,12 @@ import { setPanel } from '../sidebar/recent.js'
   })
   // 模型 seat 的 chevron 是静态 DOM（dsh 移植，随 open 翻转），初始塞入 dsh IconChevronDownOutline14
   $('model-seat').querySelector('.chevron').innerHTML = I.dshChevDown
+  // 权限模式 seat（与模型座同套件）：相同 chevron 与开合
+  $('perm-seat').querySelector('.chevron').innerHTML = I.dshChevDown
   // 命令菜单 / 模型菜单按钮（2026-08-21 dsh 输入栏移植；controller 定义见下）
   $('cmd-btn').addEventListener('click', () => { if (gateAwait || state.mgr) return; toggleCmdPop() })
   $('model-seat').addEventListener('click', () => { if (gateAwait || state.mgr) return; toggleModelPop() })
+  $('perm-seat').addEventListener('click', () => { if (gateAwait || state.mgr) return; togglePermPop() })
   ctxBtnEl.addEventListener('click', () => { if (gateAwait || state.mgr || ctxMeterEl.hidden) return; setCtxOpen(!ctx.open) })
   usageBtnEl.addEventListener('click', () => { if (gateAwait || state.mgr || usageMeterEl.hidden) return; setUsageOpen(!um.open) })
   sendBtn.addEventListener('click', () => {
@@ -344,7 +346,6 @@ import { setPanel } from '../sidebar/recent.js'
     // （gwSend 无回合态守卫，不打断）。输入中的文字保留在输入栏不丢（打断后可继续编辑发送）。
     if (btnMode === 'stop' && state.currentHash && gws && gws.readyState === 1) {
       gws.send(JSON.stringify({ type: 'interrupt', sessionId: state.currentHash }))
-      toast('已发送打断')
       return
     }
     if (!gwSend()) toast('只读查看 · 无法发送')

@@ -1,10 +1,10 @@
-// 插件卡 · 子代理 / 命令 / 钩子 / MCP 类
-// 四类同构：列表 + 详情 + 表单新建/编辑。数据源 = MGR[kind].personal；
-// 写盘走 POST /gateway/config/save（agents/commands 写 Markdown，hooks 合并 settings.json，mcp 合并 .mcp.json）。
+// 插件卡 · 子代理 / 命令 / 钩子 / MCP / 定时任务 类
+// 五类同构：列表 + 详情 + 表单新建/编辑；定时任务另支持删除。数据源 = MGR[kind].personal，
+// 落盘到 <项目根>/.claude/scheduled_tasks.json（含该项目的 durable 定时任务）。
 
 import { MgrUI } from '../../../core/mgr-ui.js'
 import { I } from '../../../core/icons.js'
-import { esc, toast } from '../../../core/util.js'
+import { esc, toast, glassDialog } from '../../../core/util.js'
 import { apiUrl } from '../../../engine/gateway.js'
 import { MGR, MGR_ERR, MGR_LOADING, loadMgrData } from '../../../sidebar/mgr-data.js'
 import { state } from '../../../engine/state.js'
@@ -24,6 +24,7 @@ import { state } from '../../../engine/state.js'
     if (kind === 'commands') return String(x.k).startsWith('.claude/commands/')
     if (kind === 'hooks') return true
     if (kind === 'mcp') return String(x.k).startsWith('.mcp.json#')
+    if (kind === 'cron') return String(x.k).startsWith('.claude/scheduled_tasks.json#')
     return false
   }
 
@@ -74,6 +75,15 @@ import { state } from '../../../engine/state.js'
         btn.innerHTML = I.pen
         btn.addEventListener('click', () => openForm(kind, x, H))
         hd.appendChild(btn)
+        if (kind !== 'cron') return
+        const del = document.createElement('button')
+        del.className = 'mgr-act'
+        del.type = 'button'
+        del.title = '删除'
+        del.dataset.cfgDel = '1'
+        del.innerHTML = I.dshTrash
+        del.addEventListener('click', () => removeCron(x, H))
+        hd.appendChild(del)
       },
     })
     return true
@@ -127,8 +137,74 @@ import { state } from '../../../engine/state.js'
         ['位置', x.path || '—'],
       ],
     },
+    cron: {
+      title: '定时任务',
+      typeLabel: '定时任务',
+      icon: I.dshGauge,
+      info: (x) => [
+        ['表达式', x.cron || '—'],
+        ['下次触发', fmtCronTime(x.nextAt)],
+        ['触发方式', (x.recurring ? '重复' : '单次') + (x.permanent ? ' · 内置常驻' : '')],
+        ['上次触发', fmtCronTime(x.lastFiredAt)],
+        ['创建时间', fmtCronTime(x.createdAt)],
+        ['来源', x.src || '—'],
+        ['位置', x.path || '—'],
+      ],
+    },
   }
   const specOf = (kind) => SPECS[kind] || SPECS.agents
+
+  function fmtCronTime(iso) {
+    if (!iso) return '—'
+    const d = new Date(iso)
+    return Number.isNaN(d.getTime()) ? String(iso) : d.toLocaleString()
+  }
+
+  // 删除定时任务：确认弹窗 → POST /gateway/config/delete → 重拉清单并退回列表。
+  async function removeCron(x, H) {
+    const label = x.n || x.id
+    let confirmed = false
+    await new Promise((resolve) => {
+      let done = false
+      const finish = (v) => {
+        if (done) return
+        done = true
+        resolve(v)
+      }
+      const body = document.createElement('div')
+      body.className = 'fgd-stack'
+      const text = document.createElement('p')
+      text.className = 'fgd-text'
+      text.textContent = '删除定时任务「' + label + '」？'
+      body.appendChild(text)
+      glassDialog().open({
+        title: '删除定时任务',
+        body,
+        actions: [
+          { label: '取消', variant: 'quiet', value: 'cancel' },
+          { label: '删除', variant: 'solid', value: 'ok' },
+        ],
+        onClose: (d) => {
+          confirmed = !!d && d.returnValue === 'ok'
+          finish()
+        },
+      })
+    })
+    if (!confirmed) return
+    try {
+      const res = await fetch(apiUrl('/gateway/config/delete'), {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ kind: 'cron', key: x.k, label: state.workProj || '' }),
+      })
+      const d = await res.json().catch(() => ({}))
+      if (!res.ok) throw new Error(d.error || ('HTTP ' + res.status))
+      await loadMgrData(true)
+      if (H) H.back()
+    } catch (e) {
+      toast('删除失败：' + (e.message || e))
+    }
+  }
 
   function make(kind) {
     const spec = SPECS[kind]
@@ -154,32 +230,15 @@ import { state } from '../../../engine/state.js'
   const commandsKind = make('commands')
   const hooksKind = make('hooks')
   const mcpKind = make('mcp')
+  const cronKind = make('cron')
 
-  /* ---------- 表单弹窗 ---------- */
-  let MODAL = null
+  /* ---------- 表单弹窗（液态玻璃壳） ---------- */
+  let FORM = null   // { ctrl, body }
   let EDIT = null   // { kind, key, H }
   let SEQ = 0
   let LAST_H = null // 最近一次网格/详情的宿主接缝（加号新建后据此重渲）
 
   const EVENTS = ['PreToolUse', 'PostToolUse', 'Notification', 'UserPromptSubmit', 'Stop', 'SubagentStop', 'PreCompact', 'SessionStart', 'SessionEnd']
-
-  function ensureModal() {
-    if (MODAL) return MODAL
-    MODAL = document.createElement('div')
-    MODAL.className = 'mv-mask'
-    MODAL.innerHTML = '<div class="mv-modal" role="dialog" aria-modal="true"></div>'
-    document.body.appendChild(MODAL)
-    MODAL.addEventListener('click', (e) => {
-      if (e.target === MODAL) { closeForm(); return }
-      if (e.target.closest('[data-cfg-cancel]')) closeForm()
-      if (e.target.closest('[data-cfg-submit]')) submitForm()
-    })
-    MODAL.addEventListener('change', (e) => {
-      if (e.target.matches('[data-cfg-transport]')) syncTransport(e.target.value)
-    })
-    addEventListener('keydown', (e) => { if (e.key === 'Escape' && MODAL.classList.contains('on')) closeForm() })
-    return MODAL
-  }
 
   function field(id, label, val, ph, type) {
     const v = esc(val || '')
@@ -195,67 +254,99 @@ import { state } from '../../../engine/state.js'
       '<input id="cfg-' + id + '" value="' + v + '" placeholder="' + esc(ph || '') + '" autocomplete="off" spellcheck="false"></div>'
   }
 
-  function formHtml(kind) {
-    const spec = specOf(kind)
-    const title = (EDIT && EDIT.key ? '编辑' : '新建') + spec.title
-    let body = ''
+  function formFieldsHtml(kind) {
     if (kind === 'agents') {
-      body =
+      return (
         field('name', '名称', '', '例如 reviewer') +
         field('description', '描述', '', '何时使用这个子代理') +
         '<div class="mv-two">' + field('model', '模型', '', 'inherit / 模型名（可空）') + field('color', '颜色', '', '可空') + '</div>' +
         field('tools', '工具', '', '空格或逗号分隔，* = 全部') +
         field('body', '提示词正文', '', '子代理的系统提示词', 'textarea')
-    } else if (kind === 'commands') {
-      body =
+      )
+    }
+    if (kind === 'commands') {
+      return (
         field('name', '命令名', '', '例如 review 或 git:commit') +
         field('description', '描述', '', '命令用途') +
         field('hint', '参数提示', '', '可空') +
         field('body', '命令正文', '', '发送给模型的内容', 'textarea')
-    } else if (kind === 'hooks') {
-      body =
+      )
+    }
+    if (kind === 'hooks') {
+      return (
         field('event', '事件', '<option value="">选择事件…</option>' +
           EVENTS.map((e) => '<option value="' + e + '">' + e + '</option>').join(''), '', 'select') +
         field('matcher', '匹配器', '', '例如 Write|Edit（可空）') +
         field('command', '命令', '', '执行的 shell 命令', 'textarea') +
         field('timeout', '超时（秒）', '', '可空')
-    } else {
-      body =
-        field('name', '服务器名', '', '例如 playwright') +
-        field('transport', '传输', '<option value="stdio">stdio</option><option value="http">http</option>', '', 'select') +
-        '<div data-cfg-stdio>' + field('command', '命令', '', '例如 npx') + field('args', '参数', '', '每行一个', 'textarea') + '</div>' +
-        '<div data-cfg-http>' + field('url', 'URL', '', 'https://…') + '</div>' +
-        field('env', '环境变量', '', '每行 KEY=VALUE', 'textarea')
+      )
     }
-    return '<h2>' + esc(title) + '</h2>' + body +
-      '<div class="mv-foot"><button class="mv-btn" data-cfg-cancel>取消</button>' +
-      '<button class="mv-btn primary" data-cfg-submit>保存</button></div>'
+    if (kind === 'cron') {
+      return (
+        field('cron', 'cron 表达式', '', '5 字段：分 时 日 月 周，例如 0 9 * * 1-5') +
+        field('recurring', '触发方式', '<option value="1">重复</option><option value="0">单次</option>', '', 'select') +
+        field('prompt', '提示词', '', '到点后发给模型的指令', 'textarea')
+      )
+    }
+    return (
+      field('name', '服务器名', '', '例如 playwright') +
+      field('transport', '传输', '<option value="stdio">stdio</option><option value="http">http</option>', '', 'select') +
+      '<div data-cfg-stdio>' + field('command', '命令', '', '例如 npx') + field('args', '参数', '', '每行一个', 'textarea') + '</div>' +
+      '<div data-cfg-http>' + field('url', 'URL', '', 'https://…') + '</div>' +
+      field('env', '环境变量', '', '每行 KEY=VALUE', 'textarea')
+    )
   }
 
   function setVal(id, v) {
-    const el = MODAL.querySelector('[id="cfg-' + id + '"]')
+    const el = FORM && FORM.body.querySelector('[id="cfg-' + id + '"]')
     if (el) el.value = v == null ? '' : String(v)
   }
   function getVal(id) {
-    const el = MODAL.querySelector('[id="cfg-' + id + '"]')
+    const el = FORM && FORM.body.querySelector('[id="cfg-' + id + '"]')
     return el ? el.value : ''
   }
 
   function syncTransport(t) {
-    const stdio = MODAL.querySelector('[data-cfg-stdio]')
-    const http = MODAL.querySelector('[data-cfg-http]')
+    if (!FORM) return
+    const stdio = FORM.body.querySelector('[data-cfg-stdio]')
+    const http = FORM.body.querySelector('[data-cfg-http]')
     if (stdio) stdio.style.display = t === 'stdio' ? '' : 'none'
     if (http) http.style.display = t === 'http' ? '' : 'none'
   }
 
   async function openForm(kind, x, H) {
-    ensureModal()
+    closeForm()
     const ctxH = H || LAST_H
     EDIT = { kind, key: x ? x.k : '', H: ctxH }
     SEQ++
     const isEdit = !!(x && x.k)
-    MODAL.querySelector('.mv-modal').innerHTML = formHtml(kind)
-    const nameEl = MODAL.querySelector('[id="cfg-name"]')
+    const body = document.createElement('div')
+    body.className = 'mv-form'
+    body.innerHTML = formFieldsHtml(kind)
+    body.addEventListener('change', (e) => {
+      if (e.target.matches('[data-cfg-transport]')) syncTransport(e.target.value)
+    })
+    const spec = specOf(kind)
+    let ctrl = null
+    ctrl = glassDialog().open({
+      title: (isEdit ? '编辑' : '新建') + spec.title,
+      body,
+      className: 'w-[min(36rem,calc(100vw-2rem))]!',
+      bodyClassName: 'mv-form-host min-h-0 overflow-y-auto',
+      actions: [
+        { label: '取消', variant: 'quiet', value: 'cancel' },
+        { label: '保存', variant: 'solid', value: 'save', run: () => submitForm(seq) },
+      ],
+      onClose: () => {
+        if (FORM && FORM.ctrl === ctrl) {
+          FORM = null
+          EDIT = null
+        }
+      },
+    })
+    const seq = SEQ
+    FORM = { ctrl, body }
+    const nameEl = body.querySelector('[id="cfg-name"]')
     if (nameEl && isEdit && kind === 'commands') {
       nameEl.disabled = true
       nameEl.title = '命令名由文件路径决定'
@@ -271,6 +362,10 @@ import { state } from '../../../engine/state.js'
       } else if (kind === 'mcp') {
         setVal('transport', x.transport === 'http' ? 'http' : 'stdio')
         syncTransport(getVal('transport'))
+      } else if (kind === 'cron') {
+        setVal('cron', x.cron || '')
+        setVal('recurring', x.recurring ? '1' : '0')
+        setVal('prompt', x.prompt || '')
       } else {
         setVal('model', x.model || '')
         setVal('color', x.color || '')
@@ -279,17 +374,15 @@ import { state } from '../../../engine/state.js'
       }
     }
     if (kind === 'mcp') syncTransport(getVal('transport') || 'stdio')
-    MODAL.classList.add('on')
-    const focus = MODAL.querySelector('[id="cfg-name"]') || MODAL.querySelector('[id="cfg-event"]')
+    const focus = body.querySelector('[id="cfg-name"]') || body.querySelector('[id="cfg-event"]')
     if (focus && !focus.disabled) setTimeout(() => focus.focus(), 30)
     if (!isEdit) return
-    const seq = SEQ
     try {
       const res = await fetch(apiUrl('/gateway/config/item?kind=' + encodeURIComponent(kind) +
         '&key=' + encodeURIComponent(x.k) + '&label=' + encodeURIComponent(state.workProj || '')))
       const d = await res.json().catch(() => ({}))
       if (!res.ok) throw new Error(d.error || ('HTTP ' + res.status))
-      if (seq !== SEQ || !MODAL.classList.contains('on')) return
+      if (seq !== SEQ || !FORM || FORM.body !== body) return
       const it = d.item || {}
       if (kind === 'agents' || kind === 'commands') {
         setVal('body', it.body || '')
@@ -309,10 +402,17 @@ import { state } from '../../../engine/state.js'
   function closeForm() {
     SEQ++
     EDIT = null
-    if (MODAL) MODAL.classList.remove('on')
+    if (FORM) {
+      const f = FORM
+      FORM = null
+      f.ctrl.close('cancel')
+    }
   }
 
   function collect(kind) {
+    if (kind === 'cron') {
+      return { cron: getVal('cron'), prompt: getVal('prompt'), recurring: getVal('recurring') === '1' }
+    }
     if (kind === 'hooks') {
       return {
         event: getVal('event'), matcher: getVal('matcher'), command: getVal('command'), timeout: getVal('timeout'),
@@ -333,16 +433,17 @@ import { state } from '../../../engine/state.js'
     }
   }
 
-  async function submitForm() {
+  async function submitForm(seq) {
     if (!EDIT) return
+    if (seq !== undefined && seq !== SEQ) return
     const { kind, key, H } = EDIT
     const fields = collect(kind)
-    if (kind === 'agents' && (!fields.name.trim() || !fields.description.trim())) { toast('名称与描述必填'); return }
-    if (kind === 'commands' && !fields.name.trim()) { toast('命令名必填'); return }
-    if (kind === 'hooks' && (!fields.event || !fields.command.trim())) { toast('事件与命令必填'); return }
-    if (kind === 'mcp' && !fields.name.trim()) { toast('服务器名必填'); return }
-    const btn = MODAL.querySelector('[data-cfg-submit]')
-    if (btn) { btn.disabled = true; btn.textContent = '保存中…' }
+    const fail = (msg) => { toast(msg); return Promise.reject(new Error(msg)) }
+    if (kind === 'agents' && (!fields.name.trim() || !fields.description.trim())) return fail('名称与描述必填')
+    if (kind === 'commands' && !fields.name.trim()) return fail('命令名必填')
+    if (kind === 'cron' && (!fields.cron.trim() || !fields.prompt.trim())) return fail('cron 表达式与提示词必填')
+    if (kind === 'hooks' && (!fields.event || !fields.command.trim())) return fail('事件与命令必填')
+    if (kind === 'mcp' && !fields.name.trim()) return fail('服务器名必填')
     try {
       const res = await fetch(apiUrl('/gateway/config/save'), {
         method: 'POST',
@@ -352,23 +453,23 @@ import { state } from '../../../engine/state.js'
       const d = await res.json().catch(() => ({}))
       if (!res.ok) throw new Error(d.error || ('HTTP ' + res.status))
       closeForm()
-      toast('已保存' + specOf(kind).title)
       await loadMgrData(true)
       if (H) { if (key) H.back(); else H.rerender() }
     } catch (e) {
       toast('保存失败：' + (e.message || e))
-      if (btn) { btn.disabled = false; btn.textContent = '保存' }
+      throw e
     }
   }
 
-  return { agentsKind, commandsKind, hooksKind, mcpKind }
+  return { agentsKind, commandsKind, hooksKind, mcpKind, cronKind }
   })()
 
-  const { agentsKind, commandsKind, hooksKind, mcpKind } = configKind
+  const { agentsKind, commandsKind, hooksKind, mcpKind, cronKind } = configKind
 
 export {
   agentsKind,
   commandsKind,
   hooksKind,
   mcpKind,
+  cronKind,
 }

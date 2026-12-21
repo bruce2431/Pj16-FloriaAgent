@@ -2,7 +2,7 @@
 
 import { ICON_COPY, pendingUserMsgs } from './messages.js'
 import { stage, stageSync } from './stage.js'
-import { gws } from '../engine/gateway.js'
+import { apiUrl, gws } from '../engine/gateway.js'
 import { messagesEl, state, live } from '../engine/state.js'
 import { esc, toast } from '../core/util.js'
 import { mdHtml } from '../core/markdown.js'
@@ -10,6 +10,38 @@ import { renderUserText } from '../inputbar/mention.js'
 import { firstSendHash } from '../sidebar/recent.js'
 import { claimTimerSet, syncTurnLive, procLabel } from './turn-live.js'
 /* @module chat/transient.js */
+  // /btw 侧问临时卡片（2026-12-15）：不进会话转录，按会话驻留内存；并入暂态区 #live-zone 渲染。
+  // 回答来自网关 POST /gateway/btw → 在线 CLI runSideQuestion（与 CLI /btw 同源）。
+  const sideQs = []
+  let sideSeq = 0
+  async function askSideQuestion(hash, question) {
+    const item = { id: ++sideSeq, hash, question, response: '', error: '', loading: true }
+    sideQs.push(item)
+    renderTransient()
+    try {
+      const res = await fetch(apiUrl('/gateway/btw'), {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ session: hash, question }),
+      })
+      const data = await res.json().catch(() => null)
+      if (!res.ok || !data || data.ok === false) throw new Error((data && data.error) || '侧问失败')
+      item.response = typeof data.response === 'string' ? data.response : ''
+      if (!item.response) throw new Error('未收到回答')
+    } catch (e) {
+      item.error = (e && e.message) || '侧问失败'
+    }
+    item.loading = false
+    if (state.currentHash === hash) renderTransient()
+  }
+  function sideQHtml(q) {
+    const body = q.loading
+      ? '<div class="sq-loading">回答中…</div>'
+      : q.error
+        ? '<div class="sq-err">' + esc(q.error) + '</div>'
+        : '<div class="sq-body md-scope">' + mdHtml(q.response || '') + '</div>'
+    return '<div class="side-q msg-in" data-sq="' + q.id + '"><div class="sq-head"><span class="sq-tag">/btw</span><span class="sq-question">' + esc(q.question) + '</span><button type="button" class="sq-close" title="收起" aria-label="收起">×</button></div>' + body + '</div>'
+  }
   function renderTransient() {
     const cur = state.currentHash
     const authLive = !!messagesEl.querySelector('details.done-fold.done-live[data-m]')
@@ -42,7 +74,8 @@ import { claimTimerSet, syncTurnLive, procLabel } from './turn-live.js'
       }
     }
     dockItems.sort((a, b) => (a.ts || 0) - (b.ts || 0))
-    if (!bubble.length && !dockItems.length) {
+    const qs = cur ? sideQs.filter((q) => q.hash === cur) : []
+    if (!bubble.length && !dockItems.length && !qs.length) {
       const z0 = document.getElementById('live-zone')
       if (z0) z0.remove()
       claimTimerSet(false)
@@ -52,7 +85,7 @@ import { claimTimerSet, syncTurnLive, procLabel } from './turn-live.js'
     }
     // 签名跳过：区内容无变化的重复调用（400ms 防抖刷新/逐条 SSE）不重建 DOM——重建会重播
     // msg-in 入场动画（跳字/滚动路径上的闪烁根源）
-    const sig = JSON.stringify([authLive, bubble.map((p) => p.text), dockItems.map((q) => [(q.from && q.from.title) || '', q.content])])
+    const sig = JSON.stringify([authLive, bubble.map((p) => p.text), dockItems.map((q) => [(q.from && q.from.title) || '', q.content]), qs.map((q) => [q.id, q.loading, q.response, q.error])])
     let zone = document.getElementById('live-zone')
     if (zone && zone.dataset.sig === sig) {
       claimTimerSet(bubble.length > 0)
@@ -109,7 +142,8 @@ import { claimTimerSet, syncTurnLive, procLabel } from './turn-live.js'
             const body = txt ? '<div class="q-text"><p>' + renderUserText(txt) + '</p></div>' : ''
             return '<div class="q-item" role="button" title="点击催办：结束当前思考，本条立即并入本轮"><div class="q-body">' + who + body + imgs + '</div></div>'
           }).join('') + '</div>'
-        : '')
+        : '') +
+      qs.map(sideQHtml).join('')
     claimTimerSet(bubble.length > 0)
     syncTurnLive() // 主张折叠在场 = 回合开启运行态（停止键）；权威接管/吸收后按实况校准
     renderSettle()
@@ -135,10 +169,19 @@ import { claimTimerSet, syncTurnLive, procLabel } from './turn-live.js'
     if (!item || !messagesEl.contains(item)) return
     if (!state.currentHash || !gws || gws.readyState !== 1) return
     gws.send(JSON.stringify({ type: 'queue-nudge', sessionId: state.currentHash }))
-    toast('已催办：本条并入当前轮次')
+  })
+  // /btw 侧问卡收起：点 × 从内存表摘除并重渲暂态区。
+  document.addEventListener('click', (e) => {
+    const btn = e.target && e.target.closest ? e.target.closest('.sq-close') : null
+    if (!btn || !messagesEl.contains(btn)) return
+    const card = btn.closest('.side-q')
+    const id = card ? +card.dataset.sq : 0
+    const i = sideQs.findIndex((q) => q.id === id)
+    if (i >= 0) { sideQs.splice(i, 1); renderTransient() }
   })
 
 export {
+  askSideQuestion,
   renderSettle,
   renderTransient,
 }

@@ -155,13 +155,46 @@ import { mdHtml } from '../core/markdown.js'
     return doc.body.innerHTML
   }
 
+  // 行内裸 HTML（不占行首、非块内的白名单标签，如列表项/段落中间的 <a><img></a>）：
+  // mdHtml 入口整体 esc 会把它们转成文本。先在 markdown 文本里把这些片段换成占位符，
+  // mdHtml 渲染后再换回净化后的 HTML；围栏代码与行内代码内的片段不动。
+  const README_VOID = new Set(['img', 'br', 'hr', 'source', 'wbr', 'area', 'col', 'track'])
+  const README_INLINE_RE = /<([a-z][a-z0-9]*)\b[^>]*\/>|<([a-z][a-z0-9]*)\b[^>]*>[\s\S]*?<\/\2\s*>|<([a-z][a-z0-9]*)\b[^>]*>/gi
+
+  function protectInlineReadmeHtml(text, repo) {
+    const store = []
+    const rewrite = (seg) => seg.replace(README_INLINE_RE, (all, selfTag, pairTag, singleTag) => {
+      const tag = (selfTag || pairTag || singleTag || '').toLowerCase()
+      if (!README_TAGS.has(tag)) return all
+      // 单开标签只放行空元素，避免半截标签被补出闭合标签破坏排版
+      if (singleTag && !README_VOID.has(tag)) return all
+      const clean = sanitizeReadmeHtml(all, repo)
+      if (!clean) return ''
+      store.push(clean)
+      return `\u0003${store.length - 1}\u0003`
+    })
+    let inFence = false
+    const out = String(text).split('\n').map((line) => {
+      if (/^\s*(```|~~~)/.test(line)) { inFence = !inFence; return line }
+      if (inFence) return line
+      return line.split(/(`+[^`]*?`+)/g).map((seg, i) => (i % 2 ? seg : rewrite(seg))).join('')
+    }).join('\n')
+    return { text: out, restore: (html) => html.replace(/\u0003(\d+)\u0003/g, (_, i) => store[+i] || '') }
+  }
+
   // README 全文 → HTML：HTML 块直出（净化 + 绝对化），markdown 段交 mdHtml（图片同样绝对化）。
   function readmeToHtml(text, repo) {
     const lines = String(text).replace(/\r\n?/g, '\n').split('\n')
     let out = ''
     let md = []
     let block = null
-    const flushMd = () => { if (md.length) { out += mdHtml(resolveReadmeAssets(md.join('\n'), repo)); md = [] } }
+    const flushMd = () => {
+      if (md.length) {
+        const p = protectInlineReadmeHtml(resolveReadmeAssets(md.join('\n'), repo), repo)
+        out += p.restore(mdHtml(p.text))
+        md = []
+      }
+    }
     const flushBlock = () => { if (block) { out += sanitizeReadmeHtml(block.join('\n'), repo); block = null } }
     for (const line of lines) {
       if (block) {
@@ -213,6 +246,7 @@ import { mdHtml } from '../core/markdown.js'
       '.mgr-readme-body p { margin: 8px 0; }',
       '.mgr-readme-body ul,.mgr-readme-body ol { margin: 8px 0; padding-left: 1.5em; }',
       '.mgr-readme-body a { color: var(--blue); text-decoration: none; } .mgr-readme-body a:hover { text-decoration: underline; }',
+      '.mgr-readme-body a > svg { display: inline-block; width: var(--chip-icon-size, 1.1em); height: var(--chip-icon-size, 1.1em); vertical-align: var(--chip-icon-valign, -0.2em); margin: 0 .125em 0 .25em; }',
       '.mgr-readme-body code { font-family: ui-monospace, Consolas, monospace; font-size: 12.5px; background: var(--active); border-radius: 4px; padding: 1px 5px; }',
       '.mgr-readme-body pre { margin: 10px 0; padding: 12px; background: var(--active); border-radius: 8px; overflow-x: auto; }',
       '.mgr-readme-body pre code { background: none; padding: 0; }',

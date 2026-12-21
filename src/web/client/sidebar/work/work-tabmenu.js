@@ -39,10 +39,8 @@
         await loadProjectTree(state.workProj)
         if (isDir) {
           renderFileSection()
-          toast('已创建「' + data.name + '」')
         } else {
           await openWorkFile(data.path) // 打开 = renderEditor + applyPanes（顶栏 pill）+ 广播，树已刷新
-          toast('已创建「' + data.path + '」')
         }
       },
     })
@@ -91,9 +89,7 @@
       }
       for (const k of dirs) wkOpen.add(k)
       await loadProjectTree(state.workProj)
-      if (bad && !okN) toast('上传失败：' + bad)
-      else if (bad) toast(`已上传 ${okN} 个，失败：${bad}`)
-      else toast(`已上传 ${okN} 个文件`)
+      if (bad) toast('上传失败：' + bad)
     })
     inp.click()
   }
@@ -116,38 +112,30 @@
     return n + ' B'
   }
 
-  // 下载确认弹窗（#dl-modal，DOM 在 index.html，样式复用 #rename-modal 的 mask/dialog 骨架）：
-  // 返回 Promise<boolean>——确认 true，取消/关闭/点遮罩/Esc 均 false。监听器在收尾时点名移除。
+  // 下载确认弹窗（液态玻璃壳）：返回 Promise<boolean>——确认 true，取消/关闭/点遮罩/Esc 均 false。
   function wkDlConfirm(name, size) {
-    const modal = $('dl-modal')
-    const ok = $('dl-ok')
-    const cancel = $('dl-cancel')
-    const closeBtn = modal.querySelector('.close')
-    $('dl-modal-text').textContent = '「' + name + '」约 ' + wkDlFmtSize(size) + '，确定下载？'
     return new Promise((resolve) => {
       let done = false
-      function finish(v) {
+      const finish = (v) => {
         if (done) return
         done = true
-        modal.hidden = true
-        ok.removeEventListener('click', onOk)
-        cancel.removeEventListener('click', onCancel)
-        closeBtn.removeEventListener('click', onCancel)
-        modal.removeEventListener('mousedown', onMask)
-        document.removeEventListener('keydown', onKey)
         resolve(v)
       }
-      function onOk() { finish(true) }
-      function onCancel() { finish(false) }
-      function onMask(e) { if (!e.target.closest('.dialog')) finish(false) }
-      function onKey(e) { if (e.key === 'Escape') { e.preventDefault(); finish(false) } }
-      ok.addEventListener('click', onOk)
-      cancel.addEventListener('click', onCancel)
-      closeBtn.addEventListener('click', onCancel)
-      modal.addEventListener('mousedown', onMask)
-      document.addEventListener('keydown', onKey)
-      modal.hidden = false
-      ok.focus()
+      const body = document.createElement('div')
+      body.className = 'fgd-stack'
+      const text = document.createElement('p')
+      text.className = 'fgd-text'
+      text.textContent = '「' + name + '」约 ' + wkDlFmtSize(size) + '，确定下载？'
+      body.appendChild(text)
+      glassDialog().open({
+        title: '下载大文件',
+        body,
+        actions: [
+          { label: '取消', variant: 'quiet', value: 'cancel' },
+          { label: '仍要下载', variant: 'solid', value: 'ok' },
+        ],
+        onClose: (d) => finish(!!d && d.returnValue === 'ok'),
+      })
     })
   }
 
@@ -176,7 +164,6 @@
       document.body.appendChild(a)
       a.click()
       a.remove()
-      toast('开始下载「' + baseOf(p) + '」')
     } catch (e) {
       toast('下载失败：' + (e.message || e))
     }

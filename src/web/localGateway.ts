@@ -35,6 +35,7 @@ import {
   readBackendRegistry,
   sessionActivity,
   sessionModels,
+  sessionPermissionModes,
   sockets,
   sseClients,
   sseSizes,
@@ -51,6 +52,7 @@ import { scheduleReclaim } from './domain/webSessions.js'
 import { attachWsServers } from './gateway/wsServer.js'
 import { startSocketHeartbeat, stopSocketHeartbeat } from './gateway/wsHeartbeat.js'
 import { handleRequest } from './gateway/routes/index.js'
+import { startEngineHost, stopEngineHost } from './gateway/engineHost.js'
 
 // ---- 对外兼容 re-export（保持重构前所有导出路径不变） ----
 export type {
@@ -199,6 +201,8 @@ export async function startLocalGateway(opts?: {
     console.log(
       `[gateway] 内置网关监听 http://${gwState.currentHost}:${gwState.currentPort} (token=${gwState.currentToken})`,
     )
+    // 纯 Web 场景的引擎宿主：拉起 moli 子进程并经 /ws card-caps 登记 @engine 卡（不嵌入引擎）。
+    startEngineHost({ root, port: gwState.currentPort, token: gwState.currentToken })
     if (process.argv.includes('--gateway')) {
       const bootPreview = join(getPortableRoot(), '.claude', 'preview')
       for (const c of enabledCardBackends(bootPreview)) {
@@ -232,6 +236,7 @@ export async function startLocalGateway(opts?: {
 
 export function stopLocalGateway(): boolean {
   gwState.gatewayStopping = true
+  stopEngineHost()
   if (gwState.idleTimer) {
     clearTimeout(gwState.idleTimer)
     gwState.idleTimer = null
@@ -273,6 +278,7 @@ export function stopLocalGateway(): boolean {
   conversationDisplays.clear()
   sessionActivity.clear()
   sessionModels.clear()
+  sessionPermissionModes.clear()
   setGatewayToken('')
   clearGatewayTokenFromDisk()
   clearGatewayPortFromDisk()

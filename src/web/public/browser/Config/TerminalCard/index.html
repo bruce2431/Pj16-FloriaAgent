@@ -1,0 +1,35 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>终端</title>
+<link rel="stylesheet" href="/webui/floria-web.css?v=13">
+<link rel="stylesheet" href="/styles.css?v=765">
+<link rel="stylesheet" href="vendor/xterm.css?v=1">
+<link rel="stylesheet" href="terminal-card.css?v=2">
+<style>
+  /* 卡片页自持壳层几何（styles.css 的 body/#app 规则不适用） */
+  html, body { height: 100%; margin: 0; padding: 0; overflow: hidden; background: #0c0c0c; }
+  #terminal-app { height: 100%; }
+</style>
+</head>
+<body>
+<div id="terminal-app"></div>
+<script src="vendor/xterm.js?v=1"></script>
+<script src="vendor/addon-fit.js?v=1"></script>
+<script src="terminal-card.js?v=2"></script>
+<script>
+(function () {
+  var params = new URLSearchParams(location.search)
+  if (params.get('theme') === 'dark' || !params.get('theme')) {
+    try { if (parent.document.documentElement.getAttribute('data-theme') === 'dark') document.documentElement.setAttribute('data-theme', 'dark') } catch (_e) { /* 跨源宿主忽略 */ }
+  }
+  window.UIDesignTerminalCard.mount(document.getElementById('terminal-app'), {
+    session: params.get('session') || '',
+    label: params.get('label') || ''
+  })
+})()
+</script>
+</body>
+</html>

@@ -26,8 +26,6 @@ import { state } from '../core/ui-state.js'
   const bodyEl = $('recent-body')
   const sidebar = $('sidebar')
   const bubblePop = $('bubble-pop')
-  const overlay = $('search-overlay')
-  const sInput = $('search-input')
   const modeTabsEl = $('mode-tabs')
 
 /* @module engine/state.js #2 */
@@ -55,8 +53,6 @@ export {
   live,
   messagesEl,
   modeTabsEl,
-  overlay,
-  sInput,
   sendBtn,
   sessionCard,
   sidebar,

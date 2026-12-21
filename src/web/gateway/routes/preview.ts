@@ -22,24 +22,120 @@ import {
   sendJson,
   sendReportBodyError,
 } from '../../core/utils.js'
-import { backendProcAlive, backendReady, ensureBackend, proxyBackendRequest } from '../../domain/backends.js'
+import { backendProcAlive, backendListening, ensureBackend, proxyBackendRequest, resolveFixedBackendPort, waitBackendReady } from '../../domain/backends.js'
 import { callBrowserCard, cardHolders, listAllCaps, pickCardHolder, pickLatestHolder } from '../../domain/cards.js'
 import {
   cardBackendKey,
   findEnabledCardBackend,
   findEnabledCardBackendBySeg,
+  matchPortUrl,
   PREVIEW_INDEX_CARD_ID,
   previewDirOf,
   publicPreviewCard,
   readBackendCfg,
+  readPortsTable,
   readPreviewCards,
   readPreviewPaneCards,
   readPreviewQuoteActions,
+  resolvePortForUrl,
 } from '../../domain/preview.js'
 import { findProjects } from '../../domain/projects.js'
 import { broadcastPreviewChanged } from '../../domain/sse.js'
 import { bpCookiePath, BP_COOKIE_NAME, BP_LEGACY_COOKIE_NAME, parseCookieValues } from '../httpAuth.js'
 import type { RouteContext } from './types.js'
+import type { BackendCfg } from '../../core/types.js'
+
+function bpCookieHeaders(label: string, key: string): string[] {
+  return [
+    `${BP_COOKIE_NAME}=${key}; Path=${bpCookiePath(label)}; HttpOnly; SameSite=Lax; Max-Age=86400`,
+    `${BP_LEGACY_COOKIE_NAME}=; Path=/backend; HttpOnly; SameSite=Lax; Max-Age=0`,
+    `${BP_LEGACY_COOKIE_NAME}=; Path=/; HttpOnly; SameSite=Lax; Max-Age=0`,
+  ]
+}
+
+// 签发/复用当前代次的代理票：已有有效票沿用，过期/代次不符/无票则发新票并写 Set-Cookie。
+function issueBpTicket(
+  req: RouteContext['req'],
+  res: RouteContext['res'],
+  label: string,
+): BpSession {
+  sweepBpSessions()
+  const epoch = bpEpochOf(label)
+  for (const v of parseCookieValues(req.headers.cookie, BP_COOKIE_NAME)) {
+    if (!BP_COOKIE_KEY_RE.test(v)) continue
+    const s = bpSessions.get(v)
+    if (s && s.label === label && s.epoch === epoch) {
+      s.expires = Date.now() + BP_COOKIE_TTL_MS
+      return s
+    }
+  }
+  const key = randomBytes(16).toString('hex')
+  const sess: BpSession = { label, epoch, expires: Date.now() + BP_COOKIE_TTL_MS }
+  bpSessions.set(key, sess)
+  const prev = res.getHeader('Set-Cookie')
+  const next = bpCookieHeaders(label, key)
+  res.setHeader(
+    'Set-Cookie',
+    Array.isArray(prev) ? [...prev.map(String), ...next] : prev ? [String(prev), ...next] : next,
+  )
+  return sess
+}
+
+function resolveLaunchTarget(
+  previewDir: string,
+  label: string,
+  cardHint: string,
+  urlPath: string,
+): { cardId: string; cfg: BackendCfg; baseUrl: string } | { error: string; cardId: string } {
+  let cardId = cardHint
+  if (!cardId && urlPath) {
+    let seg = ''
+    try {
+      const p = decodeURIComponent(new URL(urlPath, 'http://localhost').pathname)
+      const prefix = `/backend/${label}/`
+      if (p.startsWith(prefix)) {
+        const rest = p.slice(prefix.length).split('/').filter(Boolean)
+        seg = rest[0] || ''
+      }
+    } catch {
+      /* 非法 url 走项目级 */
+    }
+    if (seg) {
+      const found = findEnabledCardBackendBySeg(previewDir, seg)
+      if (found) cardId = found.id
+    }
+  }
+  const card = cardId ? findEnabledCardBackend(previewDir, cardId) : undefined
+  if (cardId && !card) return { error: 'no backend for card', cardId }
+  const cfg = card ? card.cfg : readBackendCfg(previewDir)
+  if (!cfg) return { error: cardId ? 'no backend for card' : 'no backend for project', cardId }
+  return {
+    cardId: card ? card.id : '',
+    cfg,
+    baseUrl: card ? `/backend/${label}/${card.id}/` : `/backend/${label}/`,
+  }
+}
+
+type LaunchTarget = { cardId: string; cfg: BackendCfg; baseUrl: string }
+
+async function startBackendForTarget(
+  req: RouteContext['req'],
+  res: RouteContext['res'],
+  label: string,
+  previewDir: string,
+  target: LaunchTarget,
+  waitMs: number,
+): Promise<{ key: string; cfg: BackendCfg; proc: BackendProc; ready: boolean; alreadyRunning: boolean; ticket: BpSession }> {
+  const key = target.cardId ? cardBackendKey(label, target.cardId) : label
+  const fixedPort = await resolveFixedBackendPort(previewDir, target.baseUrl, target.cfg.port, key)
+  const cfg: BackendCfg = { ...target.cfg, port: fixedPort }
+  const pre = backendProcesses.get(key)
+  const alreadyRunning = !!(pre && (pre.state === 'launching' || (pre.state === 'ready' && backendProcAlive(pre))))
+  const proc = await ensureBackend(key, cfg)
+  const ready = proc.state === 'ready' ? true : await waitBackendReady(proc, waitMs)
+  const ticket = issueBpTicket(req, res, label)
+  return { key, cfg, proc, ready, alreadyRunning, ticket }
+}
 
 export async function handlePreviewRoutes(ctx: RouteContext): Promise<boolean> {
   const { req, res, url, root, auth } = ctx
@@ -53,55 +149,105 @@ export async function handlePreviewRoutes(ctx: RouteContext): Promise<boolean> {
       return true
     }
     const bPreviewDir = previewDirOf(bProj)
-    const bCard = bCardId ? findEnabledCardBackend(bPreviewDir, bCardId) : undefined
-    if (bCardId && !bCard) {
-      sendJson(res, 404, { error: 'no backend for card' })
-      return true
-    }
-    const bKey = bCard ? cardBackendKey(bLabel, bCard.id) : bLabel
-    const bCfg = bCard ? bCard.cfg : readBackendCfg(bPreviewDir)
-    if (!bCfg) {
-      sendJson(res, 404, { error: 'no backend for project' })
+    const target = resolveLaunchTarget(bPreviewDir, bLabel, bCardId, '')
+    if ('error' in target) {
+      sendJson(res, 404, { error: target.error })
       return true
     }
     try {
-      const pre = backendProcesses.get(bKey)
-      const alreadyRunning = !!(pre && backendProcAlive(pre))
-      const proc = await ensureBackend(bKey, bCfg)
-      sweepBpSessions()
-      // 票按 label 隔离：同名 cookie 靠 Path=/backend/<label> 并存，取与本次 label 匹配的那张。
-      const bEpoch = bpEpochOf(bLabel)
-      let ckKey = ''
-      let bpSess: BpSession | undefined
-      for (const v of parseCookieValues(req.headers.cookie, BP_COOKIE_NAME)) {
-        if (!BP_COOKIE_KEY_RE.test(v)) continue
-        const s = bpSessions.get(v)
-        if (s && s.label === bLabel && s.epoch === bEpoch) {
-          ckKey = v
-          bpSess = s
-          break
-        }
+      const { cfg: bCfg, proc, ready, alreadyRunning } = await startBackendForTarget(
+        req,
+        res,
+        bLabel,
+        bPreviewDir,
+        target,
+        12_000,
+      )
+      if (!ready && proc.state === 'failed') {
+        sendJson(res, 500, {
+          ok: false,
+          state: 'failed',
+          error: proc.lastError || '后端启动失败',
+          port: proc.port,
+        })
+        return true
       }
-      if (!bpSess) {
-        ckKey = randomBytes(16).toString('hex')
-        bpSess = { label: bLabel, epoch: bEpoch, expires: 0 }
-        bpSessions.set(ckKey, bpSess)
-      }
-      bpSess.expires = Date.now() + BP_COOKIE_TTL_MS
-      res.setHeader('Set-Cookie', [
-        `${BP_COOKIE_NAME}=${ckKey}; Path=${bpCookiePath(bLabel)}; HttpOnly; SameSite=Lax; Max-Age=86400`,
-        `${BP_LEGACY_COOKIE_NAME}=; Path=/backend; HttpOnly; SameSite=Lax; Max-Age=0`,
-        `${BP_LEGACY_COOKIE_NAME}=; Path=/; HttpOnly; SameSite=Lax; Max-Age=0`,
-      ])
       sendJson(res, 200, {
+        ok: ready,
+        state: ready ? 'ready' : proc.state || 'launching',
         url: `http://127.0.0.1:${proc.port}/`,
         port: proc.port,
         pid: proc.pid,
-        name: proc.cfg.name || (bCard ? bCard.id : bLabel),
+        name: proc.cfg.name || target.cardId || bLabel,
         alreadyRunning,
+        ...(ready ? {} : { error: '应用仍在启动中，请稍后重试' }),
       })
     } catch (e) {
       sendError(res, e)
+    }
+    return true
+  }
+
+  // 显式拉起：磁贴/摘要进入应用前先启动并等就绪；成功后签好代理票，随后同源 /backend 代理可直接进入。
+  if (req.method === 'POST' && url.pathname === '/gateway/preview/launch') {
+    try {
+      let body: Record<string, unknown> = {}
+      const rawBuf = await readBodyWithLimit(req, 64 * 1024)
+      if (rawBuf.length > 0) {
+        try {
+          const parsed: unknown = JSON.parse(rawBuf.toString('utf8'))
+          if (parsed && typeof parsed === 'object' && !Array.isArray(parsed)) body = parsed as Record<string, unknown>
+        } catch {
+          sendJson(res, 400, { ok: false, error: 'invalid body' })
+          return true
+        }
+      }
+      const label = String(body.label || url.searchParams.get('label') || '').trim()
+      const reqUrl = String(body.url || url.searchParams.get('url') || '').trim()
+      const cardHint = String(body.card || url.searchParams.get('card') || '').trim()
+      if (!label) {
+        sendJson(res, 400, { ok: false, error: 'label 必填' })
+        return true
+      }
+      const proj = findProjects(root).find((g) => g.label === label && g.hasPreview)
+      if (!proj) {
+        sendJson(res, 404, { ok: false, error: 'project not found' })
+        return true
+      }
+      const pDir = previewDirOf(proj)
+      const target = resolveLaunchTarget(pDir, label, cardHint, reqUrl)
+      if ('error' in target) {
+        sendJson(res, 404, { ok: false, error: target.error, label, card: target.cardId })
+        return true
+      }
+      const { cfg, proc, ready, alreadyRunning } = await startBackendForTarget(req, res, label, pDir, target, 20_000)
+      const name = proc.cfg.name || target.cardId || label
+      if (!ready) {
+        const state = proc.state || 'launching'
+        sendJson(res, 200, {
+          ok: false,
+          state,
+          label,
+          card: target.cardId,
+          port: proc.port,
+          name,
+          error: state === 'failed' ? proc.lastError || '后端启动失败' : '应用仍在启动中，请稍后重试',
+        })
+        return true
+      }
+      sendJson(res, 200, {
+        ok: true,
+        state: 'ready',
+        label,
+        card: target.cardId,
+        port: proc.port,
+        pid: proc.pid,
+        name,
+        alreadyRunning,
+      })
+    } catch (e) {
+      const msg = e instanceof Error ? e.message : String(e)
+      if (!res.headersSent) sendJson(res, 500, { ok: false, state: 'failed', error: msg })
     }
     return true
   }
@@ -202,13 +348,28 @@ export async function handlePreviewRoutes(ctx: RouteContext): Promise<boolean> {
       const projBackendName = cProj.backendCfg ? String(cProj.backendCfg.name || '') : ''
       const withBackend = <T extends { backend?: boolean; backendName?: string }>(c: T): T =>
         cProj.hasBackend ? { ...c, backend: true, backendName: c.backendName || projBackendName } : c
+      const portTable = readPortsTable(cDir)
+      const withPort = <T extends { id: string }>(c: T, cfgPort?: number): T & { port: number } => ({
+        ...c,
+        port: matchPortUrl(portTable, `/backend/${cLabel}/${c.id}/`) || cfgPort || 0,
+      })
+      // 每份卡表只扫描一次：视图卡与目录卡都带入各自 backendCfg.port 作为未入表时的回落。
+      const viewCards = readPreviewCards(cDir).map((c) => ({
+        card: publicPreviewCard(withBackend(c)) as { id: string } & Record<string, unknown>,
+        cfgPort: c.backendCfg?.port || 0,
+      }))
+      const paneCards = readPreviewPaneCards(cDir).map((c) => ({
+        card: publicPreviewCard(withBackend(c)) as { id: string } & Record<string, unknown>,
+        cfgPort: c.backendCfg?.port || 0,
+      }))
       sendJson(res, 200, {
         label: cLabel,
-        cards: readPreviewCards(cDir).map(publicPreviewCard).map(withBackend),
+        cards: viewCards.map((x) => withPort(x.card, x.cfgPort)),
         quoteActions: readPreviewQuoteActions(cDir),
-        previewCards: readPreviewPaneCards(cDir).map(publicPreviewCard).map(withBackend),
+        previewCards: paneCards.map((x) => withPort(x.card, x.cfgPort)),
         hasBackend: !!cProj.hasBackend,
         backendName: projBackendName,
+        backendPort: resolvePortForUrl(cDir, `/backend/${cLabel}/`) || cProj.backendCfg?.port || 0,
         hasIndex: existsSync(join(cDir, 'index.html')),
         indexEnabled: !existsSync(join(cDir, CUSTOMIZATION_DISABLED_MARKER)),
       })
@@ -366,40 +527,28 @@ export async function handlePreviewRoutes(ctx: RouteContext): Promise<boolean> {
       bpLabel = bpMatch[1]
     }
     sweepBpSessions()
-    // 只认「路径 label + 当前后端代次」都一致的有效票；票与路径不符或代次过期直接 401。
+    // 票与路径 label/代次不符时：有 floria_auth 等有效网关授权 → 自动重签；无授权才 401。
     const bpCurEpoch = bpEpochOf(bpLabel)
     let bpTicket: BpSession | undefined
-    let bpMismatch = false
+    let bpStale = false
     for (const v of parseCookieValues(req.headers.cookie, BP_COOKIE_NAME)) {
       if (!BP_COOKIE_KEY_RE.test(v)) continue
       const s = bpSessions.get(v)
-      if (!s) continue
+      if (!s) {
+        bpStale = true
+        continue
+      }
       if (s.label === bpLabel && s.epoch === bpCurEpoch) {
         bpTicket = s
         break
       }
-      bpMismatch = true
+      bpStale = true
     }
-    if (!bpTicket) {
-      if (bpMismatch) {
-        sendJson(res, 401, { error: 'backend ticket label/epoch mismatch' })
-        return true
-      }
-      if (!auth) {
-        sendJson(res, 401, { error: 'unauthorized' })
-        return true
-      }
-      // 配对设备直开 /backend/<label>/ 时补发该 label 专属票；Path 限定到本 label，不覆盖其它项目。
-      const bpCookieKey = randomBytes(16).toString('hex')
-      bpTicket = { label: bpLabel, epoch: bpCurEpoch, expires: 0 }
-      bpSessions.set(bpCookieKey, bpTicket)
-      res.setHeader('Set-Cookie', [
-        `${BP_COOKIE_NAME}=${bpCookieKey}; Path=${bpCookiePath(bpLabel)}; HttpOnly; SameSite=Lax; Max-Age=86400`,
-        `${BP_LEGACY_COOKIE_NAME}=; Path=/backend; HttpOnly; SameSite=Lax; Max-Age=0`,
-        `${BP_LEGACY_COOKIE_NAME}=; Path=/; HttpOnly; SameSite=Lax; Max-Age=0`,
-      ])
+    if (!bpTicket && !auth) {
+      if (bpStale) sendJson(res, 401, { error: 'backend ticket label/epoch mismatch' })
+      else sendJson(res, 401, { error: 'unauthorized' })
+      return true
     }
-    bpTicket.expires = Date.now() + BP_COOKIE_TTL_MS
     const bpProj = findProjects(root).find((g) => g.label === bpLabel && g.hasPreview)
     if (!bpProj) {
       sendJson(res, 404, { error: 'no backend for project' })
@@ -414,28 +563,34 @@ export async function handlePreviewRoutes(ctx: RouteContext): Promise<boolean> {
     }
     const bpCard = findEnabledCardBackendBySeg(bpPreviewDir, bpSeg)
     const bpKey = bpCard ? cardBackendKey(bpLabel, bpCard.id) : bpLabel
-    const bpCfg = bpCard ? bpCard.cfg : readBackendCfg(bpPreviewDir)
-    if (!bpCfg) {
+    const bpCfgBase = bpCard ? bpCard.cfg : readBackendCfg(bpPreviewDir)
+    if (!bpCfgBase) {
       sendJson(res, 404, { error: 'no backend for project' })
       return true
     }
     let bpProc: BackendProc
     try {
+      const bpFixedPort = await resolveFixedBackendPort(
+        bpPreviewDir,
+        bpCard ? `/backend/${bpLabel}/${bpCard.id}/` : `/backend/${bpLabel}/`,
+        bpCfgBase.port,
+        bpKey,
+      )
+      const bpCfg: BackendCfg = { ...bpCfgBase, port: bpFixedPort }
       bpProc = await ensureBackend(bpKey, bpCfg)
+      if (!(await backendListening(bpProc.port, 800))) {
+        const ok = await waitBackendReady(bpProc, 10_000)
+        if (!ok && !(await backendListening(bpProc.port, 600))) {
+          sendJson(res, 502, { error: 'backend not ready', state: bpProc.state || 'launching' })
+          return true
+        }
+      }
+      // ensureBackend 可能刚重启后端（代次递增）：就绪后一次签票，避免同响应重复 Set-Cookie。
+      bpTicket = issueBpTicket(req, res, bpLabel)
     } catch (e) {
       // 反代入口启动失败快速回 502，由启动页重试，避免浏览器等到上游超时。
       console.log(`[gateway] /backend ${bpLabel} 后端不可用: ${e instanceof Error ? e.message : String(e)}`)
-      sendJson(res, 502, { error: 'backend unavailable' })
-      return true
-    }
-    // ensureBackend 可能刚重启后端（代次递增）：旧票在本次请求后即作废，这里再核一次。
-    if (bpTicket.epoch !== bpEpochOf(bpLabel)) {
-      sendJson(res, 401, { error: 'backend ticket expired' })
-      return true
-    }
-    // 上游未就绪时快速 502（不转发、不等 180s），由启动页按秒重试。
-    if (!(await backendReady(bpProc.port, bpCfg.readyPath, 1500))) {
-      sendJson(res, 502, { error: 'backend not ready' })
+      sendJson(res, 502, { error: 'backend unavailable', detail: e instanceof Error ? e.message : String(e) })
       return true
     }
     bpTicket.expires = Date.now() + BP_COOKIE_TTL_MS

@@ -9,8 +9,10 @@ import { rebuildTurnPoints } from '../core/turnPoints.js'
 import {
   cliClients,
   conversationDisplays,
+  pendingBtwRequests,
   pendingModelSwitch,
   pendingSubagentReads,
+  normalizePermissionMode,
   pendingSubagentSends,
   recordSessionModelLaunch,
   sessionActivity,
@@ -19,11 +21,14 @@ import {
   sessionFilesState,
   sessionModelLaunch,
   sessionModels,
+  sessionPermissionModes,
   sessionQueues,
   sessionTasks,
+  sessionTerminals,
   sessionUsageState,
   sseClients,
   sweepStaleMaps,
+  type TerminalSessionState,
 } from '../../core/state.js'
 import { routeToClient, sendAll } from '../transport.js'
 import {
@@ -50,6 +55,12 @@ import {
 } from '../../domain/webSessions.js'
 import { approvalTrailPush } from '../../domain/wsBridge.js'
 import type { RouteContext } from './types.js'
+
+const TERM_TEXT_CAP = 262144
+
+function terminalBaseCwd(sid: string): string {
+  return sessionActivity.get(sid)?.cwd || webSessionProjectRoot(sessionProjectRootOf(sid)?.projectLabel)
+}
 
 export async function handleSessionRoutes(ctx: RouteContext): Promise<boolean> {
   const { req, res, url, root } = ctx
@@ -89,12 +100,20 @@ export async function handleSessionRoutes(ctx: RouteContext): Promise<boolean> {
         launchModel = m
       }
       const sid = resume ?? randomUUID()
+      // 首页选的权限模式（外部集）：校验后随 spawn 落 --permission-mode 启动参数并记录会话模式镜像。
+      const launchPermissionMode = normalizePermissionMode(parsed.permissionMode)
       if (launchModel) recordSessionModelLaunch(sid, launchModel, launchProvider)
+      if (launchPermissionMode) sessionPermissionModes.set(sid, { mode: launchPermissionMode, updatedAt: Date.now() })
       spawnWebSession(
         resume,
         project,
         sid,
-        launchModel ? { model: launchModel, provider: launchProvider } : undefined,
+        launchModel || launchPermissionMode
+          ? {
+              ...(launchModel ? { model: launchModel, provider: launchProvider } : {}),
+              ...(launchPermissionMode ? { permissionMode: launchPermissionMode } : {}),
+            }
+          : undefined,
       ).catch((e) => {
         console.error(`[gateway] wsession: 后台启动失败 sid=${sid}`, e)
         pendingDeliveries.delete(sid)
@@ -288,6 +307,190 @@ export async function handleSessionRoutes(ctx: RouteContext): Promise<boolean> {
     return true
   }
 
+  // web /btw 侧问（2026-12-15）：网关按会话转发给在线 CLI → CLI runSideQuestion 回答
+  // （与 CLI /btw 同源：不进主对话、不打断主循环）→ btw-result 回执本等待方。
+  if (req.method === 'POST' && url.pathname === '/gateway/btw') {
+    try {
+      const body = await readReportBody(req)
+      const sid = typeof body.session === 'string' ? body.session.trim() : ''
+      const question = typeof body.question === 'string' ? body.question.trim() : ''
+      if (!sid || !question) {
+        sendJson(res, 400, { error: 'session 与 question 必填' })
+        return true
+      }
+      if (question.length > 8000) {
+        sendJson(res, 400, { error: '问题过长（上限 8000 字）' })
+        return true
+      }
+      const cli = cliClients.get(sid)
+      if (!cli || cli.readyState !== 1) {
+        sendJson(res, 409, { error: '会话离线，无法侧问' })
+        return true
+      }
+      const requestId = randomUUID()
+      const reply = await new Promise<{ ok: boolean; response?: string; error?: string }>((resolve) => {
+        const timer = setTimeout(() => {
+          pendingBtwRequests.delete(requestId)
+          resolve({ ok: false, error: '侧问超时' })
+        }, 120_000)
+        pendingBtwRequests.set(requestId, { sid, resolve, timer })
+        try {
+          cli.send(JSON.stringify({ type: 'btw-request', requestId, question }))
+        } catch {
+          clearTimeout(timer)
+          pendingBtwRequests.delete(requestId)
+          resolve({ ok: false, error: '会话连接已断开' })
+        }
+      })
+      if (!reply.ok) {
+        sendJson(res, reply.error === '侧问超时' ? 504 : 502, { error: reply.error || '侧问失败' })
+        return true
+      }
+      sendJson(res, 200, { ok: true, response: reply.response || '' })
+    } catch (e) {
+      sendError(res, e)
+    }
+    return true
+  }
+
+  // CLI `!命令` 结果上报（2026-12-19）：会话 CLI 在跑 `!` 时上报 start/end，写入 sessionTerminals
+  // 供侧栏终端标签页轮询展示（替代原 web 消息流终端块）。
+  if (req.method === 'POST' && url.pathname === '/gateway/terminal/report') {
+    try {
+      const body = await readReportBody(req)
+      const sid = typeof body.session === 'string' ? body.session.trim() : ''
+      const command = typeof body.command === 'string' ? body.command : ''
+      if (!sid || !command.trim()) {
+        sendJson(res, 400, { error: 'session 与 command 必填' })
+        return true
+      }
+      const cwd = typeof body.cwd === 'string' && body.cwd ? body.cwd : ''
+      if (body.phase !== 'end') {
+        const cur = sessionTerminals.get(sid)
+        // 终端页 POST /gateway/terminal 已建好占位条目（同命令 running）：复用其 requestId。
+        if (cur && cur.running && cur.command === command) {
+          sendJson(res, 200, { ok: true, requestId: cur.requestId })
+          return true
+        }
+        const requestId = randomUUID()
+        sessionTerminals.set(sid, {
+          requestId,
+          command,
+          text: '',
+          running: true,
+          exitCode: null,
+          interrupted: false,
+          cwd: cwd || cur?.cwd || terminalBaseCwd(sid),
+          updatedAt: Date.now(),
+        })
+        sendJson(res, 200, { ok: true, requestId })
+        return true
+      }
+      const rid = typeof body.requestId === 'string' && body.requestId ? body.requestId : ''
+      const cur = sessionTerminals.get(sid)
+      const target = rid && cur && cur.requestId === rid ? cur : null
+      const entry: TerminalSessionState =
+        target ??
+        { requestId: rid || randomUUID(), command, text: '', running: true, exitCode: null, interrupted: false,
+          cwd: cwd || cur?.cwd || terminalBaseCwd(sid), updatedAt: Date.now() }
+      const stdout = typeof body.stdout === 'string' ? body.stdout : ''
+      const stderr = typeof body.stderr === 'string' ? body.stderr : ''
+      let text = stdout + (stderr && stdout && !stdout.endsWith('\n') ? '\n' : '') + stderr
+      if (text.length > TERM_TEXT_CAP) text = '…（前段输出已截断）\n' + text.slice(-TERM_TEXT_CAP)
+      entry.text = text
+      entry.running = false
+      entry.exitCode = typeof body.exitCode === 'number' ? body.exitCode : null
+      entry.interrupted = body.interrupted === true
+      if (cwd) entry.cwd = cwd
+      entry.updatedAt = Date.now()
+      sessionTerminals.set(sid, entry)
+      sendJson(res, 200, { ok: true, requestId: entry.requestId })
+    } catch (e) {
+      sendError(res, e)
+    }
+    return true
+  }
+
+  // web 终端标签页（2026-12-19）：侧栏终端页命令等同 CLI `!命令` —— 路由到会话 CLI 以 bash 模式执行
+  // （CLI 界面可见；输出经 /gateway/terminal/report 回写 sessionTerminals，不进 web 消息流）。
+  if (req.method === 'GET' && url.pathname === '/gateway/terminal') {
+    const sid = (url.searchParams.get('session') || '').trim()
+    if (!sid) {
+      sendJson(res, 400, { error: '缺少 session' })
+      return true
+    }
+    const term = sessionTerminals.get(sid)
+    sendJson(res, 200, {
+      session: sid,
+      requestId: term?.requestId ?? '',
+      command: term?.command ?? '',
+      text: term?.text ?? '',
+      running: term?.running ?? false,
+      exitCode: term?.exitCode ?? null,
+      interrupted: term?.interrupted ?? false,
+      cwd: term?.cwd || terminalBaseCwd(sid),
+      updatedAt: term?.updatedAt ?? 0,
+    })
+    return true
+  }
+
+  if (req.method === 'POST' && url.pathname === '/gateway/terminal') {
+    try {
+      const body = await readReportBody(req)
+      const sid = typeof body.session === 'string' ? body.session.trim() : ''
+      const command = typeof body.command === 'string' ? body.command : ''
+      if (!sid || !command.trim()) {
+        sendJson(res, 400, { error: 'session 与 command 必填' })
+        return true
+      }
+      if (command.length > 8000) {
+        sendJson(res, 400, { error: '命令过长（上限 8000 字）' })
+        return true
+      }
+      const prev = sessionTerminals.get(sid)
+      if (prev?.running) {
+        sendJson(res, 409, { error: '终端已有命令在运行' })
+        return true
+      }
+      if (!routeToClient(sid, { type: 'terminal-exec', text: command })) {
+        sendJson(res, 409, { error: '会话离线，无法在终端执行' })
+        return true
+      }
+      const requestId = randomUUID()
+      const knownCwd = prev?.cwd || terminalBaseCwd(sid)
+      sessionTerminals.set(sid, {
+        requestId,
+        command,
+        text: '',
+        running: true,
+        exitCode: null,
+        interrupted: false,
+        cwd: knownCwd,
+        updatedAt: Date.now(),
+      })
+      sendJson(res, 200, { ok: true, requestId, cwd: knownCwd })
+    } catch (e) {
+      sendError(res, e)
+    }
+    return true
+  }
+
+  if (req.method === 'POST' && url.pathname === '/gateway/terminal/stop') {
+    try {
+      const body = await readReportBody(req)
+      const sid = typeof body.session === 'string' ? body.session.trim() : ''
+      if (!sid) {
+        sendJson(res, 400, { error: '缺少 session' })
+        return true
+      }
+      routeToClient(sid, { type: 'interrupt' })
+      sendJson(res, 200, { ok: true })
+    } catch (e) {
+      sendError(res, e)
+    }
+    return true
+  }
+
   if (req.method === 'GET' && url.pathname === '/gateway/session') {
     const id = url.searchParams.get('id')
     if (!id) {
@@ -307,6 +510,8 @@ export async function handleSessionRoutes(ctx: RouteContext): Promise<boolean> {
       data.modelTs = sm?.updatedAt ?? null
       const se = sessionEfforts.get(uuid)
       if (se) data.effort = se.effort
+      const sp = sessionPermissionModes.get(uuid)
+      if (sp) data.permissionMode = sp.mode
       const visionModel = sm?.model ?? getGlobalActiveModel()
       data.vision = visionModel ? modelSupportsVision(visionModel) : false
       data.queued = sessionQueues.get(uuid)?.items ?? []
@@ -412,7 +617,9 @@ export async function handleSessionRoutes(ctx: RouteContext): Promise<boolean> {
         typeof parsed.effort === 'string' ? parsed.effort.trim() : parsed.effort === null ? '' : undefined
       const reportedEffort =
         !rawEffort || rawEffort === 'off' || rawEffort === 'auto' || rawEffort === 'default' ? null : rawEffort
-      if (!sid || (!model && !hasEffort)) {
+      const hasPermissionMode = Object.prototype.hasOwnProperty.call(parsed, 'permissionMode')
+      const reportedPermissionMode = normalizePermissionMode(parsed.permissionMode) ?? ''
+      if (!sid || (!model && !hasEffort && !hasPermissionMode)) {
         sendJson(res, 400, { error: 'invalid body' })
         return true
       }
@@ -430,9 +637,18 @@ export async function handleSessionRoutes(ctx: RouteContext): Promise<boolean> {
         recordSessionModelLaunch(sid, model)
       }
       if (hasEffort) sessionEfforts.set(sid, { effort: reportedEffort ?? null, updatedAt: modelTs })
+      if (hasPermissionMode && reportedPermissionMode) {
+        sessionPermissionModes.set(sid, { mode: reportedPermissionMode, updatedAt: modelTs })
+      }
       sweepStaleMaps()
       if (model && modelConfirmed) {
         const s = `data: ${JSON.stringify({ type: 'model', session: sid, model, modelTs })}\n\n`
+        sendAll(sseClients, (c) => {
+          c.res.write(s)
+        })
+      }
+      if (hasPermissionMode && reportedPermissionMode) {
+        const s = `data: ${JSON.stringify({ type: 'permission-mode', session: sid, mode: reportedPermissionMode })}\n\n`
         sendAll(sseClients, (c) => {
           c.res.write(s)
         })

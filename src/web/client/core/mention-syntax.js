@@ -1,6 +1,7 @@
 // @ 提及 / 引用 / 拖拽条目的唯一源码格式（2026-12-11 用户定案）：**标准 Markdown 链接**。
 //   本地文件 `[名.md:12-20](路径.md#L12-L20)`、网络地址 `[文字](https://…)`、
-//   应用内引用 `[显示文字](floria:<kind>/<payload>)`——session/plugin/skill/dir/pj15/quote(reply|pdf)。
+//   应用内引用 `[显示文字](floria:<kind>/<payload>)`——session/plugin/skill/dir/quote(reply|pdf)；
+//   Pj15 媒体条目 `[标题](<origin>/backend/<label>/app.html#/detail?type=&id=)` 直接是真地址。
 // 图标不另存字段：一律由链接地址推导（floria: scheme → 图标；本地文件按扩展名）。
 // 显示文字只取方括号内，链接地址永不上屏；百分号编码只留在 href 里，展示层解码。
 // 旧令牌（[插件:X] / [会话:X|sid] / [@文件:…] / [@引用…] / [@Pj15:…]）**彻底废弃**，不再解析。
@@ -35,8 +36,10 @@ import { esc } from './util.js'
   // @mirror:ref-end unescape-label
   // 地址字段的最小转义：只编码会拆坏 md 链接的字符（空格/括号/尖括号），中文与 `/` 原样保留，
   // 源码与模型侧都能直接读到真实路径。
+  // encodeURIComponent 不编码括号（'(' / ')' 原样返回），但括号会拆坏 md 链接语法，必须显式编码。
   function encLoose(s) {
-    return String(s == null ? '' : s).replace(/[ ()<>&#%+]/g, (c) => encodeURIComponent(c))
+    return String(s == null ? '' : s).replace(/[ ()<>&#%+]/g, (c) =>
+      c === '(' ? '%28' : c === ')' ? '%29' : encodeURIComponent(c))
   }
   function encPath(p) {
     return String(p == null ? '' : p).split('/').map(encLoose).join('/')
@@ -73,14 +76,23 @@ import { esc } from './util.js'
     const base = String(path || '').split('/').pop() || path
     return mdLink(base, `${REF_SCHEME}dir/${encPath(path)}`)
   }
-  // Pj15 媒体条目：`[标题](floria:pj15/<label>/<id>?kind=&path=&title=)`。
+  // Pj15 媒体条目：`[标题](<真地址>)`——地址 = /backend/<项目 label>/app.html#/detail?type=&id=，
+  // 复制到浏览器即可打开；无解析出的地址（f.href 缺）则不落链接。
   function pj15Link(f) {
-    const label = (f && f.title) || (f && f.id) || '媒体'
-    // 查询串手工拼：只做最小转义，中文路径原样可读；解析仍走 URLSearchParams（兼容 % 与 +）。
-    const parts = ['kind=' + encLoose((f && f.kind) || 'file')]
-    if (f && f.path) parts.push('path=' + encLoose(f.path))
-    if (f && f.title) parts.push('title=' + encLoose(f.title))
-    return mdLink(label, `${REF_SCHEME}pj15/${encLoose((f && f.label) || '')}/${encLoose((f && f.id) || '')}?${parts.join('&')}`)
+    if (!f || typeof f.href !== 'string' || !f.href) return ''
+    return mdLink((f.title || f.id || '媒体'), f.href)
+  }
+  // Pj15 详情地址的唯一构造口（与 parseRefUrl 的 pj15url 分支成对）：
+  // <origin>/backend/<项目 label>/app.html#/detail?type=&id=。最小转义（中文与 `/` 原样可读，
+  // 只编码空格/括号/#/&/%/+）；kind 取 video/picture/fiction，media/file 视缺省。
+  function pj15UrlOf(origin, projectLabel, f) {
+    const label = String(projectLabel || '').trim()
+    const key = String((f && (f.path || f.id)) || '').trim()
+    if (!label || !key) return ''
+    const kind = String((f && f.kind) || '').trim()
+    const ekind = kind && kind !== 'media' && kind !== 'file' ? kind : 'video'
+    const base = String(origin || '').replace(/\/+$/, '')
+    return base + '/backend/' + encLoose(label) + '/app.html#/detail?type=' + encodeURIComponent(ekind) + '&id=' + encLoose(key)
   }
   // 回复引用：折叠形态 = 单枚 md 链接，原文放在地址的 body 字段（发送前由 unfoldQuoteBodies 还原成
   // 引用块 + 锚点）。链接文字 = 原文单行化；无原文退「引用自…」。
@@ -112,7 +124,7 @@ import { esc } from './util.js'
     const range = l0 ? `${l0}${l1 && l1 !== l0 ? '-' + l1 : ''}` : ''
     if (!base) return ''
     // 只编码会拆坏 md 链接/片段语义的字符（空格/括号/尖括号/#/&/%）；中文原样保留。
-    const url = s.replace(/[ ()<>&#%]/g, (c) => encodeURIComponent(c)) + (range ? '#L' + range : '')
+    const url = encPath(s) + (range ? '#L' + range : '')
     return '[\u0060' + escapeMdLabel(base) + '\u0060](' + url + ')'
   }
   // PDF 引用的来源链接：位置粒度 = 路径 + 页码（`#p7` / `#p7-9`）。
@@ -120,7 +132,7 @@ import { esc } from './util.js'
     const s = String(p == null ? '' : p)
     const base = s.split('/').pop() || s
     const pages = p0 ? ` · 第 ${p0}${p1 && p1 !== p0 ? '-' + p1 : ''} 页` : ''
-    const url = s.replace(/[ ()<>&#%]/g, (c) => encodeURIComponent(c)) + (p0 ? `#p${p0}${p1 && p1 !== p0 ? '-' + p1 : ''}` : '')
+    const url = encPath(s) + (p0 ? `#p${p0}${p1 && p1 !== p0 ? '-' + p1 : ''}` : '')
     return '[\u0060' + escapeMdLabel(base + pages) + '\u0060](' + url + ')'
   }
   // 引用原文的 Markdown 形态：逐行引用块（发给模型的原文必须可读）。
@@ -133,7 +145,16 @@ import { esc } from './util.js'
   // @mirror:ref-begin parse-ref
   function parseRefUrl(url) {
     const u = String(url == null ? '' : url)
-    if (!u.startsWith(REF_SCHEME)) return null
+    if (!u.startsWith(REF_SCHEME)) {
+      // Pj15 详情真地址：/backend/<项目 label>/app.html#/detail?type=&id=（可带 origin）。
+      const m = /^(?:https?:\/\/[^/?#]+)?\/backend\/([^/?#]+)\/app\.html#\/detail\?(.*)$/i.exec(u)
+      if (!m) return null
+      let q = null
+      try { q = new URLSearchParams(m[2]) } catch (_) { q = null }
+      const id = (q && q.get('id')) || ''
+      if (!id) return null
+      return { kind: 'pj15url', href: u, id, ekind: (q && q.get('type')) || 'video', title: (q && q.get('title')) || '', label: decPath(m[1]) }
+    }
     const rest = u.slice(REF_SCHEME.length)
     const qi = rest.indexOf('?')
     const head = qi >= 0 ? rest.slice(0, qi) : rest
@@ -146,15 +167,6 @@ import { esc } from './util.js'
     if (kind === 'plugin') return { kind: 'plugin', name: decPath(seg.slice(1).join('/')) }
     if (kind === 'skill') return { kind: 'skill', name: decPath(seg.slice(1).join('/')) }
     if (kind === 'dir') return { kind: 'dir', path: decPath(seg.slice(1).join('/')) }
-    if (kind === 'pj15') {
-      return {
-        kind: 'pj15',
-        ref: decPath(seg[1] || '') + '/' + decPath(seg[2] || ''),
-        ekind: (q && q.get('kind')) || 'file',
-        path: (q && q.get('path')) || '',
-        title: (q && q.get('title')) || '',
-      }
-    }
     if (kind === 'quote' && seg[1] === 'reply') {
       return {
         kind: 'quote', qkind: 'reply', idx: Number(seg[2]) || 0,
@@ -181,6 +193,12 @@ import { esc } from './util.js'
     const r = parseRefUrl(url)
     if (!r) return ''
     const shown = collapse(unescapeMdLabel(text))
+    if (r.kind === 'pj15url') {
+      const label = shown || esc(r.title || String(r.id).split('/').pop() || r.id)
+      const icon = fileIcon(r.id)
+      const href = esc(r.href)
+      return `<a class="mention-chip m-path m-pj15" href="${href}" data-mjump="pj15" data-mhref="${href}" title="${esc(r.id)}" target="_blank" rel="noopener"><span class="mc-ic">${icon}</span><span class="mc-t">${label}</span></a>`
+    }
     if (r.kind === 'session') {
       const label = shown || '未命名会话'
       return `<span class="mention-chip m-session" data-mjump="session" data-msid="${esc(r.sid)}" title="${label}"><span class="mc-ic">${MENTION_SESSION_ICON}</span><span class="mc-t">${label}</span></span>`
@@ -193,11 +211,6 @@ import { esc } from './util.js'
     if (r.kind === 'dir') {
       const label = shown || esc(String(r.path).split('/').pop())
       return `<span class="mention-chip m-path" data-mjump="path" data-mname="${esc(r.path)}" data-mptype="dir" title="${esc(r.path)}"><span class="mc-ic">${I.dshFolder}</span><span class="mc-t">${label}</span></span>`
-    }
-    if (r.kind === 'pj15') {
-      const label = shown || esc(r.title || String(r.path || r.ref).split('/').pop())
-      const icon = r.ekind === 'dir' ? I.dshFolder : fileIcon(r.path || r.ref)
-      return `<span class="mention-chip m-path m-pj15" data-pj15="${esc(r.ref)}" title="${esc(r.path || r.ref)}"><span class="mc-ic">${icon}</span><span class="mc-t">${label}</span></span>`
     }
     if (r.kind === 'quote' && r.qkind === 'reply') {
       const where = `引用自「${r.title || '本会话'}」· 第 ${r.idx} 条回复`
@@ -246,12 +259,13 @@ import { esc } from './util.js'
       chip.dataset.ptype = 'dir'
       icon = I.dshFolder
       label = shown || String(r.path).split('/').pop()
-    } else if (r.kind === 'pj15') {
-      chip.dataset.kind = 'path'
-      chip.dataset.name = (r.path || r.ref).replace(/\\/g, '/')
-      chip.dataset.ptype = r.ekind === 'dir' ? 'dir' : 'file'
-      icon = r.ekind === 'dir' ? I.dshFolder : fileIcon(r.path || r.ref)
-      label = shown || String(r.path || r.ref).split('/').pop()
+    } else if (r.kind === 'pj15url') {
+      chip.dataset.kind = 'pj15url'
+      chip.dataset.mjump = 'pj15'
+      chip.dataset.mhref = r.href
+      icon = fileIcon(r.id)
+      label = shown || r.title || String(r.id).split('/').pop() || r.id
+      title = r.id
     } else if (r.kind === 'quote' && r.qkind === 'reply') {
       const body = String(r.body || '').replace(/\s+/g, ' ').trim()
       chip.className = 'mention ref' + (body ? ' m-quote' : '')
@@ -349,7 +363,9 @@ export {
   relPathBetween,
   REF_SCHEME,
   collapse,
+  decPath,
   dirLink,
+  encLoose,
   encPath,
   escapeMdLabel,
   escapeMentionPath,
@@ -359,6 +375,7 @@ export {
   parseRefUrl,
   pdfLinkMarkdown,
   pj15Link,
+  pj15UrlOf,
   pluginLink,
   quoteBlockMarkdown,
   quotePdfLink,

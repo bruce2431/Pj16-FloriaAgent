@@ -7,6 +7,7 @@ import { inputEl, state } from '../engine/state.js'
 import { esc, toast } from '../core/util.js'
 import { isTouch } from '../core/device.js'
 import { EFFORT_LEVELS, cmd, msel, modelPop, modelSeatEl, closeCmdPop } from './commands.js'
+import { closePermPop } from './permission-select.js'
 import { closeMentionPop } from './mention.js'
 import { MGR, MODELS, MODELS_LOADING, MODELS_ERR, loadModelsData, modelProviderOf } from '../sidebar/mgr-data.js'
 /* @module inputbar/model-select.js */
@@ -192,6 +193,7 @@ import { MGR, MODELS, MODELS_LOADING, MODELS_ERR, loadModelsData, modelProviderO
   function toggleModelPop() {
     if (msel.open) { closeModelPop(); return }
     if (cmd.open) closeCmdPop()
+    closePermPop()
     closeMentionPop()
     msel.open = true
     msel.pane = 'root'
@@ -337,13 +339,10 @@ import { MGR, MODELS, MODELS_LOADING, MODELS_ERR, loadModelsData, modelProviderO
       if (home) {
         setNewSessionModel(id)
         setNewSessionProvider(providerId)
-        toast(`新会话将使用 ${id}（仅本次）`)
         return
       }
       void apiSetModel({ model: id, ...(providerId ? { provider: providerId } : {}), sessionId: state.currentHash })
-        .then(r => toast(!r.ok ? '切换失败 · 网关未连接' : r.applied === false
-          ? `已设为 ${id} · 会话启动后生效`
-          : `模型已切换为 ${id}`))
+        .then(r => { if (!r.ok) toast('切换失败 · 网关未连接') })
     } else if (msel.pane === 'effort') {
       const eff = row.effort === undefined ? undefined : row.effort
       if (MODEL_CUR.effortLevel === eff) { closeModelPop(); return }
@@ -360,7 +359,7 @@ import { MGR, MODELS, MODELS_LOADING, MODELS_ERR, loadModelsData, modelProviderO
       const payload = eff === undefined
         ? { effortLevel: 'off', ...(hash ? { sessionId: hash } : {}) }
         : { effortLevel: eff, ...(hash ? { sessionId: hash } : {}) }
-      void apiSetModel(payload).then(r => toast(r.ok ? `推理等级已切换为 ${row.label}` : (hash ? '切换失败 · 目标会话未在线' : '切换失败 · 网关未连接')))
+      void apiSetModel(payload).then(r => { if (!r.ok) toast(hash ? '切换失败 · 目标会话未在线' : '切换失败 · 网关未连接') })
     }
   }
   renderModelSeat() // 初始渲染模型 seat（trigger 显示当前模型名 · 推理等级）

@@ -1,7 +1,7 @@
 // 消息区交互与用户气泡内容：复制/用量弹层/图表/大图 lightbox + userBodyHtml/图片/文件卡片 + 时长与旁白渲染
 import { mdHtml, messageMd, toggleCodeWrap } from '../../core/markdown.js'
 import { I } from '../../core/icons.js'
-import { esc, toast } from '../../core/util.js'
+import { esc, glassDialog, glassMenus, toast } from '../../core/util.js'
 import { messagesEl, live, state } from '../../engine/state.js'
 import { findSession } from '../../engine/sessions.js'
 import { composerAppendToken, composerFocus } from '../../inputbar/composer-cm.js'
@@ -9,7 +9,6 @@ import { dirLink, fileLinkMarkdown, unescapeMentionPath } from '../../core/menti
 import { activateMention, mentionAbsolutePath, mentionTargetFromChip, revealMentionPath } from '../../feature/mention-nav.js'
 import { ICON_COPY, writeClipboard } from './usage.js'
 import { viewportBottom } from '../../core/device.js'
-import { popLayer } from '../../core/pop-layer.js'
 /* @module chat/messages/msg-actions.js */
   // 消息复制（2026-10-09 定案：复制「原始 markdown 源码」，非渲染文本）：data-md 的生产与消费同处
   // core/markdown.js（mdAttr 挂载 / messageMd·selectionMd 消费），此处只做「复制按钮点击 → writeClipboard」。
@@ -63,7 +62,9 @@ import { popLayer } from '../../core/pop-layer.js'
   // 使用 AI 编辑 = 与选区引用同一语义（只把引用塞进输入栏、不发送，光标落在引用后）。
   let chipMenu = null
   function closeChipMenu() {
-    if (chipMenu) { chipMenu.remove(); chipMenu = null }
+    const ctrl = chipMenu
+    chipMenu = null
+    if (ctrl) ctrl.close()
   }
   const CHIP_MENU_ITEMS = [
     { a: 'reveal', label: '在系统资源管理器中打开' },
@@ -78,7 +79,7 @@ import { popLayer } from '../../core/pop-layer.js'
     if (a === 'copy') {
       let abs = ''
       try { abs = mentionAbsolutePath(raw) } catch (e) { toast((e && e.message) || String(e)); return }
-      writeClipboard(abs).then((ok) => toast(ok ? '已复制路径' : '复制失败'))
+      writeClipboard(abs).then((ok) => { if (!ok) toast('复制失败') })
       return
     }
     // raw 是已转义的令牌原文：先还原再走唯一的序列化口（文件 = Markdown 行内链接，目录 = 令牌），避免二次转义
@@ -90,25 +91,19 @@ import { popLayer } from '../../core/pop-layer.js'
     closeChipMenu()
     const raw = chip.dataset.mname || ''
     const ptype = chip.dataset.mptype === 'dir' ? 'dir' : 'file'
-    const pop = document.createElement('div')
-    pop.className = 'row-menu-pop'
-    pop.innerHTML = CHIP_MENU_ITEMS.map((it) => `<button type="button" class="rm-item" data-a="${it.a}">${esc(it.label)}</button>`).join('')
-    popLayer().appendChild(pop)
-    const w = pop.offsetWidth
-    const h = pop.offsetHeight
     const viewBottom = viewportBottom()
-    pop.style.left = Math.round(Math.max(8, Math.min(x, window.innerWidth - w - 8))) + 'px'
-    pop.style.top = Math.round(Math.max(8, Math.min(y, viewBottom - h - 8))) + 'px'
-    pop.addEventListener('mousedown', (e) => e.stopPropagation())
-    pop.addEventListener('click', (e) => {
-      const b = e.target.closest('.rm-item')
-      if (!b) return
-      e.stopPropagation()
-      closeChipMenu()
-      chipMenuPick(b.dataset.a, raw, ptype)
+    const px = Math.round(Math.max(8, Math.min(x, window.innerWidth - 8)))
+    const py = Math.round(Math.max(8, Math.min(y, viewBottom - 8)))
+    chipMenu = glassMenus().openContextMenu({
+      x: px,
+      y: py,
+      items: CHIP_MENU_ITEMS.map((it) => ({ key: it.a, label: it.label })),
+      onSelect: (key) => {
+        chipMenu = null
+        chipMenuPick(key, raw, ptype)
+      },
+      onClose: () => { chipMenu = null },
     })
-    pop.addEventListener('contextmenu', (e) => e.preventDefault())
-    chipMenu = pop
   }
   document.addEventListener('contextmenu', (e) => {
     const chip = e.target && e.target.closest ? e.target.closest('.mention-chip[data-mjump="path"]') : null
@@ -116,9 +111,7 @@ import { popLayer } from '../../core/pop-layer.js'
     e.preventDefault()
     openChipMenu(chip, e.clientX, e.clientY)
   })
-  document.addEventListener('mousedown', (e) => { if (chipMenu && !chipMenu.contains(e.target)) closeChipMenu() })
   window.addEventListener('scroll', () => closeChipMenu(), { passive: true, capture: true })
-  document.addEventListener('keydown', (e) => { if (e.key === 'Escape') closeChipMenu() })
 
   // 围栏代码块头栏按钮（2026-10-10；同 msg-copy 的委托+反馈模式）：复制 = 读本块 pre>code.textContent
   // （高亮只包 hljs-* span、不改文本，textContent 即原始代码）；换行 = toggleCodeWrap（全页现有块同步 + 持久化）。
@@ -254,6 +247,9 @@ import { popLayer } from '../../core/pop-layer.js'
     // 上传文件已是正文里的 md 链接（文件 chip 由 mdHtml 渲染），无独立占位可剥。
     // 引用块（锚点链接 + `> 原文`）同样由 mdHtml 直接渲染，无需折叠。
     const hasImg = m.blocks.some((b) => b.kind === 'image')
+    const textBlocks = m.blocks.filter((b) => b.kind === 'text')
+    // 斜杠命令回显等 plain 文本块：按字面渲染（esc），不走 markdown。
+    if (textBlocks.length && textBlocks.every((b) => b.plain)) return esc(txt)
     return mdHtml(hasImg && !ids.length && !txt.trim() ? '[图片]' : txt)
   }
 
@@ -293,27 +289,35 @@ import { popLayer } from '../../core/pop-layer.js'
 
   // 文件卡片已退役：上传文件以上传时插入的 md 链接随消息上行，渲染为文件 chip。
 
-  // 大图预览 lightbox（2026-08-30 用户定案：单击缩略图看大图）：单例覆盖层，
+  // 大图预览（液态玻璃壳，2026-08-30 单击缩略图看大图）：单例弹窗，
   // src 复用缩略图同 URL（网关 Cache-Control private 1d，字节已缓存零请求）；
-  // 点击任意处 / Esc 关闭。事件委托 document 级绑一次，覆盖历史/实时/SSE 全渲染路径。
-  function ensureLightbox() {
-    let lb = document.getElementById('img-lightbox')
-    if (lb) return lb
-    lb = document.createElement('div')
-    lb.id = 'img-lightbox'
-    lb.innerHTML = '<img alt="大图预览">'
-    lb.addEventListener('click', () => lb.classList.remove('on'))
-    document.addEventListener('keydown', (e) => { if (e.key === 'Escape') lb.classList.remove('on') })
-    document.body.appendChild(lb)
-    return lb
+  // 点图 / Esc / 点外关闭。事件委托 document 级绑一次，覆盖历史/实时/SSE 全渲染路径。
+  let lightboxCtrl = null
+  function openLightbox(src) {
+    if (!src) return
+    if (lightboxCtrl) lightboxCtrl.close('close')
+    const img = document.createElement('img')
+    img.className = 'fgd-lightbox-img'
+    img.alt = '大图预览'
+    img.src = src
+    img.addEventListener('click', () => { if (lightboxCtrl) lightboxCtrl.close('close') })
+    let ctrl = null
+    ctrl = glassDialog().open({
+      body: img,
+      className: 'w-fit! max-h-none! p-2! gap-0!',
+      bodyClassName: 'fgd-lightbox-body',
+      tint: 0.35,
+      dim: 0.5,
+      onClose: () => { if (lightboxCtrl === ctrl) lightboxCtrl = null },
+    })
+    lightboxCtrl = ctrl
   }
-  // 除消息内缩略图外，底栏附件胶囊缩略图（`.img-pill`）也走同链——复用单例 lightbox（禁另起一套），
+  // 除消息内缩略图外，底栏附件胶囊缩略图（`.img-pill`）也走同链——复用单例弹窗（禁另起一套），
   // 胶囊 dataUrl 直接作 src（本地无请求）。（2026-10-16：胶囊点击大图预览）
   // 注意：`.img-pill img` 恒 `pointer-events:none`（点击落在包裹层），故匹配 `.img-pill` 再取内层 img；
   // 且须排除 `.img-x`（移除钮）——它也在 `.img-pill` 内，命中则只移除不开预览。
   // 编辑面内联小图（`.cm-att-img`：底栏 @ 引用图 / work 编辑卡上传图，editor-attachments.edAttImgPlugin
-  // 渲成 `<span class="cm-att-img"><img>`）同链——此前只认 `.msg-img` ⇒ 编辑面点小图无反应（2026-10-16
-  // 用户实测「发送出来的小图可以、编辑面里的不行」）。widget `ignoreEvent()===true` ⇒ 点击直达 document。
+  // 渲成 `<span class="cm-att-img"><img>`）同链。widget `ignoreEvent()===true` ⇒ 点击直达 document。
   document.addEventListener('click', (e) => {
     const t = e.target
     if (!t || !t.closest) return
@@ -332,9 +336,7 @@ import { popLayer } from '../../core/pop-layer.js'
       }
     }
     if (!src) return
-    const lb = ensureLightbox()
-    lb.querySelector('img').src = src
-    lb.classList.add('on')
+    openLightbox(src)
   })
 
   // 已处理时长：10m 50s 风格

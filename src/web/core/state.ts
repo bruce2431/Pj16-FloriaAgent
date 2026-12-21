@@ -65,6 +65,19 @@ export const conversationDisplays = new Map<string, { messages: unknown[]; updat
 export const sessionActivity = new Map<string, { status: string; pid: number; cwd?: string; updatedAt: number }>()
 export const sessionModels = new Map<string, { model: string; updatedAt: number }>()
 export const sessionEfforts = new Map<string, { effort: string | null; updatedAt: number }>()
+export const sessionPermissionModes = new Map<string, { mode: string; updatedAt: number }>()
+/** 网关接受的外部权限模式（与 CLI ExternalPermissionMode 同集；顺序同 Shift+Tab 循环）。 */
+export const EXTERNAL_PERMISSION_MODES = [
+  'default',
+  'acceptEdits',
+  'plan',
+  'bypassPermissions',
+  'dontAsk',
+] as const
+export function normalizePermissionMode(v: unknown): string | undefined {
+  const s = typeof v === 'string' ? v.trim() : ''
+  return (EXTERNAL_PERMISSION_MODES as readonly string[]).includes(s) ? s : undefined
+}
 export const sessionModelLaunch = new Map<string, { model: string; provider?: string; updatedAt: number }>()
 export const pendingModelSwitch = new Map<string, { model: string; provider?: string; sentAt?: number }>()
 export const sessionQueues = new Map<
@@ -113,6 +126,25 @@ export const pendingSubagentSends = new Map<
   string,
   { sid: string; resolve: (reply: SubagentMessageReply) => void; timer: ReturnType<typeof setTimeout> }
 >()
+// web /btw 侧问（2026-12-15）：网关 POST /gateway/btw → 在线 CLI 请求/回执配对（btw-request/btw-result）。
+export type BtwReply = { ok: boolean; response?: string; error?: string }
+export const pendingBtwRequests = new Map<
+  string,
+  { sid: string; resolve: (reply: BtwReply) => void; timer: ReturnType<typeof setTimeout> }
+>()
+// web 终端标签页（2026-12-16）：会话 CLI `!命令` 与终端页命令的执行结果经
+// /gateway/terminal/report 写入本缓冲（不写转录），终端页轮询 GET /gateway/terminal 取快照。
+export type TerminalSessionState = {
+  requestId: string
+  command: string
+  text: string
+  running: boolean
+  exitCode: number | null
+  interrupted: boolean
+  cwd: string
+  updatedAt: number
+}
+export const sessionTerminals = new Map<string, TerminalSessionState>()
 export const turnEndAt = new Map<string, number>()
 export const turnBeatAt = new Map<string, number>()
 export const sessionDeltaSeq = new Map<string, number>()

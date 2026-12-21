@@ -9,6 +9,9 @@ import { ALL, state } from './ui-state.js'
 
   const esc = (s) =>
     String(s ?? '').replace(/[&<>"']/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]))
+  // esc 的逆（整体 esc 一次后再还原原始文本用）。&amp; 必须最后解（防 `&amp;lt;` 二次解码）。
+  const unesc = (s) =>
+    String(s ?? '').replace(/&lt;/g, '<').replace(/&gt;/g, '>').replace(/&quot;/g, '"').replace(/&#39;/g, "'").replace(/&amp;/g, '&')
 
 
 /* @module core/util.js #2 */
@@ -27,7 +30,7 @@ import { ALL, state } from './ui-state.js'
 
   // 会话的项目归属（chat 侧栏唯一判据，2026-11-06 用户定案）：临时项目 label 下的会话按**全局根**对待（''）。
   // 根级时间戳任务区只是 work 的文件树入口，不是可归属的会话项目——chat 侧栏不识别它、也不显示项目标签；
-  // work 侧栏与底栏项目选择器不走本函数（那里临时项目仍需可选，见 feature/project-picker/）。
+  // work 侧栏与顶栏项目选择器不走本函数（那里临时项目仍需可选）。
   const sessionProjLabel = (s) =>
     s && s.projectScope === 'project' && s.projectLabel && !isTempProjLabel(s.projectLabel) ? s.projectLabel : ''
 
@@ -76,9 +79,25 @@ import { ALL, state } from './ui-state.js'
   const isMobile = () => window.matchMedia('(max-width: 720px)').matches
   // 纯触屏判定（isTouch）见 core/device.js：iOS 弹键盘时不得程序化聚焦输入框。
 
+  // 中央弹窗液态玻璃壳（window.FloriaGlassDialog，SubPj5 包产物）：缺失即抛错。
+  function glassDialog() {
+    const api = window.FloriaGlassDialog
+    if (!api || typeof api.open !== 'function') throw new Error('FloriaGlassDialog 未加载')
+    return api
+  }
+
+  // 液态玻璃菜单族（window.FloriaGlassMenus，SubPj5 包产物）：右键菜单 / 低栏三入口 / 项目选择器。
+  function glassMenus() {
+    const api = window.FloriaGlassMenus
+    if (!api || typeof api.openContextMenu !== 'function') throw new Error('FloriaGlassMenus 未加载')
+    return api
+  }
+
 export {
   activeWorkLabel,
   esc,
+  glassDialog,
+  glassMenus,
   isMobile,
   isTempProjLabel,
   newSessionProject,
@@ -87,4 +106,5 @@ export {
   setNewSessionProject,
   sortedProjects,
   toast,
+  unesc,
 }

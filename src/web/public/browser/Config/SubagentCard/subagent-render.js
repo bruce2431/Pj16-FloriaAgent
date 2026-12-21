@@ -130,7 +130,16 @@
   }
   function parseRefUrl(url) {
     const u = String(url == null ? '' : url)
-    if (!u.startsWith(REF_SCHEME)) return null
+    if (!u.startsWith(REF_SCHEME)) {
+      // Pj15 详情真地址：/backend/<项目 label>/app.html#/detail?type=&id=（可带 origin）。
+      const m = /^(?:https?:\/\/[^/?#]+)?\/backend\/([^/?#]+)\/app\.html#\/detail\?(.*)$/i.exec(u)
+      if (!m) return null
+      let q = null
+      try { q = new URLSearchParams(m[2]) } catch (_) { q = null }
+      const id = (q && q.get('id')) || ''
+      if (!id) return null
+      return { kind: 'pj15url', href: u, id, ekind: (q && q.get('type')) || 'video', title: (q && q.get('title')) || '', label: decPath(m[1]) }
+    }
     const rest = u.slice(REF_SCHEME.length)
     const qi = rest.indexOf('?')
     const head = qi >= 0 ? rest.slice(0, qi) : rest
@@ -143,15 +152,6 @@
     if (kind === 'plugin') return { kind: 'plugin', name: decPath(seg.slice(1).join('/')) }
     if (kind === 'skill') return { kind: 'skill', name: decPath(seg.slice(1).join('/')) }
     if (kind === 'dir') return { kind: 'dir', path: decPath(seg.slice(1).join('/')) }
-    if (kind === 'pj15') {
-      return {
-        kind: 'pj15',
-        ref: decPath(seg[1] || '') + '/' + decPath(seg[2] || ''),
-        ekind: (q && q.get('kind')) || 'file',
-        path: (q && q.get('path')) || '',
-        title: (q && q.get('title')) || '',
-      }
-    }
     if (kind === 'quote' && seg[1] === 'reply') {
       return {
         kind: 'quote', qkind: 'reply', idx: Number(seg[2]) || 0,
@@ -172,6 +172,12 @@
     const r = parseRefUrl(url)
     if (!r) return ''
     const shown = collapse(unescapeMdLabel(text))
+    if (r.kind === 'pj15url') {
+      const label = shown || esc(r.title || String(r.id).split('/').pop() || r.id)
+      const icon = fileIcon(r.id)
+      const href = esc(r.href)
+      return `<a class="mention-chip m-path m-pj15" href="${href}" data-mjump="pj15" data-mhref="${href}" title="${esc(r.id)}" target="_blank" rel="noopener"><span class="mc-ic">${icon}</span><span class="mc-t">${label}</span></a>`
+    }
     if (r.kind === 'session') {
       const label = shown || '未命名会话'
       return `<span class="mention-chip m-session" data-mjump="session" data-msid="${esc(r.sid)}" title="${label}"><span class="mc-ic">${MENTION_SESSION_ICON}</span><span class="mc-t">${label}</span></span>`
@@ -184,11 +190,6 @@
     if (r.kind === 'dir') {
       const label = shown || esc(String(r.path).split('/').pop())
       return `<span class="mention-chip m-path" data-mjump="path" data-mname="${esc(r.path)}" data-mptype="dir" title="${esc(r.path)}"><span class="mc-ic">${I.dshFolder}</span><span class="mc-t">${label}</span></span>`
-    }
-    if (r.kind === 'pj15') {
-      const label = shown || esc(r.title || String(r.path || r.ref).split('/').pop())
-      const icon = r.ekind === 'dir' ? I.dshFolder : fileIcon(r.path || r.ref)
-      return `<span class="mention-chip m-path m-pj15" data-pj15="${esc(r.ref)}" title="${esc(r.path || r.ref)}"><span class="mc-ic">${icon}</span><span class="mc-t">${label}</span></span>`
     }
     if (r.kind === 'quote' && r.qkind === 'reply') {
       const where = `引用自「${r.title || '本会话'}」· 第 ${r.idx} 条回复`

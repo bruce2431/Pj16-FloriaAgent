@@ -193,6 +193,9 @@ export function handleWsMessage(ws: WebSocket, raw: string): void {
       const caps = sanitizeCaps(data.caps)
       if (caps.length) cardHolders.set(ws, { ws, caps, at: Date.now() })
       else cardHolders.delete(ws)
+      // 引擎宿主连接不计入活动客户端：避免它单独把网关从空闲回收里拽住。
+      if (caps.some((c) => c.kind === 'engine')) (ws as unknown as { __floriaEngineHost?: boolean }).__floriaEngineHost = true
+      else delete (ws as unknown as { __floriaEngineHost?: boolean }).__floriaEngineHost
       break
     }
     case 'card-result': {

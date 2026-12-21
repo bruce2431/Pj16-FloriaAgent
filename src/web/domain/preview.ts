@@ -1,4 +1,4 @@
-import { existsSync, readdirSync, readFileSync, statSync, type Dirent } from 'node:fs'
+import { existsSync, readdirSync, readFileSync, statSync, writeFileSync, type Dirent } from 'node:fs'
 import { join, resolve } from 'node:path'
 import { CUSTOMIZATION_DISABLED_MARKER } from '../../utils/customizationToggle.js'
 import { GATEWAY_IDLE_MINUTES } from '../core/state.js'
@@ -15,6 +15,89 @@ import type {
 } from '../core/types.js'
 
 export const PREVIEW_INDEX_CARD_ID = '__index__'
+
+/** 固定端口表（项目 .claude/preview/ports.json）：{ "<入口网址>": <端口> }。 */
+export function portsTablePath(previewDir: string): string {
+  return join(previewDir, 'ports.json')
+}
+
+export function normalizePortUrl(raw: string): string {
+  let s = String(raw ?? '').trim()
+  if (!s) return ''
+  if (/^https?:\/\//i.test(s)) {
+    try {
+      s = new URL(s).pathname
+    } catch {
+      return ''
+    }
+  }
+  s = s.split('#')[0].split('?')[0]
+  if (!s) return ''
+  if (!s.startsWith('/')) s = '/' + s
+  try {
+    s = decodeURIComponent(s)
+  } catch {
+    /* 保留原文 */
+  }
+  return s
+}
+
+function validFixedPort(v: unknown): number {
+  const n = typeof v === 'number' ? v : Number(v)
+  if (!Number.isInteger(n) || n < 1024 || n > 65535 || n === 8124) return 0
+  return n
+}
+
+export function readPortsTable(previewDir: string): Record<string, number> {
+  const p = portsTablePath(previewDir)
+  if (!existsSync(p)) return {}
+  try {
+    const raw: unknown = JSON.parse(readFileSync(p, 'utf8'))
+    if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return {}
+    const out: Record<string, number> = {}
+    for (const [k, v] of Object.entries(raw as Record<string, unknown>)) {
+      const url = normalizePortUrl(k)
+      const port = validFixedPort(v)
+      if (url && port) out[url] = port
+    }
+    return out
+  } catch {
+    return {}
+  }
+}
+
+/** 网址匹配端口：精确 > 带斜杠 > 最长前缀（前缀键以 / 结尾）。 */
+export function matchPortUrl(table: Record<string, number>, urlPath: string): number {
+  const p = normalizePortUrl(urlPath)
+  if (!p) return 0
+  if (table[p]) return table[p]
+  const withSlash = p.endsWith('/') ? p : p + '/'
+  if (table[withSlash]) return table[withSlash]
+  let best = ''
+  for (const key of Object.keys(table)) {
+    if (!key.endsWith('/')) continue
+    if ((p === key.slice(0, -1) || p.startsWith(key)) && key.length > best.length) best = key
+  }
+  return best ? table[best] : 0
+}
+
+export function resolvePortForUrl(previewDir: string, urlPath: string): number {
+  return matchPortUrl(readPortsTable(previewDir), urlPath)
+}
+
+export function writePortDeclaration(previewDir: string, urlPath: string, port: number): void {
+  const url = normalizePortUrl(urlPath)
+  const valid = validFixedPort(port)
+  if (!url || !valid || !existsSync(previewDir)) return
+  const table = readPortsTable(previewDir)
+  if (table[url] === valid) return
+  table[url] = valid
+  try {
+    writeFileSync(portsTablePath(previewDir), JSON.stringify(table, null, 2), 'utf8')
+  } catch {
+    /* 端口表写盘失败不阻塞启动 */
+  }
+}
 
 export function readPreviewJson(previewDir: string): Record<string, unknown> | null {
   const pj = join(previewDir, 'preview.json')

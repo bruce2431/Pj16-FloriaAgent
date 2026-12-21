@@ -6,7 +6,7 @@ import { I } from '../core/icons.js'
 import { refreshList, refreshSession } from '../engine/live.js'
 import { hashOf } from '../engine/sessions.js'
 import { bodyEl, sidebar, bubblePop, modeTabsEl, state, ALL } from '../engine/state.js'
-import { esc, toast, isMobile, sessionProjLabel } from '../core/util.js'
+import { esc, toast, isMobile, sessionProjLabel, glassDialog, glassMenus } from '../core/util.js'
 import { viewportBottom } from '../core/device.js'
 import { popLayer } from '../core/pop-layer.js'
 import { applyPanelOpen } from '../engine/panel.js'
@@ -24,7 +24,7 @@ import { applyPanes, renderTopbar, syncOpenTabs } from './work.js'
     applyPanelOpen(open, !!(opt && opt.pin)) // 状态落地唯一核（engine/panel.js）：钉住态 + 可见态 + #sidebar.open + 调宽复位
     // 展开/折叠侧栏时关闭相关弹层
     bubblePop.classList.remove('show')
-    if (!open) { closeRowMenu(); peekClear() } // 不变量：侧栏收起 ⇒ 挂在它里面的行浮窗/延展层一并收
+    if (!open) { closeRowMenu(); peekClear(true) } // 不变量：侧栏收起 ⇒ 挂在它里面的行浮窗/延展层一并收
     // （2026-10-14 待办 5：视图浮层退役，原 syncPaneRows 行状态链删除）
   }
   // 悬停预览的收口：鼠标离开侧栏且未钉住 → 收起。钉住态（汉堡打开）鼠标怎么走都不收；
@@ -81,7 +81,6 @@ import { applyPanes, renderTopbar, syncOpenTabs } from './work.js'
       : state.wkPins.concat(hash)
     savePins()
     renderRecent() // 最近列表唯一渲染出口：重排 + 图钉标记一次落地
-    toast(isPinned(hash) ? '已置顶' : '已取消置顶')
   }
 
   function itemHtml(s, showProj, showPin) {
@@ -107,68 +106,96 @@ import { applyPanes, renderTopbar, syncOpenTabs } from './work.js'
   // 真触屏判定（IS_TOUCH_DEVICE / body.touch）见 core/device.js：iPad 桌面模式谎报 hover:hover，
   // CSS @media 骗不过，须由 body.touch 恒显「hover 才显」元素。
 
-  // ---------- 行标题展开：桌面横向延展 / 触屏长按换行（2026-10-21）----------
-  // 桌面 hover = body 下挂一份 fixed 克隆（.row-peek，pointer-events:none）：真实行始终留在列表流中，
-  // 滚动链不被破坏（2026-10-19 fixed 真行导致 iPad 侧栏滑不动的根因）；克隆按 max-content 向右延展，
-  // 长标题/长路径不再是「向下换行把后面的行推走」（用户待办：水平延展，而不是向下拓宽）。
+  // ---------- 行标题展开：原行原位横向变形（2026-12-15 用户定案：禁止克隆）----------
+  // 悬停截断行时把**原行节点**切 fixed 落回原矩形、流内留等高占位块，宽度过渡到完整标题宽（封顶视口右缘）；
+  // 离开则宽度过渡收回原宽，transitionend 后复位。中途反向（收回半途又进入）取消收尾、宽度从当前计算值
+  // 继续展开——transition 天然可中断。主题令牌随节点留在 #sidebar 子树，不再需要抄色。
   // 触屏长按仍用 .expanded 换行（无 hover，浮窗与展开同生同灭）；会话行与文件树行（.wk-row）共用本层。
   // 判据按**事件指针类型**而非设备（2026-10-21 返修）：iPad 桌面模式谎报 hover:hover，但接了触控板/鼠标时
-  // pointerType='mouse' 真实有悬停，旧 IS_TOUCH_DEVICE 一刀切会让这类设备退回垂直换行（实报截图正是它）；
-  // 手指触控（'touch'）没有 hover：**点击/长按该行时也横向延展**（2026-10-21 用户定案：
-  // iPad 点 tab 拓宽、电脑鼠标悬浮拓宽），同样只出克隆、行高不变。
+  // pointerType='mouse' 真实有悬停；手指触控（'touch'）没有 hover：点击/长按该行时同样横向变形，行高不变。
   let lastPointerType = 'mouse'
   const canPeek = () => lastPointerType !== 'touch'
-  // 触屏点击后的延展锚：行点击常触发导航/列表重建（克隆随旧节点清掉），重建后按 (sel,dataset 键,值) 找回并重开。
+  // 触屏点击后的延展锚：行点击常触发导航/列表重建（节点随旧列表清掉），重建后按 (sel,dataset 键,值) 找回并重开。
   let peekPin = null
-  let peekEl = null
   let peekSrc = null
-  function peekClear() {
-    if (peekEl) { peekEl.remove(); peekEl = null }
-    peekSrc = null
+  const peekLive = new Map() // 行节点 → { hold, baseW, fullW, timer, onEnd }
+  const PEEK_PROPS = ['position', 'left', 'top', 'width', 'height', 'margin', 'z-index', 'clip-path', 'transition']
+  function peekReset(el, st) {
+    if (st.timer) { clearTimeout(st.timer); st.timer = 0 }
+    if (st.onEnd) { el.removeEventListener('transitionend', st.onEnd); st.onEnd = null }
+    st.hold.remove()
+    el.classList.remove('row-peek-live')
+    for (const k of PEEK_PROPS) el.style.removeProperty(k)
+    peekLive.delete(el)
+    if (peekSrc === el) peekSrc = null
   }
   function peekStart(el) {
-    // 高度不变量：克隆按原行矩形落位、标题恒单行（.row-peek .title nowrap），行高与列表流都不变。
-    // 是否允许由调用方决定（hover 绑 pointerType；长按菜单直调 force）。
-    if (!el || peekSrc === el) return
-    // 文件树行仅在名称被截断时延展；没截断时克隆与原行同底，读作两层标签。
+    if (!el || !el.isConnected) return
+    const cur = peekLive.get(el)
+    if (cur) {
+      // 收回途中再进入：取消收尾，宽度从当前计算值反向展开
+      if (cur.timer) { clearTimeout(cur.timer); cur.timer = 0 }
+      if (cur.onEnd) { el.removeEventListener('transitionend', cur.onEnd); cur.onEnd = null }
+      el.style.width = cur.fullW + 'px'
+      return
+    }
+    // 文件树行仅在名称被截断时变形；没截断时原地不动
     if (el.dataset.peekOverflow === '1') {
       const t = el.querySelector('.wk-name, .title') || el
       if (t.scrollWidth <= t.clientWidth + 1) return
     }
-    peekClear()
     const r = el.getBoundingClientRect()
     if (!r.width || !r.height) return
-    // 纵向裁在列表滚动视口内（2026-11-30）：fixed 克隆不受 #recent-body/#wk-body 裁剪，行半滚出
-    // 顶部时会盖住「最近」/tab 头部。用 clip-path 只裁可见部分、保留原盒几何——若改 top/height 收口，
-    // flex 居中会把标题在残高里重新居中，顶部行浮起时文字出现位移。
-    const c = el.cloneNode(true)
-    c.classList.add('row-peek')
-    c.removeAttribute('id')
-    c.setAttribute('aria-hidden', 'true')
-    c.style.left = Math.round(r.left) + 'px'
-    c.style.top = Math.round(r.top) + 'px'
-    c.style.height = Math.round(r.height) + 'px'
+    const t = el.querySelector('.wk-name, .title') || el
+    const extra = Math.max(0, t.scrollWidth - t.clientWidth)
+    const st = {
+      hold: document.createElement('div'),
+      baseW: Math.round(r.width),
+      fullW: Math.min(Math.round(r.width) + extra + 1, Math.max(Math.round(r.width), window.innerWidth - r.left - 8)),
+      timer: 0, onEnd: null,
+    }
+    // 纵向裁在列表滚动视口内：fixed 原行不受 #recent-body/#wk-body 裁剪，行半滚出顶部时会盖住「最近」/tab 头部。
     const scroller = el.closest('#recent-body, #wk-body')
+    let clip = ''
     if (scroller) {
       const sr = scroller.getBoundingClientRect()
       const hideTop = Math.max(0, Math.ceil(sr.top - r.top))
       const hideBottom = Math.max(0, Math.ceil(r.bottom - sr.bottom))
       if (r.height - hideTop - hideBottom < 4) return
-      if (hideTop || hideBottom) c.style.clipPath = `inset(${hideTop}px 0 ${hideBottom}px 0)`
+      if (hideTop || hideBottom) clip = `inset(${hideTop}px 0 ${hideBottom}px 0)`
     }
-    c.style.minWidth = Math.round(r.width) + 'px'
-    c.style.maxWidth = Math.max(120, window.innerWidth - r.left - 8) + 'px'
-    // 克隆挂在 #pop-layer（#sidebar 外），拿不到侧栏主题覆盖：把源行的颜色令牌抄到克隆上，
-    // 否则黑夜侧栏悬停色 #3c3e3d 会被全局悬停色 #2a2a2a 顶替，叠出深浅两层。
-    const cs = getComputedStyle(el)
-    for (const k of ['--hover', '--active', '--selected', '--text', '--text-2', '--text-3']) {
-      const v = cs.getPropertyValue(k)
-      if (v) c.style.setProperty(k, v.trim())
-    }
-    if (el.closest('.wk-li.open')) c.classList.add('open')
-    popLayer().appendChild(c)
-    peekEl = c
+    st.hold.className = 'row-peek-hold'
+    st.hold.style.height = Math.round(r.height) + 'px'
+    el.parentNode.insertBefore(st.hold, el)
+    peekLive.set(el, st)
     peekSrc = el
+    el.classList.add('row-peek-live')
+    // 切 fixed 后 width:100% 改按视口解析（1336px），过渡若从这里起跑会先暴涨再缩回：落位期间掐掉过渡。
+    el.style.transition = 'none'
+    el.style.position = 'fixed'
+    el.style.left = Math.round(r.left) + 'px'
+    el.style.top = Math.round(r.top) + 'px'
+    el.style.width = st.baseW + 'px'
+    el.style.height = Math.round(r.height) + 'px'
+    el.style.margin = '0'
+    el.style.zIndex = '70'
+    if (clip) el.style.clipPath = clip
+    void el.offsetWidth // 先落起始宽，宽度过渡从原宽跑起
+    el.style.transition = ''
+    el.style.width = st.fullW + 'px'
+  }
+  function peekEnd(el, instant) {
+    const st = el && peekLive.get(el)
+    if (!st || st.timer || st.onEnd) return // 已在收回
+    if (instant || !el.isConnected) { peekReset(el, st); return }
+    el.style.width = st.baseW + 'px'
+    st.onEnd = (e) => { if (e.target === el && e.propertyName === 'width') peekReset(el, st) }
+    el.addEventListener('transitionend', st.onEnd)
+    st.timer = setTimeout(() => peekReset(el, st), 500) // 兜底：减少动效/隐藏页不出 transitionend
+  }
+  // instant=true 用于列表重建/滚动/尺寸变化：原地立刻复位，不拖动画。默认走收回过渡。
+  function peekClear(instant) {
+    for (const el of [...peekLive.keys()]) peekEnd(el, instant === true)
   }
   // 行的稳定标识（触屏重开后认回同一行）：会话 hash / 文件 wkfile / 目录 wkdir。
   function peekPinOf(el, sel) {
@@ -192,7 +219,7 @@ import { applyPanes, renderTopbar, syncOpenTabs } from './work.js'
     root.querySelectorAll(sel).forEach((el) => {
       if (onlyOverflow) el.dataset.peekOverflow = '1'
       el.addEventListener('pointerenter', (e) => { if (e.pointerType !== 'touch') peekStart(el) })
-      el.addEventListener('pointerleave', peekClear)
+      el.addEventListener('pointerleave', () => peekEnd(el))
       // 触屏点击/长按：按下即拓宽（click 在导航重建之后才到，那时旧节点已脱离文档，故落在 pointerdown）。
       el.addEventListener('pointerdown', (e) => {
         if (e.pointerType !== 'touch') return
@@ -232,7 +259,7 @@ import { applyPanes, renderTopbar, syncOpenTabs } from './work.js'
   function expandBindRoot(root) {
     if (!root || expandBoundRoots.has(root)) return
     expandBoundRoots.add(root)
-    root.addEventListener('wheel', () => { peekClear(); if (rowMenuPop) closeRowMenu() }, { passive: false })
+    root.addEventListener('wheel', () => { peekClear(true); if (rowMenuPop) closeRowMenu() }, { passive: false })
   }
   // expandRoot = 行所在的滚动容器（chat = #recent-body；work 下沉区 = #wk-body）。
   function bindSessExpand(root, expandRoot) {
@@ -298,67 +325,58 @@ import { applyPanes, renderTopbar, syncOpenTabs } from './work.js'
   let rowMenuGuard = 0 // 长按抬手会补发 mousedown，短时守卫防「刚弹出就被自己关掉」
   let rowMenuSrc = null // 当前浮窗的行源 + 行标识：列表重建后按此恢复展开（见 reliftRowMenu）
   let rowMenuKey = null
-  function openRowMenu(hit, x, y, rowEl) {
-    closeRowMenu()
-    peekClear() // 延展克隆与浮窗同锚点，先收 clone 再弹菜单
-    if (!hit) return
-    const items = hit.src.items(hit.el)
-    if (!items || !items.length) return
-    rowMenuTouch = !!rowEl
-    rowMenuGuard = Date.now() + 600
-    const pop = document.createElement('div')
-    pop.className = 'row-menu-pop'
-    pop.innerHTML = items
-      .map(
-        (it) =>
-          `<button type="button" class="rm-item${it.danger ? ' rm-danger' : ''}" data-a="${esc(it.a)}">` +
-          `${it.icon || ''}<span>${esc(it.label)}</span></button>`,
-      )
-      .join('')
-    // 宿主恒为弹窗层 #pop-layer（2026-12-10 用户定案：全部浮动弹层集中一层，次高层）。
-    // 不再挂 #sidebar：侧栏自带 stacking context（position+z-index），菜单挂其内会被封在侧栏层内。
-    // 指针离开侧栏时由上方 mouseleave 监听看 rowMenuPop 跳过收起，悬停/点击菜单不再连带关侧栏。
-    const host = popLayer()
-    host.appendChild(pop)
-    // 期望落点 = 行左下（长按）/ 指针右下（右键），越界翻折回视口内
-    const r = rowEl ? rowEl.getBoundingClientRect() : null
-    let lx = r ? r.left + 8 : x
-    let ly = r ? r.bottom + 4 : y
-    const w = pop.offsetWidth
-    const h = pop.offsetHeight
-    // 越界下限取**可视**视口底（键盘上沿）：innerHeight 是布局视口，键盘在场不缩，按它 clamp 会落进键盘后。
-    const viewBottom = viewportBottom()
-    lx = Math.max(8, Math.min(lx, window.innerWidth - w - 8))
-    ly = Math.max(8, Math.min(ly, viewBottom - h - 8))
-    pop.style.left = Math.round(lx) + 'px'
-    pop.style.top = Math.round(ly) + 'px'
-    pop.addEventListener('click', (e) => {
-      const b = e.target.closest('.rm-item')
-      if (!b) return
-      // 菜单内部点击必须止于此：closeRowMenu 会把 pop 从 DOM 摘掉，若事件继续冒泡，文档级
-      // 「点空白收起」拿到已脱离文档的 target（closest 一律 null）→ 会把项目的下拉一并误关。
-      e.stopPropagation()
-      const src = hit.src
-      closeRowMenu()
-      src.pick(b.dataset.a, hit.el)
-    })
-    pop.addEventListener('contextmenu', (e) => e.preventDefault()) // 浮窗上右键不弹浏览器菜单
-    rowMenuPop = pop
-    rowMenuSrc = hit.src
-    rowMenuKey = hit.src.key(hit.el)
-    // 长按同样只做横向延展（高度不变）：expandStart 只留底色高亮，标题不换行（CSS 已改），
-    // 完整标题由 peek 克隆单行展示；菜单关闭时一并收。
-    if (rowEl) { expandStart(rowEl); peekStart(rowEl) }
+  function inRowMenu(target) {
+    const el = target && target.closest ? target.closest('[data-floria-glass-menu]') : null
+    return !!el
   }
-  function closeRowMenu() {
-    if (rowMenuPop) { rowMenuPop.remove(); rowMenuPop = null }
+  function finishRowMenu() {
+    rowMenuPop = null
     // 展开还原：桌面右键场景鼠标仍在该行则保留展开（几何判定而非 :hover——鼠标未动时 :hover 判定不稳）。
     if (!rowMenuTouch && expandedEl && mouseXY) {
       const r = expandedEl.getBoundingClientRect()
       if (mouseXY[0] >= r.left && mouseXY[0] <= r.right && mouseXY[1] >= r.top && mouseXY[1] <= r.bottom) return
     }
     expandClear()
-    if (rowMenuTouch) peekClear() // 长按的延展与浮窗同生同灭（桌面 hover 克隆仍由 mouseleave 管理）
+    if (rowMenuTouch) peekClear() // 长按的延展与浮窗同生同灭（桌面 hover 延展仍由 pointerleave 管理）
+  }
+  function openRowMenu(hit, x, y, rowEl) {
+    closeRowMenu()
+    peekClear() // 延展行与浮窗同锚点，先收回再弹菜单
+    if (!hit) return
+    const items = hit.src.items(hit.el)
+    if (!items || !items.length) return
+    rowMenuTouch = !!rowEl
+    rowMenuGuard = Date.now() + 600
+    // 期望落点 = 行左下（长按）/ 指针右下（右键）；玻璃菜单自带越界翻折，这里先夹到可视视口内。
+    const r = rowEl ? rowEl.getBoundingClientRect() : null
+    let lx = r ? r.left + 8 : x
+    let ly = r ? r.bottom + 4 : y
+    // 越界下限取**可视**视口底（键盘上沿）：innerHeight 是布局视口，键盘在场不缩，按它 clamp 会落进键盘后。
+    const viewBottom = viewportBottom()
+    lx = Math.max(8, Math.min(lx, window.innerWidth - 8))
+    ly = Math.max(8, Math.min(ly, viewBottom - 8))
+    rowMenuSrc = hit.src
+    rowMenuKey = hit.src.key(hit.el)
+    rowMenuPop = glassMenus().openContextMenu({
+      x: Math.round(lx),
+      y: Math.round(ly),
+      items: items.map((it) => ({ key: it.a, label: it.label, iconHtml: it.icon || '', danger: !!it.danger })),
+      onSelect: (key) => {
+        const src = hit.src
+        const el = hit.el
+        finishRowMenu()
+        src.pick(key, el)
+      },
+      onClose: () => { finishRowMenu() },
+    })
+    // 长按同样只做横向延展（高度不变）：expandStart 只留底色高亮，标题不换行（CSS 已改），
+    // 完整标题由原行横向变形单行展示；菜单关闭时一并收。
+    if (rowEl) { expandStart(rowEl); peekStart(rowEl) }
+  }
+  function closeRowMenu() {
+    const ctrl = rowMenuPop
+    if (ctrl) ctrl.close()
+    finishRowMenu()
   }
   // 列表重建后恢复：浮窗锚定的旧节点已被换掉（innerHTML 重渲），按 (行源, 行标识) 找新节点补展开。
   // 由各列表的渲染出口在重渲后调用（recent.js renderRecent / work-files.js renderFileSection）。
@@ -385,7 +403,7 @@ import { applyPanes, renderTopbar, syncOpenTabs } from './work.js'
     lpFired = false
     // 浮窗开着时，落在浮窗与行之外的按下 = 明确的关闭意图，即刻收口（触屏抬手补发的 mousedown
     // 没有配套的新 pointerdown，故不受此支路影响，只受 rowMenuGuard 约束）
-    if (rowMenuPop && !rowMenuPop.contains(e.target) && !rowMenuHit(e.target)) { closeRowMenu(); return }
+    if (rowMenuPop && !inRowMenu(e.target) && !rowMenuHit(e.target)) { closeRowMenu(); return }
     if (e.pointerType !== 'touch') return
     const hit = rowMenuHit(e.target)
     if (!hit || !hit.src.items(hit.el).length) return
@@ -429,11 +447,11 @@ import { applyPanes, renderTopbar, syncOpenTabs } from './work.js'
   // 点空白（浮窗 / 行之外）→ 浮窗与展开一并消失
   document.addEventListener('mousedown', (e) => {
     if (!rowMenuPop || Date.now() < rowMenuGuard) return
-    if (!rowMenuPop.contains(e.target)) closeRowMenu()
+    if (!inRowMenu(e.target)) closeRowMenu()
   })
   // 列表滚动 / 窗口尺寸变化：浮窗 fixed 会漂离锚点，直接收（与展开收起同一时机）
-  window.addEventListener('scroll', () => { peekPin = null; peekClear(); if (rowMenuPop) closeRowMenu() }, { passive: true, capture: true })
-  window.addEventListener('resize', () => { peekPin = null; peekClear(); if (rowMenuPop) closeRowMenu() })
+  window.addEventListener('scroll', () => { peekPin = null; peekClear(true); if (rowMenuPop) closeRowMenu() }, { passive: true, capture: true })
+  window.addEventListener('resize', () => { peekPin = null; peekClear(true); if (rowMenuPop) closeRowMenu() })
 
   // 会话行菜单「项 + 动作」唯一实现（2026-10-25）：凡呈现同一会话的行（侧栏 `.sess-item`、
   // work 顶栏会话胶囊 `[data-wkchat]`）共用本 spec，禁止各写一套菜单。
@@ -498,53 +516,74 @@ import { applyPanes, renderTopbar, syncOpenTabs } from './work.js'
       // 2026-09-06 收口二轮：关的是当前打开会话 → 立即权威重渲（force 跳过 sig 判同），
       // closeSeg 按 state=null 收口「正在处理/正在思考」，不再等下次刷新。
       if (hash === state.currentHash) refreshSession(true)
-      toast('会话已关闭')
     } catch (e) {
       toast('关闭失败：' + (e.message || e))
     }
   }
 
-  // ---------- 重命名弹窗（2026-08-24 DSH 侧栏 rename dialog 移植；2026-09-27 泛化为通用入口）----------
-  // 弹窗 DOM 在 index.html（#rename-modal，复用 risk-modal 的 mask/dialog 样式骨架）。本模块只管
-  // 表单壳（标题/占位/初值/校验/错误回显），提交语义由调用方以 onSubmit 注入——会话重命名走
+  // ---------- 重命名弹窗（液态玻璃壳）：泛化为通用表单入口 ----------
+  // 本模块只管表单壳（标题/占位/初值/校验/错误回显），提交语义由调用方以 onSubmit 注入——会话重命名走
   // POST /gateway/session/rename（网关 append custom-title，已停止会话同样生效），文件重命名走
-  // POST /gateway/file/rename（work.js 注册），两者共用同一对话框实例，不各建一套弹窗。
-  let renameTarget = null // { heading, placeholder, okText, onSubmit }
-  const renameModal = $('rename-modal')
-  const renameInput = $('rename-input')
-  const renameErr = $('rename-error')
-  const renameTitle = renameModal.querySelector('.title')
-  const renameOk = $('rename-ok')
+  // POST /gateway/file/rename（work.js 注册），新建走 work-tabmenu，各调用方共用同一套弹窗壳。
+  let renameCtrl = null
   function openRenameDialog(opt) {
-    renameTarget = opt
-    renameTitle.textContent = opt.heading || '重命名'
-    renameInput.placeholder = opt.placeholder || '输入新名称'
-    renameOk.textContent = opt.okText || '重命名'
-    renameInput.value = opt.value || ''
-    renameErr.hidden = true
-    renameModal.hidden = false
-    renameInput.focus()
-    renameInput.select()
+    if (renameCtrl) { renameCtrl.close(); renameCtrl = null }
+    const err = document.createElement('div')
+    err.className = 'fgd-error'
+    err.setAttribute('role', 'alert')
+    err.hidden = true
+    const input = document.createElement('input')
+    input.className = 'fgd-input'
+    input.type = 'text'
+    input.placeholder = opt.placeholder || '输入新名称'
+    input.maxLength = 200
+    input.autocomplete = 'off'
+    input.value = opt.value || ''
+    const body = document.createElement('div')
+    body.className = 'fgd-stack'
+    body.appendChild(input)
+    body.appendChild(err)
+    let busy = false
+    const submit = async () => {
+      if (busy) return
+      const value = input.value.trim()
+      if (!value) {
+        err.textContent = '名称不能为空'
+        err.hidden = false
+        throw new Error('名称不能为空')
+      }
+      busy = true
+      err.hidden = true
+      try {
+        await opt.onSubmit(value)
+        renameCtrl?.close('ok')
+      } catch (e) {
+        err.textContent = e.message || String(e)
+        err.hidden = false
+        throw e
+      } finally {
+        busy = false
+      }
+    }
+    let ctrl = null
+    ctrl = glassDialog().open({
+      title: opt.heading || '重命名',
+      body,
+      bodyClassName: 'fgd-stack min-h-0 overflow-y-auto',
+      actions: [
+        { label: '取消', variant: 'quiet', value: 'cancel' },
+        { label: opt.okText || '重命名', variant: 'solid', value: 'ok', run: submit },
+      ],
+      onClose: () => { if (renameCtrl === ctrl) renameCtrl = null },
+    })
+    renameCtrl = ctrl
+    input.addEventListener('keydown', (e) => {
+      if (e.key === 'Enter') { e.preventDefault(); submit().catch(() => {}) }
+    })
+    setTimeout(() => { input.focus(); input.select() }, 30)
   }
   function closeRenameDialog() {
-    if (!renameModal.hidden) renameModal.hidden = true
-    renameTarget = null
-  }
-  async function confirmRename() {
-    if (!renameTarget) return
-    let value = renameInput.value.trim()
-    if (!value) {
-      renameErr.textContent = '名称不能为空'
-      renameErr.hidden = false
-      return
-    }
-    try {
-      await renameTarget.onSubmit(value)
-      closeRenameDialog()
-    } catch (e) {
-      renameErr.textContent = e.message || String(e)
-      renameErr.hidden = false
-    }
+    if (renameCtrl) { renameCtrl.close(); renameCtrl = null }
   }
   // 会话重命名：查不到（列表已刷新掉）才报错；提交成功同步内存标题并重渲列表。
   // onDone（可选）= 本模块之外的标题消费方补渲染（如 work 顶栏胶囊，work-mount.js 传 renderTopbar）。
@@ -567,22 +606,9 @@ import { applyPanes, renderTopbar, syncOpenTabs } from './work.js'
         s.title = title
         renderRecent()
         if (onDone) onDone()
-        toast('已重命名为「' + title + '」')
       },
     })
   }
-  $('rename-cancel').addEventListener('click', closeRenameDialog)
-  $('rename-ok').addEventListener('click', confirmRename)
-  $('rename-modal').querySelector('.close').addEventListener('click', closeRenameDialog)
-  renameInput.addEventListener('keydown', (e) => {
-    if (e.key === 'Enter') { e.preventDefault(); confirmRename() }
-    if (e.key === 'Escape') { e.preventDefault(); closeRenameDialog() }
-  })
-  // 点遮罩关闭（与 risk-modal 一致：对话框外判定）
-  $('rename-modal').addEventListener('mousedown', (e) => {
-    if (!renameModal.hidden && !e.target.closest('.dialog')) closeRenameDialog()
-  })
-
   // 新建 web 会话（2026-08-24 改造：本地可见交互 CLI 窗口，替代 headless 子进程）。
   // 触发方式 = 首页空态输入第一条消息（gwSend 空态分支调用），不再有「新建独立会话」按钮。
   // 网关 spawn 本地可见交互 REPL 窗口（--session-id 预分配）→ CLI 连 /clients 注册 →
@@ -600,11 +626,10 @@ import { applyPanes, renderTopbar, syncOpenTabs } from './work.js'
   // 分层治理 4C（2026-10-10）：engine/live.js 的读取口（写侧仍是尾部 setFirstSendHash）——每次现读，
   // 调用方严禁缓存返回值。
   function getFirstSendHash() { return firstSendHash }
-  async function newWebSession(projectLabel, model, provider) {
+  async function newWebSession(projectLabel, model, provider, permissionMode) {
     if (needToken()) return toast('请先完成 token 验证')
     if (webCreating) return null
     webCreating = true
-    toast(projectLabel ? `正在 ${projectLabel} 打开本地 CLI 窗口…` : '正在全局根打开本地 CLI 窗口…')
     try {
       // 2026-10-13 待办 12：首页选的模型随 wsession body.model 下发（池内全名），网关 spawn 时
       // 落 --model 启动参数——CLI 启动即固化会话覆盖，首轮请求即用所选模型（不再事后补投）。
@@ -613,6 +638,8 @@ import { applyPanes, renderTopbar, syncOpenTabs } from './work.js'
       if (model) body.model = model
       // 同 ID 多供应商：随模型下发所选供应商 Key，网关 spawn 时注入 FLORIA_SESSION_PROVIDER 精确路由
       if (model && provider) body.provider = provider
+      // 首页选的权限模式：网关 spawn 落 --permission-mode 启动参数（会话从出生即带该模式）。
+      if (permissionMode) body.permissionMode = permissionMode
       const res = await fetch(apiUrl('/gateway/wsession'), { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body) })
       const d = await res.json()
       if (!d.hash || !d.id) throw new Error(d.error || 'bad response')
@@ -645,7 +672,7 @@ import { applyPanes, renderTopbar, syncOpenTabs } from './work.js'
       ? { hash: liftEl.dataset.hash, rect: liftEl.getBoundingClientRect() }
       : null
     expandClear() // SSE/导航重建列表：展开态随旧节点消亡，先清引用（末尾按线索恢复）
-    peekClear()
+    peekClear(true)
     // 记录刷新前的会话条目 key（会话哈希 / 项目文件夹名），仅给「新增条目」播放入场动画，
     // 已有条目静默保留，避免每次 SSE 刷新整列重播淡入
     const prevKeys = new Set()
@@ -680,7 +707,7 @@ import { applyPanes, renderTopbar, syncOpenTabs } from './work.js'
   // 列表重建后的统一恢复出口（recent.js renderRecent / work-files.js renderFileSection 共用；root = 该
   // 列表的滚动容器，prevExpand = 重建前的展开快照，仅「最近」提供）。四条线索：
   // ① 触屏长按菜单开着 → 按菜单行标识重新展开（浮窗挂 body 下不受重建影响，行节点需重挂）；
-  // ② 触屏点击钉住的延展（peekPin）→ 按 (sel, dataset 键, 值) 找回新节点重开克隆（点击先于 click 导航，
+  // ② 触屏点击钉住的延展（peekPin）→ 按 (sel, dataset 键, 值) 找回新节点重开延展（点击先于 click 导航，
   //    旧节点在重建时已脱离文档，不能在 click 里补）；
   // ③ 行点击触发的导航（reLiftHash）→ 展开被点行——重建后新节点 :hover 不恢复（Chrome 实测）；
   // ④ 纯 hover 重建（无线索）：refreshList 按活动流签名随时整列重建（会话处理中=高频），
@@ -705,7 +732,7 @@ import { applyPanes, renderTopbar, syncOpenTabs } from './work.js'
     const hit = document.elementFromPoint(mouseXY[0], mouseXY[1])?.closest('.sess-item, [data-wkfile], [data-wkdir]')
     if (hit && root.contains(hit)) peekFocus(hit)
   }
-  // 恢复出口：指针型操作走横向延展 clone（与 hover 同一终态）；手指触控只补底色高亮（行高不动）
+  // 恢复出口：指针型操作走原行横向变形（与 hover 同一终态）；手指触控只补底色高亮（行高不动）
   function peekFocus(el) { if (canPeek()) peekStart(el); else expandStart(el) }
 
   // 管理视图（插件/技能预览，Codex 风格）：渲染到主聊天区（侧栏会话列表保持不变）。

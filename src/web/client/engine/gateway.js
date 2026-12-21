@@ -63,6 +63,21 @@ import { noteWsOpen, noteWsClosed } from './live-connection.js'
       return data && data.ok ? data : { ok: true }
     } catch { return { ok: false } }
   }
+  // 权限模式切换（POST /gateway/permission-mode：按会话路由给在线 CLI 进程）。回执 {ok}；
+  // 落地后的真实模式由 CLI /gateway/model-report 上报 → SSE permission-mode 回灌校准座显。
+  async function apiSetPermissionMode(body) {
+    if (needToken()) return { ok: false }
+    try {
+      const res = await fetch(apiUrl('/gateway/permission-mode'), {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify(body),
+      })
+      if (!res.ok) return { ok: false }
+      const data = await res.json().catch(() => null)
+      return data && data.ok ? data : { ok: true }
+    } catch { return { ok: false } }
+  }
 
   // 卡片公开 API（2026-10-11）：帧能力表经 /ws 上行的唯一发送口。注入进 engine/card-bus.js（总线不
   // import 本件，免 engine 内成环，同 setTabRefresh/setExtCardRenderer 手法）；注入即补报一次，此后
@@ -240,9 +255,9 @@ import { noteWsOpen, noteWsClosed } from './live-connection.js'
 /* @module engine/gateway.js #2 */
   function setConn(on) {
     setConnUp(!!on) // 2026-09-07 运行态计时行「连接中断」标注的数据源
-    const b = $('hdr-proj-seat')
+    const b = $('hdr-proj')
     if (!b) return
-    // 连接状态只由左上角项目名颜色表达：未连接灰、已连接白（样式见 .hdr-proj-seat.conn-on）。
+    // 连接状态只由左上角项目名颜色表达：未连接灰、已连接白（样式见 .hdr-proj.conn-on）。
     b.classList.toggle('conn-on', !!on)
   }
 
@@ -400,6 +415,7 @@ export {
   apiUrl,
   withToken,
   apiSetModel,
+  apiSetPermissionMode,
   connect,
   detectGateway,
   gToken,

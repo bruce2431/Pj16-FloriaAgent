@@ -6,7 +6,7 @@
 
 import { MgrUI } from '../../../core/mgr-ui.js'
 import { I } from '../../../core/icons.js'
-import { esc, toast } from '../../../core/util.js'
+import { esc, toast, glassDialog } from '../../../core/util.js'
 import { apiUrl } from '../../../engine/gateway.js'
 import { cardBus } from '../../../engine/card-bus.js'
 /* @module views/cards/plugins/models-view.js */
@@ -804,7 +804,6 @@ import { cardBus } from '../../../engine/card-bus.js'
       if (!wr.ok) throw new Error(d.error === 'conflict' ? '密钥池已被其它操作修改，请刷新后重试' : (d.error || ('HTTP ' + wr.status)))
       await readCredentials()
       await loadCatalog(name)
-      toast('已保存 · ' + name + ' 启用 ' + enabled.length + ' 个模型')
     } catch (e) {
       toast('保存失败：' + (e.message || e))
       if (btn) { btn.disabled = false; btn.textContent = '保存启用项（' + VIEW.selected.size + '）' }
@@ -832,63 +831,63 @@ import { cardBus } from '../../../engine/card-bus.js'
     })
   }
 
-  /* ---------- 新增供应商弹窗 ---------- */
-  let MODAL = null
-  function ensureModal() {
-    if (MODAL) return MODAL
-    MODAL = document.createElement('div')
-    MODAL.className = 'mv-mask'
-    MODAL.innerHTML =
-      '<div class="mv-modal" role="dialog" aria-modal="true" aria-labelledby="mv-title">' +
-        '<h2 id="mv-title">新增供应商</h2>' +
-        '<div class="mv-field"><label for="mv-name">名称（providers 键名）</label><input id="mv-name" placeholder="例如 openrouter" autocomplete="off" spellcheck="false"></div>' +
-        '<div class="mv-field"><label for="mv-url">Base URL</label><input id="mv-url" placeholder="https://api.example.com/anthropic" autocomplete="off" spellcheck="false"></div>' +
-        '<div class="mv-two">' +
-          '<div class="mv-field"><label for="mv-proto">协议</label><select id="mv-proto">' +
-            '<option value="anthropic">anthropic（Anthropic Messages）</option>' +
-            '<option value="openai-chat">openai-chat（Chat Completions）</option>' +
-          '</select></div>' +
-          '<div class="mv-field"><label for="mv-key">API Key</label><input id="mv-key" placeholder="sk-..." autocomplete="off" spellcheck="false"></div>' +
-        '</div>' +
-        '<div class="mv-field"><label for="mv-models">启用模型（每行一个，或逗号分隔）</label><textarea id="mv-models" placeholder="model-a&#10;model-b"></textarea></div>' +
-        '<div class="mv-field"><label for="mv-active">默认模型（可留空 = 第一个）</label><input id="mv-active" placeholder="model-a" autocomplete="off" spellcheck="false"></div>' +
-        '<div class="mv-foot"><button class="mv-btn" data-mv-cancel>取消</button><button class="mv-btn primary" data-mv-submit>新增</button></div>' +
-      '</div>'
-    document.body.appendChild(MODAL)
-    MODAL.addEventListener('click', (e) => {
-      if (e.target === MODAL) { closeAdd(); return }
-      if (e.target.closest('[data-mv-cancel]')) closeAdd()
-      if (e.target.closest('[data-mv-submit]')) submitAdd()
-    })
-    addEventListener('keydown', (e) => { if (e.key === 'Escape' && MODAL.classList.contains('on')) closeAdd() })
-    return MODAL
-  }
-  function mv(id) { return ensureModal().querySelector('[id="' + id + '"]') }
+  /* ---------- 新增供应商弹窗（液态玻璃壳） ---------- */
+  let ADD = null   // { ctrl, body }
+  function mv(id) { return ADD ? ADD.body.querySelector('[id="' + id + '"]') : null }
   function openAdd() {
-    ensureModal()
-    mv('mv-name').value = ''; mv('mv-url').value = ''; mv('mv-key').value = ''
-    mv('mv-models').value = ''; mv('mv-active').value = ''; mv('mv-proto').value = 'anthropic'
-    MODAL.classList.add('on')
-    setTimeout(() => mv('mv-name').focus(), 30)
+    if (ADD) ADD.ctrl.close('cancel')
+    const body = document.createElement('div')
+    body.className = 'mv-form'
+    body.innerHTML =
+      '<div class="mv-field"><label for="mv-name">名称（providers 键名）</label><input id="mv-name" placeholder="例如 openrouter" autocomplete="off" spellcheck="false"></div>' +
+      '<div class="mv-field"><label for="mv-url">Base URL</label><input id="mv-url" placeholder="https://api.example.com/anthropic" autocomplete="off" spellcheck="false"></div>' +
+      '<div class="mv-two">' +
+        '<div class="mv-field"><label for="mv-proto">协议</label><select id="mv-proto">' +
+          '<option value="anthropic">anthropic（Anthropic Messages）</option>' +
+          '<option value="openai-chat">openai-chat（Chat Completions）</option>' +
+        '</select></div>' +
+        '<div class="mv-field"><label for="mv-key">API Key</label><input id="mv-key" placeholder="sk-..." autocomplete="off" spellcheck="false"></div>' +
+      '</div>' +
+      '<div class="mv-field"><label for="mv-models">启用模型（每行一个，或逗号分隔）</label><textarea id="mv-models" placeholder="model-a&#10;model-b"></textarea></div>' +
+      '<div class="mv-field"><label for="mv-active">默认模型（可留空 = 第一个）</label><input id="mv-active" placeholder="model-a" autocomplete="off" spellcheck="false"></div>'
+    let ctrl = null
+    ctrl = glassDialog().open({
+      title: '新增供应商',
+      body,
+      className: 'w-[min(36rem,calc(100vw-2rem))]!',
+      bodyClassName: 'mv-form-host min-h-0 overflow-y-auto',
+      actions: [
+        { label: '取消', variant: 'quiet', value: 'cancel' },
+        { label: '新增', variant: 'solid', value: 'new', run: () => submitAdd() },
+      ],
+      onClose: () => { if (ADD && ADD.ctrl === ctrl) ADD = null },
+    })
+    ADD = { ctrl, body }
+    mv('mv-proto').value = 'anthropic'
+    setTimeout(() => { const el = mv('mv-name'); if (el) el.focus() }, 30)
   }
-  function closeAdd() { if (MODAL) MODAL.classList.remove('on') }
+  function closeAdd() {
+    if (!ADD) return
+    const a = ADD
+    ADD = null
+    a.ctrl.close('cancel')
+  }
 
   async function submitAdd() {
-    const name = mv('mv-name').value.trim()
-    const baseUrl = mv('mv-url').value.trim()
-    const protocol = mv('mv-proto').value
-    const key = mv('mv-key').value.trim()
-    const rawModels = mv('mv-models').value.split(/[\n,]+/).map((s) => s.trim()).filter(Boolean)
+    const name = (mv('mv-name')?.value || '').trim()
+    const baseUrl = (mv('mv-url')?.value || '').trim()
+    const protocol = mv('mv-proto')?.value || 'anthropic'
+    const key = (mv('mv-key')?.value || '').trim()
+    const rawModels = (mv('mv-models')?.value || '').split(/[\n,]+/).map((s) => s.trim()).filter(Boolean)
     const models = [...new Set(rawModels)]
-    const activeModel = mv('mv-active').value.trim() || models[0] || ''
-    if (!/^[A-Za-z0-9_-]+$/.test(name)) { toast('名称只能用字母、数字、下划线、短横线'); return }
-    if (!baseUrl || !/^https?:\/\//i.test(baseUrl)) { toast('Base URL 需以 http(s):// 开头'); return }
-    if (!key) { toast('API Key 不能为空'); return }
-    if (!models.length) { toast('至少启用一个模型（可稍后在详情页补充）'); return }
-    if (activeModel && !models.includes(activeModel)) { toast('默认模型不在启用列表里'); return }
-    if (providers()[name]) { toast('供应商「' + name + '」已存在'); return }
-    const btn = mv('mv-submit') || MODAL.querySelector('[data-mv-submit]')
-    btn.disabled = true; btn.textContent = '写入中…'
+    const activeModel = (mv('mv-active')?.value || '').trim() || models[0] || ''
+    const fail = (msg) => { toast(msg); return Promise.reject(new Error(msg)) }
+    if (!/^[A-Za-z0-9_-]+$/.test(name)) return fail('名称只能用字母、数字、下划线、短横线')
+    if (!baseUrl || !/^https?:\/\//i.test(baseUrl)) return fail('Base URL 需以 http(s):// 开头')
+    if (!key) return fail('API Key 不能为空')
+    if (!models.length) return fail('至少启用一个模型（可稍后在详情页补充）')
+    if (activeModel && !models.includes(activeModel)) return fail('默认模型不在启用列表里')
+    if (providers()[name]) return fail('供应商「' + name + '」已存在')
     try {
       await backupCredentials()
       const next = JSON.parse(JSON.stringify(CRED))
@@ -909,12 +908,10 @@ import { cardBus } from '../../../engine/card-bus.js'
       const d = await wr.json().catch(() => ({}))
       if (!wr.ok) throw new Error(d.error === 'conflict' ? '密钥池已被其它操作修改，请刷新后重试' : (d.error || ('HTTP ' + wr.status)))
       closeAdd()
-      toast('已新增供应商 ' + name)
       await ensureModels(true)
     } catch (e) {
       toast('新增失败：' + (e.message || e))
-    } finally {
-      btn.disabled = false; btn.textContent = '新增'
+      throw e
     }
   }
 

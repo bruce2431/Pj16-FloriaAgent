@@ -47,6 +47,7 @@ import { refreshCard } from '../engine/registry.js'
           commands: personal(data.commands),
           hooks: personal(data.hooks),
           mcp: personal(data.mcp),
+          cron: personal(data.cron),
         }
       } else {
         if (!data || !data.plugins || !data.skills) throw new Error(data.error || 'bad response')

@@ -9,6 +9,7 @@ import {
   cliRegisterAt,
   detachTimers,
   persistTurnEndAt,
+  pendingBtwRequests,
   pendingSubagentReads,
   pendingSubagentSends,
   persistWebSessions,
@@ -17,6 +18,7 @@ import {
   sessionDeltaSeq,
   sessionFilesState,
   sessionModels,
+  sessionPermissionModes,
   sessionQueues,
   sessionTasks,
   sessionTurnPoints,
@@ -111,6 +113,12 @@ export function attachCliSocket(ws: WebSocket, sid: string, root: string): void 
             truncated?: unknown
             ok?: unknown
             error?: unknown
+            command?: unknown
+            stream?: unknown
+            data?: unknown
+            done?: unknown
+            code?: unknown
+            interrupted?: unknown
           }
           try {
             m = JSON.parse(data.toString())
@@ -255,6 +263,20 @@ export function attachCliSocket(ws: WebSocket, sid: string, root: string): void 
               clearTimeout(pending.timer)
               pending.resolve({
                 ok: m.ok === true,
+                ...(typeof m.error === 'string' && m.error ? { error: m.error } : {}),
+              })
+            }
+            return
+          }
+          if (m.type === 'btw-result' && m.requestId) {
+            // 2026-12-15：在线 CLI 回执 /btw 侧问回答 → 唤醒 POST /gateway/btw 的等待方。
+            const pending = pendingBtwRequests.get(m.requestId)
+            if (pending) {
+              pendingBtwRequests.delete(m.requestId)
+              clearTimeout(pending.timer)
+              pending.resolve({
+                ok: m.ok === true,
+                ...(typeof m.response === 'string' ? { response: m.response } : {}),
                 ...(typeof m.error === 'string' && m.error ? { error: m.error } : {}),
               })
             }
@@ -478,6 +500,7 @@ export function attachCliSocket(ws: WebSocket, sid: string, root: string): void 
           if (cliClients.get(sid) === ws) cliClients.delete(sid)
           sessionQueues.delete(sid)
           sessionModels.delete(sid)
+          sessionPermissionModes.delete(sid)
           sessionTasks.delete(sid)
           sessionUsageState.delete(sid)
           sessionFilesState.delete(sid)

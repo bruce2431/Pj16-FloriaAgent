@@ -9,18 +9,6 @@ import { isContinuationMsg, isRealUser, isEndStop, whoHtml, userBodyHtml, userIm
 import { usageButtonHtml, fmtClock, ICON_COPY } from './usage.js'
 import { CHEV } from './icons.js'
 /* @module chat/messages/renderer.js */
-  // 终端块（!bash 命令输出）：命令回显 + 等宽深色输出区，stderr 红色。数据由 conversationDisplay
-  // 投影为 role:'system' + terminal（非用户发言，不进回合切段/计时）。
-  function terminalHtml(t, key) {
-    const cmd = t && typeof t.input === 'string' && t.input ? `<div class="term-cmd"><span class="term-prompt">$</span>${esc(t.input)}</div>` : ''
-    const out = t && typeof t.stdout === 'string' ? t.stdout.replace(/\n$/, '') : ''
-    const err = t && typeof t.stderr === 'string' ? t.stderr.replace(/\n$/, '') : ''
-    const outHtml = out ? `<pre class="term-out">${esc(out)}</pre>` : ''
-    const errHtml = err.trim() ? `<pre class="term-out term-err">${esc(err)}</pre>` : ''
-    const empty = !out && !err.trim() ? '<div class="term-empty">（无输出）</div>' : ''
-    return `<div class="msg terminal" data-m="${key}" data-t="term"><div class="term-card">${cmd}${outHtml}${errHtml}${empty}</div></div>`
-  }
-
   function thinkRowHtml(text, running) {
     const t = String(text || '')
     if (!t.trim()) return ''
@@ -161,15 +149,16 @@ import { CHEV } from './icons.js'
         lastNode = { key: s.key, type: 'u' }
       }
 
-      // 2026-08-29 最终定案（用户）：开启消息渲染一个折叠体，旁白/工具调用行/思考/引导消息
-      // 都作为折叠体内部的元素（思考/旁白/引导原位穿插，连续工具折叠概括——liveFoldBody/groupTools），end_turn 正式
-      // 回复是唯一折叠体外元素（「已处理 X」+回复）。顺序与 CLI 线性序一致（网关已把回合中
-      // 引导重定位回 enqueue 位置并打 guide 标——「回复跑到引导上面」的顺序颠倒已根治）。
+      // 2026-08-29 定案：开启消息渲染一个折叠体，旁白/工具调用行/思考/引导消息都作为折叠体
+      // 内部元素（原位穿插，连续工具折叠概括——liveFoldBody/groupTools）；end_turn 正式回复是
+      // 折叠体外唯一元素（「已处理 X」+回复）。引导消息照常收在折叠体内，折叠收口一律自动收起。
+      // 顺序与 CLI 线性序一致（网关已把回合中引导重定位回 enqueue 位置并打 guide 标）。
       const woven = weave(s.items, s.guides, s)
       const foldItems = []
       const flowParts = []
+      let hasBody = false
       for (const it of woven) {
-        if (it.kind === 'reply') flowParts.push({ html: it.html, type: 'a' })
+        if (it.kind === 'reply') { flowParts.push({ html: it.html, type: 'a' }); hasBody = true }
         else foldItems.push(it)
       }
 
@@ -201,7 +190,6 @@ import { CHEV } from './icons.js'
         //  ③无面向用户正文的回合默认展开、收口不自动折叠（dsh「关闭时没有最终正文的轮次保留全部过程证据」）。
         // 真空期（思考/生成/压缩）状态显示行仍由 liveFoldBody 并入尾组 summary，无响应红标挂暂态层。
         const totalSec = processing && t1 ? Math.max(0, Math.round((Date.now() - t1) / 1000)) : 0
-        const hasBody = flowParts.length > 0 // 折叠体外是否有面向用户的最终正文（reply 项）
         // 无正文且非正常终止（end_turn/stop_sequence）= 被打断/被新消息取代 → 「已停止」（dsh aborted 语义）
         const stopped = !processing && !hasBody && s.finished !== 1
         const nTool = foldItems.reduce((n, it) => n + (it.kind === 'tool' ? 1 : 0), 0)
@@ -215,9 +203,9 @@ import { CHEV } from './icons.js'
           : stopped
             ? '已停止'
             : `已处理${cnt}${dur ? `<span class="d-dur"> ${dur}</span>` : ''}`
-        // 无正文回合默认展开（data-nobody 供 live.js 增量重建时抑制收口自动折叠）
+        // 无正文回合默认展开（data-nobody 供 live.js 增量重建时抑制收口自动折叠）；其余收口一律收起
         const openWhenIdle = !hasBody
-        segHtml += `<details class="done-fold${processing ? ' done-live' : ''}" data-m="${s.key}" data-t="f"${processing || openWhenIdle ? ' open' : ''}${!processing && openWhenIdle ? ' data-nobody="1"' : ''}><summary><span class="d-chev">${CHEV}</span>${processing ? '<span class="df-dot"></span>' : ''}${stateHtml}</summary><div class="done-body">${bodyHtml}</div></details>`
+        segHtml += `<details class="done-fold${processing ? ' done-live' : ''}" data-m="${s.key}" data-t="f"${processing || openWhenIdle ? ' open' : ''}${!processing && !hasBody ? ' data-nobody="1"' : ''}><summary><span class="d-chev">${CHEV}</span>${processing ? '<span class="df-dot"></span>' : ''}${stateHtml}</summary><div class="done-body">${bodyHtml}</div></details>`
         lastNode = { key: s.key, type: 'f' }
       }
       // 流内项（按落盘序）：引导气泡 + 回复气泡（data-t 精确值供下段 prev 锚点查询命中）
@@ -242,12 +230,6 @@ import { CHEV } from './icons.js'
       if (m.role === 'system') {
         // 无发布者的系统提示：中断当前段并居中展示
         closeSeg(false)
-        // 终端输出（!bash）：独立终端块，不套系统提示胶囊
-        if (m.terminal) {
-          html += terminalHtml(m.terminal, i)
-          lastNode = { key: i, type: 'term' }
-          continue
-        }
         const txt = m.blocks.filter((b) => b.kind === 'text').map((b) => b.text).join('\n').trim()
         html += `<div class="msg system" data-m="s${i}" data-t="s">${esc(txt || '系统消息')}</div>`
         lastNode = { key: 's' + i, type: 's' }
@@ -262,14 +244,18 @@ import { CHEV } from './icons.js'
         // 原「段未收尾到来的真实 user 一律吸 guides」启发式删除——它是排队消息被渲染成
         // 引导气泡的根因（102156 二轮实测），排队语义现由置底排队区承担。
         if (m.injected === true) {
-          if (seg && !seg.finished) {
+          // 未收尾且尚无回复的回合中引导：织入折叠体原位（KAIROS Sleep 期间插话）。
+          // 已出过回复或已收尾：视为新一回合的用户消息起一枚顶空气泡（对齐 CLI You 块；
+          // 否则多条回复会被推挤到折叠体之后，用户消息与回复顺序错乱）。
+          const segHasReply = !!(seg && seg.items.some((it) => it.kind === 'reply'))
+          if (seg && !seg.finished && !segHasReply) {
             if (!seg.guides) seg.guides = []
             seg.guides.push({ m, i, pos: seg.items.length })
             if (m.timestamp) seg.lastTs = m.timestamp
             continue
           }
           closeSeg(false)
-          seg = { user: null, guides: [{ m, i, pos: 0 }], items: [], texts: [], lastTs: m.timestamp || null, startTs: m.timestamp || 0, key: i, thinks: [], lastTool: null, lastAsk: null, pendingTools: [], changes: new Map(), lastStep: null }
+          seg = { user: m, guides: [], items: [], texts: [], lastTs: null, startTs: m.timestamp || 0, key: i, thinks: [], lastTool: null, lastAsk: null, pendingTools: [], changes: new Map(), lastStep: null }
           continue
         }
         closeSeg(false)

@@ -34,6 +34,13 @@
       "url": "FileCard/index.html",
       "ns": "floria-file-card",
       "openCmd": "open"
+    },
+    {
+      "id": "terminal",
+      "title": "终端",
+      "url": "TerminalCard/index.html",
+      "ns": "floria-terminal-card",
+      "openCmd": "open"
     }
   ]
 }

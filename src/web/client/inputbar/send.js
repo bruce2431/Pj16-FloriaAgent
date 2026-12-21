@@ -8,16 +8,50 @@ import { refreshSession } from '../engine/live.js'
 import { chatArea, messagesEl, inputWrap, inputEl, sendBtn, state, live } from '../engine/state.js'
 import { toast, newSessionProject } from '../core/util.js'
 import { sessionCwd, setSessionCwd } from '../engine/sessions.js'
-import { renderTransient } from '../chat/transient.js'
+import { renderTransient, askSideQuestion } from '../chat/transient.js'
 import { turnLive } from '../chat/approval-state.js'
 import { setBtnMode } from '../chat/turn-live.js'
 import { pendingImages, pendingFiles, clearPendingImages, clearPendingFiles } from './images.js'
 import { serializeInput, closeMentionPop } from './mention.js'
-import { fileLinkMarkdown, relPathBetween } from '../core/mention-syntax.js'
+import { fileLinkMarkdown, relPathBetween, parseRefUrl, decPath } from '../core/mention-syntax.js'
 import { summaryPluginNames } from '../chat/summary.js'
 import { webCreating, firstSendHash, newWebSession } from '../sidebar/recent.js'
 import { getNewSessionModel, setNewSessionModel, getNewSessionProvider, setNewSessionProvider } from './model-select.js'
+import { getNewSessionPermissionMode, setNewSessionPermissionMode, applySessionPermissionMode } from './permission-select.js'
 /* @module inputbar/send.js */
+  // 首条消息里的首个本地路径引用（floria:dir 目录引用或相对工作区根的本地文件链接，如
+  // [CLAUDE.md](Pj16-CodeAgent构建/CLAUDE.md)）→ 所属项目标签：已知项目根包含该路径优先，
+  // 其次底栏目标项目，最后取首段（工作区根下顶层目录 = 项目）。排除外链、其它 floria scheme
+  // 与含 `..` 的越界路径；无有效引用返回空串。
+  function projectOfFirstRef(text) {
+    if (!text || !text.includes('](')) return ''
+    const re = /\]\(([^)\s]+)\)/g
+    let m
+    while ((m = re.exec(text))) {
+      const url = m[1]
+      let raw = ''
+      if (url.startsWith('floria:')) {
+        const r = parseRefUrl(url)
+        if (!r || r.kind !== 'dir' || !r.path) continue
+        raw = r.path
+      } else if (/^[a-z][a-z0-9+.-]*:/i.test(url) || url.startsWith('#')) {
+        continue
+      } else {
+        raw = decPath(url.split('#')[0].split('?')[0])
+      }
+      const p = raw.replace(/\\/g, '/').replace(/^\/+/, '').replace(/^\.\//, '')
+      if (!p) continue
+      const segs = p.split('/')
+      if (segs.includes('..')) continue
+      const low = p.toLowerCase()
+      const hit = (state.projects || []).find((g) => {
+        const l = String(g.label || '').toLowerCase()
+        return l && (low === l || low.startsWith(l + '/'))
+      })
+      return hit ? hit.label : (newSessionProject() || segs[0])
+    }
+    return ''
+  }
   // 摘要插件清单（按会话）→ send 帧带外字段 plugins：CLI 走与 @ 点名同一登记函数，
   // 正文不出现任何 [插件:名] 令牌（utils/plugins/turnPlugins.ts）。
   function summaryPluginsField(hash) {
@@ -33,6 +67,19 @@ import { getNewSessionModel, setNewSessionModel, getNewSessionProvider, setNewSe
     const files = pendingFiles.slice()
     if (!text && !imgs.length && !files.length) { composerFocus(); return true }
     if (!gws || gws.readyState !== 1) { toast('未连接，无法发送'); return true }
+    // web /btw 兼容（2026-12-15）：/btw <问题> 不走主对话 send 帧——经网关 POST /gateway/btw
+    // 交给在线 CLI 的 runSideQuestion（与 CLI /btw 同源，不进主对话、不打断主循环），
+    // 回答以会话内临时卡片呈现（chat/transient.js）。
+    if (!imgs.length && !files.length && /^\/btw\b/i.test(text)) {
+      const question = text.replace(/^\/btw\b/i, '').trim()
+      if (!question) { toast('用法：/btw <问题>'); composerFocus(); return true }
+      if (!state.currentHash) { toast('先在会话内使用 /btw'); composerFocus(); return true }
+      composerSetText('')
+      syncGwSend()
+      askSideQuestion(state.currentHash, question)
+      composerFocus()
+      return true
+    }
     // 2026-08-28 图片占位：[Image #N] 与 pastedContents id 一一对应。
     // 2026-09-02 防撞根修：id 由本端分配全会话唯一（从已用最大 imageId+1 起，对齐 CLI
     // getInitialPasteId 语义），随 images 显式上行——CLI pastedContentsFromImages 尊重显式 id。
@@ -55,8 +102,9 @@ import { getNewSessionModel, setNewSessionModel, getNewSessionProvider, setNewSe
     // 2026-08-24 防双 spawn：创建期间（POST /gateway/wsession 等 CLI 注册，最长 20s）置 webCreating，
     // 期间再发送直接忽略（否则每发一条都新建一个会话）；创建完成后 currentHash 已由 navigate 设置。
     if (!state.currentHash) {
-      if (webCreating) { toast('正在创建会话，请稍候…'); return true }
-      const tgt = newSessionProject() // work 模式 = 工作项目（seat 只读，见 state.newSessionProject）
+      if (webCreating) return true
+      // 首条消息艾特了目录/文件（floria:dir 或本地路径链接）→ 解析所属项目，新会话 cwd 落该项目根。
+      const tgt = projectOfFirstRef(text) || newSessionProject() // work 模式 = 工作项目（seat 只读，见 state.newSessionProject）
       const prevNew = state.newProject // 回滚用：清的是「目标项目」这一个槽，work 模式压根不读它
       state.newProject = null // 消费即清：目标项目一次性，下一次回默认全局
       // 首页模型选择（2026-10-11）：待定槽消费即清，失败回滚时还原（同 newProject 一次性语义）。
@@ -66,6 +114,10 @@ import { getNewSessionModel, setNewSessionModel, getNewSessionProvider, setNewSe
       const prevProvider = getNewSessionProvider()
       setNewSessionModel('')
       setNewSessionProvider('')
+      // 新会话权限模式（首页权限座选定）：同模型一次性槽，随 wsession 下发 --permission-mode。
+      const prevPerm = getNewSessionPermissionMode()
+      setNewSessionPermissionMode('')
+      applySessionPermissionMode(prevPerm || null)
       // 丝滑过渡（2026-08-30）：不等 wsession 返回（spawn CLI 窗口+注册常 >1s，期间空态冻结
       // 是「不丝滑」根源）——发送瞬间即进会话视觉：输入栏 FLIP 沉底 + 趴栏淡出 + 首条消息
       // 乐观上屏（气泡+正在处理折叠）。pre 标记 + hash 暂空：renderSession 创建中不洗
@@ -78,7 +130,7 @@ import { getNewSessionModel, setNewSessionModel, getNewSessionProvider, setNewSe
       addUser(text, imgs, files)
       composerSetText('')
       syncGwSend()
-      const d = await newWebSession(tgt || undefined, prevModel || undefined, prevProvider || undefined)
+      const d = await newWebSession(tgt || undefined, prevModel || undefined, prevProvider || undefined, prevPerm || undefined)
       if (!d || !d.hash) {
         setFirstSendHash('') // 事务终止：创建失败，乐观 DOM 随下方空态回滚一并清空
         setPendingUserMsgs(pendingUserMsgs.filter((p) => p.hash)) // 丢弃无归属（hash=''）的乐观项
@@ -90,6 +142,8 @@ import { getNewSessionModel, setNewSessionModel, getNewSessionProvider, setNewSe
         state.newProject = prevNew
         setNewSessionModel(prevModel)
         setNewSessionProvider(prevProvider)
+        setNewSessionPermissionMode(prevPerm)
+        applySessionPermissionMode(null)
         composerFocus()
         return true
       }

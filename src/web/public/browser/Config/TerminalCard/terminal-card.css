@@ -1,0 +1,24 @@
+/* TerminalCard —— 侧边浏览器「终端」内部页（2026-12-16，xterm.js 真终端观感，照 dsh ui-sidebar-terminal）。
+   无输入栏：键盘由 xterm 隐藏 textarea 接管，屏幕内只有终端文本与闪烁块状光标。 */
+.tm-root {
+  position: relative;
+  height: 100%; min-height: 0; box-sizing: border-box;
+  background: #0c0c0c;
+}
+.tm-screen {
+  position: absolute; inset: 0;
+  padding: 8px; box-sizing: border-box;
+  background: #0c0c0c;
+}
+.tm-screen .xterm { height: 100%; }
+.tm-screen .xterm-viewport { background: #0c0c0c !important; }
+
+/* 运行中停止钮：浮于右上，静默不占布局 */
+.tm-stop {
+  position: absolute; right: 10px; top: 8px; z-index: 3;
+  height: 22px; padding: 0 9px; border: 1px solid #3a3a3a; border-radius: 6px;
+  background: rgba(12, 12, 12, 0.85); color: #f87171; cursor: pointer;
+  font-family: system-ui, -apple-system, "Segoe UI", sans-serif; font-size: 11px;
+}
+.tm-stop:hover { background: rgba(248, 113, 113, 0.14); }
+.tm-stop[hidden] { display: none; }

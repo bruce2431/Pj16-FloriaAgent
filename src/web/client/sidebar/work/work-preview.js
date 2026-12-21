@@ -13,7 +13,10 @@
     const parts = []
     for (const key of state.wkChats) {
       const name = esc(wkTabName(key))
-      parts.push(`<button class="wk-tb-pill${shown === 'chat' && key === active ? ' on' : ''}" data-wkchat="${esc(key)}" title="${name}"><span class="wk-tb-name">${name}</span><span class="wk-tb-x" title="关闭">×</span></button>`)
+      // 会话状态点与侧栏同口径：busy=绿 · waiting=橘 · idle=红 · 无=透明
+      const st = (key === WK_NEW_TAB ? null : (findSession(key) || {}).state)
+      const dotCls = st === 'busy' ? ' st-busy' : st === 'waiting' ? ' st-ask' : st === 'idle' ? ' st-wait' : ''
+      parts.push(`<button class="wk-tb-pill${shown === 'chat' && key === active ? ' on' : ''}" data-wkchat="${esc(key)}" title="${name}"><span class="dot${dotCls}"></span><span class="wk-tb-name">${name}</span><span class="wk-tb-x" title="关闭">×</span></button>`)
     }
     for (const p of state.wkFiles) {
       const on = shown === 'file' && p === state.workFile ? ' on' : ''

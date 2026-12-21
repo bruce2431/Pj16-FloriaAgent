@@ -5,6 +5,7 @@ import { CUSTOMIZATION_DISABLED_MARKER } from '../../../utils/customizationToggl
 import { parseEffortValue, toPersistableEffort } from '../../../utils/effort.js'
 import { updateSettingsForSource } from '../../../utils/settings/settings.js'
 import {
+  normalizePermissionMode,
   pendingModelSwitch,
   recordSessionModelLaunch,
   sessionEfforts,
@@ -36,6 +37,7 @@ import {
   readConfigItems,
   readPluginDir,
   readSkillDir,
+  removeConfigItem,
   saveConfigItem,
 } from '../../domain/plugins.js'
 import { mentionElementsFor } from '../../domain/preview.js'
@@ -45,6 +47,13 @@ import type { RouteContext } from './types.js'
 
 export async function handleCatalogRoutes(ctx: RouteContext): Promise<boolean> {
   const { req, res, url, root } = ctx
+  const CONFIG_KINDS = ['agents', 'commands', 'hooks', 'mcp', 'cron']
+  // label 缺省 = 工作区根；项目 label 落到该项目根（<proj>/<Pj>/.claude 的上一级）。
+  const configBaseOf = (label: string): string | null => {
+    if (!label) return root
+    const proj = findProjects(root).find((g) => g.label === label)
+    return proj ? resolve(proj.dir, '..', '..') : null
+  }
 
   if (req.method === 'GET' && url.pathname === '/gateway/mention-elements') {
     const elLabel = (url.searchParams.get('label') || '').trim()
@@ -164,18 +173,14 @@ export async function handleCatalogRoutes(ctx: RouteContext): Promise<boolean> {
     const key = (url.searchParams.get('key') || '').trim()
     const cLabel = (url.searchParams.get('label') || '').trim()
     try {
-      if (!['agents', 'commands', 'hooks', 'mcp'].includes(kind) || !key) {
+      if (!CONFIG_KINDS.includes(kind) || !key) {
         sendJson(res, 400, { error: '参数非法' })
         return true
       }
-      let cBase = root
-      if (cLabel) {
-        const proj = findProjects(root).find((g) => g.label === cLabel)
-        if (!proj) {
-          sendJson(res, 404, { error: 'project not found' })
-          return true
-        }
-        cBase = resolve(proj.dir, '..', '..')
+      const cBase = configBaseOf(cLabel)
+      if (cBase === null) {
+        sendJson(res, 404, { error: 'project not found' })
+        return true
       }
       const item = readConfigItem(cBase, kind, key, cLabel)
       if (!item) {
@@ -212,21 +217,54 @@ export async function handleCatalogRoutes(ctx: RouteContext): Promise<boolean> {
       const fields = b.fields && typeof b.fields === 'object' && !Array.isArray(b.fields)
         ? (b.fields as Record<string, unknown>)
         : null
-      if (!['agents', 'commands', 'hooks', 'mcp'].includes(kind) || !fields) {
+      if (!CONFIG_KINDS.includes(kind) || !fields) {
         sendJson(res, 400, { error: 'kind/fields 非法' })
         return true
       }
-      let cBase = root
-      if (cLabel) {
-        const proj = findProjects(root).find((g) => g.label === cLabel)
-        if (!proj) {
-          sendJson(res, 404, { error: 'project not found' })
-          return true
-        }
-        cBase = resolve(proj.dir, '..', '..')
+      const cBase = configBaseOf(cLabel)
+      if (cBase === null) {
+        sendJson(res, 404, { error: 'project not found' })
+        return true
       }
       const saved = saveConfigItem(cBase, kind, key, fields)
       sendJson(res, 200, { ok: true, ...saved })
+    } catch (e) {
+      sendJson(res, 400, { error: e instanceof Error ? e.message : String(e) })
+    }
+    return true
+  }
+
+  if (req.method === 'POST' && url.pathname === '/gateway/config/delete') {
+    try {
+      let body: unknown
+      try {
+        body = JSON.parse((await readBodyWithLimit(req, 64 * 1024)).toString('utf8') || '{}')
+      } catch (e) {
+        if (e instanceof ReportBodyTooLargeError) {
+          sendJson(res, 413, { error: 'too large' })
+          return true
+        }
+        throw e
+      }
+      if (!body || typeof body !== 'object' || Array.isArray(body)) {
+        sendJson(res, 400, { error: 'invalid body' })
+        return true
+      }
+      const b = body as Record<string, unknown>
+      const kind = typeof b.kind === 'string' ? b.kind : ''
+      const key = typeof b.key === 'string' ? b.key : ''
+      const cLabel = typeof b.label === 'string' ? b.label.trim() : ''
+      if (!CONFIG_KINDS.includes(kind) || !key) {
+        sendJson(res, 400, { error: 'kind/key 非法' })
+        return true
+      }
+      const cBase = configBaseOf(cLabel)
+      if (cBase === null) {
+        sendJson(res, 404, { error: 'project not found' })
+        return true
+      }
+      removeConfigItem(cBase, kind, key)
+      sendJson(res, 200, { ok: true })
     } catch (e) {
       sendJson(res, 400, { error: e instanceof Error ? e.message : String(e) })
     }
@@ -341,6 +379,30 @@ export async function handleCatalogRoutes(ctx: RouteContext): Promise<boolean> {
         sessionEfforts.set(sessionId, { effort: effortLevel, updatedAt: Date.now() })
       }
       sendJson(res, 200, { ok: true, model: model ?? null, effortLevel: effortLevel ?? null, applied: modelApplied })
+    } catch (error) {
+      sendReportBodyError(res, error)
+    }
+    return true
+  }
+
+  // 权限模式切换（POST /gateway/permission-mode）：按会话路由控制消息到在线 CLI，
+  // CLI 落地后经 /gateway/model-report 上报真实模式 → SSE permission-mode 回灌校准 web 座显。
+  if (req.method === 'POST' && url.pathname === '/gateway/permission-mode') {
+    try {
+      const parsed = await readReportBody(req)
+      const sessionId =
+        typeof parsed.sessionId === 'string' && parsed.sessionId.trim() ? parsed.sessionId.trim() : undefined
+      const mode = normalizePermissionMode(parsed.mode)
+      if (!sessionId || !mode) {
+        sendJson(res, 400, { error: 'invalid body' })
+        return true
+      }
+      if (!routeToClient(sessionId, { type: 'permission-mode', value: mode })) {
+        sendJson(res, 400, { error: '目标会话未在线，无法切换权限模式' })
+        return true
+      }
+      // 不在此乐观写 sessionPermissionModes：CLI 落地/守住后经 /gateway/model-report 上报真实模式。
+      sendJson(res, 200, { ok: true, applied: true })
     } catch (error) {
       sendReportBodyError(res, error)
     }
