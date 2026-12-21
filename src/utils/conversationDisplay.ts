@@ -43,6 +43,8 @@ export type DisplayFileChange = {
 export type DisplayBlock = {
   kind: 'text' | 'thinking' | 'tool_use' | 'tool_result' | 'image'
   text?: string
+  /** 纯文本块（斜杠命令回显）：消费端按字面渲染，不走 markdown。 */
+  plain?: boolean
   name?: string
   input?: unknown
   fileChange?: DisplayFileChange
@@ -104,14 +106,6 @@ export type DisplayMessage = {
    * 来源单独走本字段 → 消费端渲染为气泡外一行灰字（来自 会话：X）。留空则渲染与本地用户消息无异。
    */
   fromSession?: SessionSource
-  /**
-   * 终端输出（!bash 命令历史）：CLI 把 `!cmd` 的执行结果落成
-   * `<bash-stdout>…</bash-stdout><bash-stderr>…</bash-stderr>` 的 user 记录，
-   * 仅是为了喂模型——它不是用户发言。投影时转成 role:'system' + terminal，
-   * web 渲染为终端块（命令回显 + 等宽输出），不进入回合切段。
-   * input = 前一条 `<bash-input>` 的命令原文（跨消息配对后清空）。
-   */
-  terminal?: { input?: string; stdout: string; stderr: string }
 }
 
 export type DisplayMode = 'prompt' | 'transcript' | 'prompt-tail-think'
@@ -567,8 +561,6 @@ export function filterConversationForDisplay(
   // 例外（2026-09-09 用户定案）：后台任务通知恒显示、不受本开关管辖——通知唤醒续跑的
   // 回合里两次正式发言之间的空隙需原位可见（web 渲染为居中浅灰气泡，按时序堆叠）。
   const SHOW_NON_INTERRUPT_HINTS = false
-  // !bash 命令与输出跨两条 user 记录：命令记这里，下一条 <bash-stdout> 投影时取走（消费即清空）。
-  let lastBashInput: string | null = null
   for (const msg of normalized) {
     const timestamp = tsMs(msg.timestamp)
 
@@ -577,14 +569,22 @@ export function filterConversationForDisplay(
       // UserTextMessage（<local-command-stdout> 灰字输出）。内容在顶层 content 字符串，
       // 解析为居中提示行下发；其余 system 子类型维持跳过。
       if (msg.subtype !== 'local_command') continue
-      if (!SHOW_NON_INTERRUPT_HINTS) continue // 非中断提示 web 隐藏（开关见上）
       const raw = typeof msg.content === 'string' ? msg.content : ''
       if (!raw) continue
-      const name = extractXmlTag(raw, COMMAND_NAME_TAG)
-      if (name) {
-        const args = extractXmlTag(raw, COMMAND_ARGS_TAG)?.trim()
-        pushSystemHint(args ? `${name} ${args}` : name, timestamp, msg.uuid)
+      const name = extractXmlTag(raw, COMMAND_NAME_TAG)?.trim()
+      const args = extractXmlTag(raw, COMMAND_ARGS_TAG)?.trim()
+      if (name && name.startsWith('/')) {
+        // 斜杠命令回显：不再丢弃，按纯文本用户气泡渲染「/name args」。
+        out.push({
+          role: 'user',
+          blocks: [{ kind: 'text', text: [name, args].filter(Boolean).join(' '), plain: true }],
+          timestamp,
+          ...(msg.uuid ? { uuid: msg.uuid } : {}),
+        })
+        continue
       }
+      if (!SHOW_NON_INTERRUPT_HINTS) continue // 非中断提示 web 隐藏（开关见上）
+      if (name) pushSystemHint(args ? `${name} ${args}` : name, timestamp, msg.uuid)
       const stdout = extractXmlTag(raw, LOCAL_COMMAND_STDOUT_TAG)
       if (stdout?.trim()) pushSystemHint(stdout.trim(), timestamp, msg.uuid)
       const stderr = extractXmlTag(raw, LOCAL_COMMAND_STDERR_TAG)
@@ -753,47 +753,30 @@ export function filterConversationForDisplay(
             continue
           }
         }
-        // 指令输入的 user XML echo 形态（2026-08-27 定案转居中提示行；原为静默剔除）：
-        // immediateCommand（如 /server）只走此形态；非 immediate（如 /rename）另写 system/local_command
-        // 双记录（见 system 分支），两形态互补不重复。<bash-input> = !bash 命令行。
+        // 斜杠命令/技能调用（如 /dream）：user XML echo 还原为可见用户气泡文本「/name args」，
+        // 与 CLI 的 UserCommandMessage 同观感；非 '/' 开头的 skill-format 元数据维持隐藏。
         if (db?.kind === 'text' && db.text && db.text.includes(`<${COMMAND_MESSAGE_TAG}>`)) {
-          if (SHOW_NON_INTERRUPT_HINTS) {
-            const name = extractXmlTag(db.text, COMMAND_NAME_TAG)
-            if (name) {
-              const args = extractXmlTag(db.text, COMMAND_ARGS_TAG)?.trim()
-              pushSystemHint(args ? `${name.trim()} ${args}` : name.trim(), timestamp, msg.uuid)
-            }
+          const name = extractXmlTag(db.text, COMMAND_NAME_TAG)?.trim()
+          const args = extractXmlTag(db.text, COMMAND_ARGS_TAG)?.trim()
+          if (name && name.startsWith('/')) {
+            blocks.push({ kind: 'text', text: [name, args].filter(Boolean).join(' '), plain: true })
           }
           continue
         }
         if (db?.kind === 'text' && db.text && db.text.includes(`<${BASH_INPUT_TAG}>`)) {
-          const cmd = extractXmlTag(db.text, BASH_INPUT_TAG)
-          if (cmd?.trim()) lastBashInput = cmd.trim()
           if (SHOW_NON_INTERRUPT_HINTS) {
+            const cmd = extractXmlTag(db.text, BASH_INPUT_TAG)
             if (cmd?.trim()) pushSystemHint(`$ ${cmd.trim()}`, timestamp, msg.uuid)
           }
           continue
         }
-        // !bash 执行结果（非用户发言）：CLI 落盘 `<bash-stdout>…</bash-stdout><bash-stderr>…</bash-stderr>`，
-        // 转成 role:'system' + terminal 由 web 渲染终端块；不进入回合切段/计时。
+        // !bash 执行结果（非用户发言）：仅喂模型的 CLI 落盘记录，不进 web 消息流。
         if (
           db?.kind === 'text' &&
           db.text &&
           (db.text.trimStart().startsWith(`<${BASH_STDOUT_TAG}>`) ||
             db.text.trimStart().startsWith(`<${BASH_STDERR_TAG}>`))
         ) {
-          const rawStdout = extractXmlTag(db.text, BASH_STDOUT_TAG) ?? ''
-          // 大输出被 CLI 持久化到文件时外包 <persisted-output>，取内层（文件路径 + 预览），与 CLI 展示一致
-          const stdout = extractXmlTag(rawStdout, 'persisted-output') ?? rawStdout
-          const stderr = extractXmlTag(db.text, BASH_STDERR_TAG) ?? ''
-          out.push({
-            role: 'system',
-            blocks: [{ kind: 'text', text: stdout }],
-            timestamp,
-            ...(msg.uuid ? { uuid: msg.uuid } : {}),
-            terminal: { ...(lastBashInput ? { input: lastBashInput } : {}), stdout, stderr },
-          })
-          lastBashInput = null
           continue
         }
         if (db) blocks.push(db)

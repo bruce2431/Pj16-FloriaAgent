@@ -8,6 +8,11 @@ const sessionTranscriptModule = feature('KAIROS')
   : null
 
 import { APIUserAbortError } from '@anthropic-ai/sdk'
+import {
+  advanceAutoCompactWindow,
+  getAutoCompactWindowSnapshot,
+  setEstimatedPrefill,
+} from './autoCompactWindow.js'
 import { markPostCompaction } from 'src/bootstrap/state.js'
 import { getInvokedSkillsForAgent } from '../../bootstrap/state.js'
 import type { QuerySource } from '../../constants/querySource.js'
@@ -653,6 +658,23 @@ export async function compactConversation(
       ...postCompactFileAttachments,
       ...hookMessages,
     ])
+
+    // Sliding context window: a successful compaction advances the window
+    // generation (codex auto_compact_window semantics) and persists the ids +
+    // prefill baseline on the boundary so resume can restore them.
+    if (!context.agentId) {
+      const { windowNumber, ids } = advanceAutoCompactWindow()
+      setEstimatedPrefill(truePostCompactTokenCount)
+      const compactMeta = boundaryMarker.compactMetadata as Record<
+        string,
+        unknown
+      >
+      compactMeta.windowNumber = windowNumber
+      compactMeta.windowIds = ids
+      compactMeta.prefillInputTokens =
+        getAutoCompactWindowSnapshot().prefillInputTokens
+      compactMeta.prefillSource = 'estimated'
+    }
 
     // Extract compaction API usage metrics
     const compactionUsage = getTokenUsage(summaryResponse)

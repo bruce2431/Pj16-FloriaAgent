@@ -89,6 +89,9 @@ import { useShortcutDisplay } from '../keybindings/useShortcutDisplay.js';
 import { getShortcutDisplay } from '../keybindings/shortcutFormat.js';
 import { CancelRequestHandler } from '../hooks/useCancelRequest.js';
 import { setGatewayInterruptHandle, consumeWebInterrupt } from '../bridge/gatewayInterruptHandle.js';
+import { setGatewayBtwHandle } from '../bridge/gatewayBtwHandle.js';
+import { buildSideQuestionCacheSafeParams } from '../utils/queryContext.js';
+import { runSideQuestion } from '../utils/sideQuestion.js';
 import { setGatewayQueueNudgeHandle } from '../bridge/gatewayQueueNudgeHandle.js';
 import { setTeammateProjectDirsProvider, setTeammateTranscriptReader } from '../bridge/teammateTranscriptHandle.js';
 import { setTeammateMessageSender } from '../bridge/teammateMessageHandle.js';
@@ -216,7 +219,7 @@ import { useIDEIntegration } from '../hooks/useIDEIntegration.js';
 import exit from '../commands/exit/index.js';
 import { ExitFlow } from '../components/ExitFlow.js';
 import { getCurrentWorktreeSession } from '../utils/worktree.js';
-import { popAllEditable, enqueue, type SetAppState, getCommandQueue, getCommandQueueLength, getDrainableQueuedPrompt, requestQueueNudge, clearQueueNudge, removeByFilter } from '../utils/messageQueueManager.js';
+import { popAllEditable, enqueue, type SetAppState, getCommandQueue, getCommandQueueLength, hasDrainableQueuedPrompt, requestQueueNudge, clearQueueNudge, removeByFilter } from '../utils/messageQueueManager.js';
 import { backgroundAll, hasForegroundTasks } from '../tasks/LocalShellTask/LocalShellTask.js';
 import { useCommandQueue } from '../hooks/useCommandQueue.js';
 import { SessionBackgroundHint } from '../components/SessionBackgroundHint.js';
@@ -2442,7 +2445,7 @@ export function REPL({
     setGatewayQueueNudgeHandle(() => {
       const signal = abortControllerRef.current?.signal;
       if (!signal || signal.aborted) return;
-      if (!getDrainableQueuedPrompt()) return;
+      if (!hasDrainableQueuedPrompt()) return;
       if (hasForegroundTasks(store.getState())) {
         backgroundAll(() => store.getState(), setAppState);
       }
@@ -2803,6 +2806,31 @@ export function REPL({
       contentReplacementState: contentReplacementStateRef.current
     };
   }, [commands, combinedInitialTools, mainThreadAgentDefinition, debug, initialMcpClients, ideInstallationStatus, dynamicMcpConfig, theme, allowedAgentTypes, store, setAppState, reverify, addNotification, setMessages, onChangeDynamicMcpConfig, resume, requestPrompt, disabled, customSystemPrompt, appendSystemPrompt, setConversationId]);
+
+  // 2026-12-15 web /btw 侧问：网关 btw-request（gatewayClient → gatewayBtwHandle）→ 本句柄。
+  // 与 CLI /btw 同源：getToolUseContext 现读当前上下文 → buildSideQuestionCacheSafeParams →
+  // runSideQuestion。不进主对话、不打断主循环；回答经 btw-result 回执网关等待方。
+  useEffect(() => {
+    setGatewayBtwHandle(async question => {
+      try {
+        const context = getToolUseContext(messagesRef.current, [], createAbortController(), mainLoopModel);
+        const cacheSafeParams = await buildSideQuestionCacheSafeParams(context);
+        const result = await runSideQuestion({
+          question,
+          cacheSafeParams
+        });
+        if (!result.response) return { ok: false, error: 'No response received' };
+        saveGlobalConfig(prev => ({
+          ...prev,
+          btwUseCount: prev.btwUseCount + 1
+        }));
+        return { ok: true, response: result.response };
+      } catch (e) {
+        return { ok: false, error: errorMessage(e) || 'Failed to get response' };
+      }
+    });
+    return () => setGatewayBtwHandle(null);
+  }, [getToolUseContext, mainLoopModel]);
 
   // Session backgrounding (Ctrl+B to background/foreground)
   const handleBackgroundQuery = useCallback(() => {
@@ -4427,10 +4455,13 @@ export function REPL({
       isLoading,
       onSubmitTask: handleIncomingPrompt
     });
+  }
 
-    // Loop mode: auto-tick when enabled (via /job command)
+  // Proactive tick loop: must run in external builds too (KAIROS assistant
+  // mode and --proactive both live here).
+  if (feature('PROACTIVE') || feature('KAIROS')) {
     // eslint-disable-next-line react-hooks/rules-of-hooks
-    // biome-ignore lint/correctness/useHookAtTopLevel: conditional for dead code elimination in external builds
+    // biome-ignore lint/correctness/useHookAtTopLevel: feature() is a compile-time constant
     useProactive?.({
       // Suppress ticks while an initial message is pending — the initial
       // message will be processed asynchronously and a premature tick would

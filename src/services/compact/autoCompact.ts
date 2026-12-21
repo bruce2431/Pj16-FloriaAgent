@@ -22,6 +22,10 @@ import {
   ERROR_MESSAGE_USER_ABORT,
   type RecompactionInfo,
 } from './compact.js'
+import {
+  getAutoCompactTokenLimitScope,
+  getContextWindowTokenStatus,
+} from './autoCompactWindow.js'
 import { runPostCompactCleanup } from './postCompactCleanup.js'
 import { trySessionMemoryCompaction } from './sessionMemoryCompact.js'
 
@@ -226,16 +230,22 @@ export async function shouldAutoCompact(
   const threshold = getAutoCompactThreshold(model)
   const effectiveWindow = getEffectiveContextWindowSize(model)
 
+  // Sliding-window budget (ported from codex context_window.rs): scope is
+  // either the whole active context or only growth since the window prefill
+  // baseline; reaching the model's full window is always a hard trigger.
+  const scope = getAutoCompactTokenLimitScope()
+  const status = getContextWindowTokenStatus({
+    activeContextTokens: tokenCount,
+    autoCompactScopeLimit: threshold,
+    fullContextWindowLimit: effectiveWindow,
+    scope,
+  })
+
   logForDebugging(
-    `autocompact: tokens=${tokenCount} threshold=${threshold} effectiveWindow=${effectiveWindow}${snipTokensFreed > 0 ? ` snipFreed=${snipTokensFreed}` : ''}`,
+    `autocompact: tokens=${tokenCount} scope=${scope} scopeTokens=${status.autoCompactScopeTokens} threshold=${threshold} effectiveWindow=${effectiveWindow}${snipTokensFreed > 0 ? ` snipFreed=${snipTokensFreed}` : ''}`,
   )
 
-  const { isAboveAutoCompactThreshold } = calculateTokenWarningState(
-    tokenCount,
-    model,
-  )
-
-  return isAboveAutoCompactThreshold
+  return status.tokenLimitReached || status.fullContextWindowLimitReached
 }
 
 export async function autoCompactIfNeeded(

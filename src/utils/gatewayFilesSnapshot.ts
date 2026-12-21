@@ -13,6 +13,7 @@ import { getSessionId } from '../bootstrap/state.js'
 import { SEND_USER_FILE_TOOL_NAME } from '../tools/SendUserFileTool/prompt.js'
 import type { Message } from '../types/message.js'
 import { getCwd } from './cwd.js'
+import { getPortableRoot } from './envUtils.js'
 import { filterConversationForDisplay } from './conversationDisplay.js'
 import { getSessionFileCacheDir } from './fileCache.js'
 import type { FileStateCache } from './fileStateCache.js'
@@ -131,7 +132,48 @@ export function teammateProjectSubagentsDirs(
     seen.add(root)
     dirs.push(join(getProjectDir(root), sessionId, 'subagents'))
   }
+  // Agent cwd 覆盖：同一会话 id 的子代理转录落在目标根的 .claude/projects/<sid>/subagents
+  // （工作区根本身或任一项目根），不限于主会话 cwd 与组员名册。目录清单按 sid 缓存，避免每次快照全量 readdir。
+  try {
+    const key = `${getPortableRoot()}|${sessionId}`
+    const hit = crossCwdSubagentDirCache.get(key)
+    const crossDirs = hit && Date.now() - hit.at < CROSS_CWD_DIR_TTL_MS
+      ? hit.dirs
+      : scanCrossCwdSubagentDirs(sessionId)
+    const dirKeys = new Set(dirs.map((d) => resolve(d)))
+    for (const dir of crossDirs) {
+      const k = resolve(dir)
+      if (dirKeys.has(k)) continue
+      dirKeys.add(k)
+      dirs.push(dir)
+    }
+  } catch {
+    /* 便携根不可得：保持既有目录 */
+  }
   return dirs
+}
+
+const CROSS_CWD_DIR_TTL_MS = 15_000
+const crossCwdSubagentDirCache = new Map<string, { at: number; dirs: string[] }>()
+
+function scanCrossCwdSubagentDirs(sessionId: string): string[] {
+  const out: string[] = []
+  try {
+    const portable = getPortableRoot()
+    const candidates = [join(portable, '.claude', 'projects', sessionId, 'subagents')]
+    for (const ent of readdirSync(portable, { withFileTypes: true })) {
+      if (!ent.isDirectory() || ent.name.startsWith('.')) continue
+      candidates.push(join(portable, ent.name, '.claude', 'projects', sessionId, 'subagents'))
+    }
+    for (const dir of candidates) {
+      if (existsSync(dir)) out.push(dir)
+    }
+    const key = `${portable}|${sessionId}`
+    crossCwdSubagentDirCache.set(key, { at: Date.now(), dirs: out })
+  } catch {
+    /* 便携根不可得：空清单 */
+  }
+  return out
 }
 
 /** 递归列出 subagents/** 下的 *.jsonl（workflow 子代理在更深层）。 */

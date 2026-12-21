@@ -1330,26 +1330,40 @@ export function checkWritePermissionForTool<Input extends AnyObject>(
 
   // 1.6. Check for .claude/** allow rules BEFORE safety checks
   // This allows session-level permissions to bypass the safety blocks for .claude/
-  // We only allow this for session-level rules to prevent users from accidentally
-  // permanently granting broad access to their .claude/ folder.
+  // We only allow broad .claude/** rules for session-level permissions to prevent
+  // users from accidentally permanently granting broad access to their .claude/
+  // folder. Narrow skill-scoped rules (/ .claude/skills/<name>/** or
+  // ~/.claude/skills/<name>/**) are honored from any source so "always allow"
+  // persisted to settings keeps working, and a skill turn whose frontmatter
+  // grants Edit/Write (alwaysAllowRules.command) can edit the skill directory
+  // without exposing settings.json or hooks/.
   //
-  // matchingRuleForInput returns the first match across all sources. If the user
-  // also has a broader Edit(.claude) rule in userSettings (e.g. from sandbox
-  // write-allow conversion), that rule would be found first and its source check
-  // below would fail. Scope the search to session-only rules so the dialog's
-  // "allow Claude to edit its own settings for this session" option actually works.
-  const claudeFolderAllowRule = matchingRuleForInput(
-    path,
-    {
-      ...toolPermissionContext,
-      alwaysAllowRules: {
-        session: toolPermissionContext.alwaysAllowRules.session ?? [],
+  // matchingRuleForInput returns the first match across all sources, so check
+  // each source in isolation — a broader rule from one source must not shadow
+  // an eligible rule from another.
+  const allowRuleSources = [
+    'session',
+    'command',
+    'cliArg',
+    'localSettings',
+    'projectSettings',
+    'userSettings',
+    'flagSettings',
+    'policySettings',
+  ] as const
+  for (const source of allowRuleSources) {
+    const sourceRules = toolPermissionContext.alwaysAllowRules[source]
+    if (!sourceRules || sourceRules.length === 0) continue
+    const claudeFolderAllowRule = matchingRuleForInput(
+      path,
+      {
+        ...toolPermissionContext,
+        alwaysAllowRules: { [source]: sourceRules },
       },
-    },
-    'edit',
-    'allow',
-  )
-  if (claudeFolderAllowRule) {
+      'edit',
+      'allow',
+    )
+    if (!claudeFolderAllowRule) continue
     // Check if this rule is scoped under .claude/ (project or global).
     // Accepts both the broad patterns ('/.claude/**', '~/.claude/**') and
     // narrowed ones like '/.claude/skills/my-skill/**' so users can grant
@@ -1358,15 +1372,24 @@ export function checkWritePermissionForTool<Input extends AnyObject>(
     // this is an additional scope check. Reject '..' to prevent a rule like
     // '/.claude/../**' from leaking this bypass outside .claude/.
     const ruleContent = claudeFolderAllowRule.ruleValue.ruleContent
-    if (
-      ruleContent &&
+    const underClaudeFolder =
+      ruleContent !== undefined &&
       (ruleContent.startsWith(CLAUDE_FOLDER_PERMISSION_PATTERN.slice(0, -2)) ||
         ruleContent.startsWith(
           GLOBAL_CLAUDE_FOLDER_PERMISSION_PATTERN.slice(0, -2),
         )) &&
       !ruleContent.includes('..') &&
       ruleContent.endsWith('/**')
-    ) {
+    const underSkillFolder =
+      underClaudeFolder &&
+      ruleContent !== undefined &&
+      (ruleContent.startsWith('/.claude/skills/') ||
+        ruleContent.startsWith('~/.claude/skills/'))
+    const allowed =
+      (source === 'session' && underClaudeFolder) ||
+      (source !== 'session' && underSkillFolder) ||
+      (source === 'command' && getClaudeSkillScope(path) !== null)
+    if (allowed) {
       return {
         behavior: 'allow',
         updatedInput: input,

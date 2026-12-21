@@ -1,4 +1,4 @@
-import { chmodSync, existsSync, mkdirSync } from 'fs'
+import { chmodSync, existsSync, mkdirSync, readdirSync, renameSync } from 'fs'
 import { dirname, join, resolve } from 'path'
 import { fileURLToPath } from 'url'
 
@@ -137,6 +137,10 @@ for (let i = 0; i < args.length; i += 1) {
     explicitFeatures.add(f)
   }
 }
+// 显式启用 KAIROS 时一并编入 AGENT_TRIGGERS：常驻助手模式的 durable 定时任务
+// （catch-up/morning-checkin/dream）依赖 cron 调度器与 Cron* 工具；AGENT_TRIGGERS
+// 自身仍可独立启用，产物命名不受影响（只看 explicitFeatures）。
+if (featureSet.has('KAIROS')) featureSet.add('AGENT_TRIGGERS')
 const features = [...featureSet]
 
 // 2026-08-25 用户定案：dev 构建（build:dev / build:dev:gateway）产物直接输出到项目根
@@ -145,16 +149,28 @@ const features = [...featureSet]
 const SCRIPT_DIR = dirname(fileURLToPath(import.meta.url)) // <项目根>/Floria/scripts
 const PROJECT_ROOT = resolve(SCRIPT_DIR, '..', '..') // <项目根>
 
+// 便携配置根（工作区全局根）：按 `.claude/.claude-portable` 标记逐级上溯定位
+function findPortableRoot(start: string): string {
+  let d = start
+  while (true) {
+    if (existsSync(join(d, '.claude', '.claude-portable'))) return d
+    const up = dirname(d)
+    if (up === d) return dirname(start)
+    d = up
+  }
+}
+const PORTABLE_ROOT = findPortableRoot(PROJECT_ROOT)
+
 // 产物命名 = <前缀>-<YYYYMMDDHHMMSS>[-<显式 feature 代号>]，Windows 输出 .exe；
 // 时间戳保证不同构建不覆盖，显式 --feature 代号在时间戳后追加（多个用 + 连接）
-// compile（正式发布）仍输出 ./dist/，dev 构建直出项目根
+// compile（正式发布）仍输出 ./dist/，dev/普通构建直出工作区全局根
 const baseOutfile = compile
   ? dev
     ? './dist/cli-dev'
     : './dist/cli'
   : dev
-    ? join(PROJECT_ROOT, 'cli-dev')
-    : join(PROJECT_ROOT, 'cli')
+    ? join(PORTABLE_ROOT, 'cli-dev')
+    : join(PORTABLE_ROOT, 'cli')
 const buildTimestamp = getBuildTimestamp()
 const outfile =
   explicitFeatures.size > 0
@@ -379,6 +395,37 @@ if (existsSync(builtPath)) {
   }
 }
 
+// 全局根按命名族（前缀 + feature 后缀）各保留最新 2 份构建；更旧的移入全局 .trash。
+// Windows 正在运行的 exe 不能删但同卷可改名移走；改名失败留给下次构建重试。
+function pruneGlobalExes(keep: number): void {
+  const families = new Map<string, { name: string; ts: string }[]>()
+  for (const name of readdirSync(PORTABLE_ROOT)) {
+    const m = /^(cli-dev|cli)-(\d{14})(?:-(.+))?\.exe$/i.exec(name)
+    if (!m) continue
+    const key = `${m[1]!.toLowerCase()}${m[3] ? `-${m[3]}` : ''}`
+    const list = families.get(key) ?? []
+    list.push({ name, ts: m[2]! })
+    families.set(key, list)
+  }
+  for (const list of families.values()) {
+    list.sort((a, b) => b.ts.localeCompare(a.ts))
+    for (const old of list.slice(keep)) {
+      const trashDir = join(PORTABLE_ROOT, '.trash')
+      try {
+        mkdirSync(trashDir, { recursive: true })
+        renameSync(join(PORTABLE_ROOT, old.name), join(trashDir, old.name))
+        console.log(`[build] 全局根裁剪：${old.name} → .trash`)
+      } catch (e) {
+        console.warn(`[build] 全局根裁剪跳过 ${old.name}（改名失败，下次重试）：${(e as Error).message}`)
+      }
+    }
+  }
+}
+
+if (!compile && existsSync(builtPath)) {
+  pruneGlobalExes(2)
+}
+
 // dev 构建即部署：8124 上运行的若是别的 exe，构建完直接换成本次产物。
 // 杀/起必须交给唯一重启模板（同进程零间隙，防旧会话 60s 节流抢先拉起旧网关）。
 // 只对 --dev 生效；--compile 发布产物不碰现网。
@@ -404,12 +451,12 @@ if (dev && existsSync(builtPath)) {
   const holder = portHolderName(8124)
   const newName = builtPath.replace(/\\/g, '/').split('/').pop()!
   if (holder && holder !== newName) {
-    const nextRoot = resolve(process.cwd(), '..')
+    const nextRoot = PROJECT_ROOT
     const restart = join(nextRoot, '.claude', 'neturon', 'neurons', 'Neuron-Pj16', 'l3.raw', 'files', '20261006192000-restart-gateway.ts')
     if (existsSync(restart)) {
       console.log(`[build] 8124 由 ${holder} 持有 → 重启网关为 ${newName}`)
       const r = Bun.spawnSync({
-        cmd: [BUN_BIN, restart, newName],
+        cmd: [BUN_BIN, restart, builtPath],
         cwd: nextRoot,
         stdout: 'inherit',
         stderr: 'inherit',

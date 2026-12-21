@@ -98,6 +98,7 @@ export function filterForBriefTool<T extends {
   isMeta?: boolean;
   isApiErrorMessage?: boolean;
   message?: {
+    stop_reason?: string | null;
     content: Array<{
       type: string;
       name?: string;
@@ -112,10 +113,41 @@ export function filterForBriefTool<T extends {
   };
 }>(messages: T[], briefToolNames: string[]): T[] {
   const nameSet = new Set(briefToolNames);
+  // 预扫：按回合记录「是否调用过 Brief」。回合边界 = 非 meta 用户输入 / 人发 queued_command /
+  // 一条 end_turn 回复之后（KAIROS 常驻会话由 tick 起回合、用户消息经 queued_command 注入，
+  // 不按此切分会把后续回合误判为同一回合）。
+  const turnOf: number[] = [];
+  const turnsWithBrief = new Set<number>();
+  const replyEndTurns = new Set<number>();
+  let turn = 0;
+  const isHumanAttachment = (msg: T): boolean => {
+    const att = msg.attachment;
+    return msg.type === 'attachment' && att?.type === 'queued_command' && att.commandMode === 'prompt' && !att.isMeta && att.origin === undefined;
+  };
+  for (let i = 0; i < messages.length; i++) {
+    const msg = messages[i]!;
+    const block = msg.message?.content[0];
+    if (isHumanAttachment(msg) || (msg.type === 'user' && block?.type !== 'tool_result' && !msg.isMeta)) {
+      turn++;
+      turnOf[i] = turn;
+      continue;
+    }
+    turnOf[i] = turn;
+    if (msg.type === 'assistant') {
+      if (block?.type === 'tool_use' && block.name && nameSet.has(block.name)) {
+        turnsWithBrief.add(turn);
+      } else if (block?.type === 'text' && (msg.message?.stop_reason === 'end_turn' || msg.message?.stop_reason === 'stop_sequence')) {
+        // 回复收尾：若本回合未调用 Brief，回落显示这条收尾文本（否则忘记调 Brief 时 CLI 一片空白）；
+        // 回合在此结束，后续 tick 回合另起编号。
+        if (!turnsWithBrief.has(turn)) replyEndTurns.add(i);
+        turn++;
+      }
+    }
+  }
   // tool_use always precedes its tool_result in the array, so we can collect
   // IDs and match against them in a single pass.
   const briefToolUseIDs = new Set<string>();
-  return messages.filter(msg => {
+  return messages.filter((msg, idx) => {
     // System messages (attach confirmation, remote errors, compact boundaries)
     // must stay visible — dropping them leaves the viewer with no feedback.
     // Exception: api_metrics is per-turn debug noise (TTFT, config writes,
@@ -136,6 +168,8 @@ export function filterForBriefTool<T extends {
         }
         return true;
       }
+      // 本回合未调 Brief 的收尾纯文本回复：回落显示
+      if (replyEndTurns.has(idx)) return true;
       return false;
     }
     if (msg.type === 'user') {

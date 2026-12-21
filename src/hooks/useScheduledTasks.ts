@@ -9,7 +9,7 @@ import { isKairosCronEnabled } from '../tools/ScheduleCronTool/prompt.js'
 import type { Message } from '../types/message.js'
 import { getCronJitterConfig } from '../utils/cronJitterConfig.js'
 import { createCronScheduler } from '../utils/cronScheduler.js'
-import { removeCronTasks } from '../utils/cronTasks.js'
+import { formatScheduledTaskPrompt, removeCronTasks } from '../utils/cronTasks.js'
 import { logForDebugging } from '../utils/debug.js'
 import { enqueuePendingNotification } from '../utils/messageQueueManager.js'
 import { createScheduledTaskFireMessage } from '../utils/messages.js'
@@ -88,7 +88,7 @@ export function useScheduledTasks({
       // handles team-lead durable crons.
       onFire: enqueueForLead,
       // Normal fires receive the full CronTask so we can route by agentId.
-      onFireTask: task => {
+      onFireTask: (task, occurrenceAtMs) => {
         if (task.agentId) {
           const teammate = findTeammateTaskByAgentId(
             task.agentId,
@@ -111,7 +111,7 @@ export function useScheduledTasks({
           `Running scheduled task (${formatCronFireTime(new Date())})`,
         )
         setMessages(prev => [...prev, msg])
-        enqueueForLead(task.prompt)
+        enqueueForLead(formatScheduledTaskPrompt(task, occurrenceAtMs))
       },
       isLoading: () => isLoadingRef.current,
       assistantMode,

@@ -29,7 +29,7 @@ const PIECES: { file: string; part: number }[] = [
   // （util 的 isTouch 消费方、recent 的 body.touch、auth/gateway 的 deviceHint、各浮层 viewportBottom）。
   { file: 'core/device.js', part: 1 },
   // 弹窗层唯一挂载点（2026-12-10 用户定案）：全部浮动弹层经 popLayer() 挂 #pop-layer（次高层 z200），
-  // 中央弹窗走 z≥1000。零依赖，须先于全部弹层消费方（commands / hero-bar / recent / quote 等）。
+  // 中央弹窗走 z≥1000。零依赖，须先于全部弹层消费方（commands / recent / quote 等）。
   { file: 'core/pop-layer.js', part: 1 },
   // 元素/状态（engine/state.js）与持久化（core/storage.js）、工具（core/util.js）在产物中交错：
   // 三件自原 IIFE 的不同区段切出（util 的 `function toast` 在原版位于 markdown 之后），须保原物理序。
@@ -104,9 +104,7 @@ const PIECES: { file: string; part: number }[] = [
   // 评论数据层与选区浮层（原文标记与 inputbar/quote.js 共用；主区不再有评论面板）。
   { file: 'feature/comment/comment-data.js', part: 1 },
   { file: 'feature/comment/comment-composer.js', part: 1 },
-  // 项目选择器（2026-11-06）：work 侧栏 #wk-proj-pop 与底栏 #proj-pop 共用的唯一实现；
-  // 数据源 = state.projects（后端 findProjects），消费方 commands.js / work-files.js 均在其后。
-  { file: 'feature/project-picker/project-picker.js', part: 1 },
+  // 项目选择器改由液态玻璃 Select 承担（window.FloriaGlassMenus.mountProjectSelect，见 commands.js）。
   // work 视图项目槽缺省（WORK_SLOT_DEF，2026-10-10 自 engine/state.js 下移为 work 领域值）：须在 work 侧栏
   // 各件之前（work-mount.js 的 initWork 调 loadWork(WORK_SLOT_DEF)、work-context.js 的 loadWorkSlot 同用）。
   { file: 'sidebar/work-state.js', part: 1 },
@@ -187,6 +185,8 @@ const PIECES: { file: string; part: number }[] = [
   { file: 'inputbar/toolbar/entries.js', part: 1 },
   { file: 'inputbar/model-select.js', part: 2 },
   { file: 'inputbar/commands.js', part: 3 },
+  // 权限模式座（与模型选择器同套件）：须在 commands/model-select 初始化之后（顶层 renderPermSeat）。
+  { file: 'inputbar/permission-select.js', part: 1 },
   { file: 'engine/gateway.js', part: 2 },
   { file: 'chat/stage.js', part: 1 },
   // 原 chat/messages.js 段2（暂存补投/排队主张）纯搬迁为独立模块。
@@ -210,9 +210,6 @@ const PIECES: { file: string; part: number }[] = [
   // 均须排在启动序列之前。
   { file: 'inputbar/quote.js', part: 1 },
   { file: 'chat/turn-rail.js', part: 1 },
-  // 新建会话下栏（2026-12-05）：项目/文件/插件三入口弹层；只依赖 state/util/mgr-data 与
-  // feature/project-picker 同口径数据（state.projects），initHeroBar 由启动序列调用。
-  { file: 'inputbar/hero-bar.js', part: 1 },
   // 启动序列（入口第二段）恒居末：异步引导链最后执行。
   { file: '__app__', part: 2 },
 ]

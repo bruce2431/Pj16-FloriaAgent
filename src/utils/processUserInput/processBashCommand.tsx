@@ -13,6 +13,7 @@ import { resolveDefaultShell } from '../shell/resolveDefaultShell.js';
 import { isPowerShellToolEnabled } from '../shell/shellToolUtils.js';
 import { processToolResultBlock } from '../toolResultStorage.js';
 import { escapeXml } from '../xml.js';
+import { reportCliBashStart, reportCliBashEnd } from '../../bridge/gatewayTerminalReport.js';
 import type { ProcessUserInputContext } from './processUserInput.js';
 export async function processBashCommand(inputString: string, precedingInputBlocks: ContentBlockParam[], attachmentMessages: AttachmentMessage[], context: ProcessUserInputContext, setToolJSX: SetToolJSXFn): Promise<{
   messages: (UserMessage | AttachmentMessage | SystemMessage)[];
@@ -42,6 +43,8 @@ export async function processBashCommand(inputString: string, precedingInputBloc
     jsx: <BashModeProgress input={inputString} progress={null} verbose={context.options.verbose} />,
     shouldHidePromptInput: false
   });
+  // web 侧栏终端标签页展示：启动即上报 running，完成后上报输出（不依赖此上报成功）。
+  const reportStart = reportCliBashStart(inputString);
   try {
     const bashModeContext: ProcessUserInputContext = {
       ...context,
@@ -104,6 +107,13 @@ export async function processBashCommand(inputString: string, precedingInputBloc
     // tags into &lt;persisted-output&gt;, breaking the model's parse and
     // UserBashOutputMessage's extractTag. Escape the raw fallback only.
     const stdout = typeof mapped.content === 'string' ? mapped.content : escapeXml(data.stdout);
+    reportCliBashEnd({
+      requestId: await reportStart,
+      command: inputString,
+      stdout: data.stdout,
+      stderr,
+      interrupted: data.interrupted === true
+    });
     return {
       messages: [createSyntheticUserCaveatMessage(), userMessage, ...attachmentMessages, createUserMessage({
         content: `<bash-stdout>${stdout}</bash-stdout><bash-stderr>${escapeXml(stderr)}</bash-stderr>`
@@ -113,6 +123,13 @@ export async function processBashCommand(inputString: string, precedingInputBloc
   } catch (e) {
     if (e instanceof ShellError) {
       if (e.interrupted) {
+        reportCliBashEnd({
+          requestId: await reportStart,
+          command: inputString,
+          stdout: e.stdout,
+          stderr: e.stderr,
+          interrupted: true
+        });
         return {
           messages: [createSyntheticUserCaveatMessage(), userMessage, createUserInterruptionMessage({
             toolUse: false
@@ -120,6 +137,13 @@ export async function processBashCommand(inputString: string, precedingInputBloc
           shouldQuery: false
         };
       }
+      reportCliBashEnd({
+        requestId: await reportStart,
+        command: inputString,
+        stdout: e.stdout,
+        stderr: e.stderr,
+        exitCode: e.code
+      });
       return {
         messages: [createSyntheticUserCaveatMessage(), userMessage, ...attachmentMessages, createUserMessage({
           content: `<bash-stdout>${escapeXml(e.stdout)}</bash-stdout><bash-stderr>${escapeXml(e.stderr)}</bash-stderr>`
@@ -127,6 +151,13 @@ export async function processBashCommand(inputString: string, precedingInputBloc
         shouldQuery: false
       };
     }
+    reportCliBashEnd({
+      requestId: await reportStart,
+      command: inputString,
+      stdout: '',
+      stderr: `Command failed: ${errorMessage(e)}`,
+      exitCode: 1
+    });
     return {
       messages: [createSyntheticUserCaveatMessage(), userMessage, ...attachmentMessages, createUserMessage({
         content: `<bash-stderr>Command failed: ${escapeXml(errorMessage(e))}</bash-stderr>`

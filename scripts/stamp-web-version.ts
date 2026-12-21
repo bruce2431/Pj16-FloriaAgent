@@ -8,6 +8,9 @@ const hashInputs = [
   `${root}/src/web/public/app.js`,
   `${root}/src/web/public/styles.css`,
   `${root}/src/web/public/browser/floria-side-browser.iife.js`,
+  `${root}/src/web/public/browser/floria-glass-dialog.iife.js`,
+  `${root}/src/web/public/browser/floria-glass-menus.iife.js`,
+  `${root}/src/web/public/browser/floria-sidebar-browser.css`,
 ]
 
 const hasher = new Bun.CryptoHasher('sha1')
@@ -27,7 +30,11 @@ const vIndex = Number((/\/app\.js\?v=(\d+)/.exec(indexText) || [])[1] || 0)
 const vSw = Number((/floria-v(\d+)/.exec(swText) || [])[1] || 0)
 const next = Math.max(vIndex, vSw) + 1
 
-const nextIndex = indexText.replace(/\/app\.js\?v=\d+/, `/app.js?v=${next}`)
+const nextIndex = indexText
+  .replace(/\/app\.js\?v=\d+/, `/app.js?v=${next}`)
+  .replace(/\/browser\/floria-glass-dialog\.iife\.js\?v=\d+/, `/browser/floria-glass-dialog.iife.js?v=${next}`)
+  .replace(/\/browser\/floria-glass-menus\.iife\.js\?v=\d+/, `/browser/floria-glass-menus.iife.js?v=${next}`)
+  .replace(/\/browser\/floria-sidebar-browser\.css\?v=\d+/, `/browser/floria-sidebar-browser.css?v=${next}`)
 let nextSw = swText
   .replace(/const CACHE = 'floria-v\d+'/, `const CACHE = 'floria-v${next}'`)
   .replace(/const FORCE_RELOAD_ONCE = 'floria-v\d+'/, `const FORCE_RELOAD_ONCE = 'floria-v${next}'`)

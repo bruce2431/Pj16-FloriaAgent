@@ -12,7 +12,7 @@
  * 仿 replBridgeHandle.ts 的「模块级全局 + set/get」模式，供 React 树外代码调用。
  */
 
-export type ControlOverrideKind = 'model' | 'effort' | 'rename'
+export type ControlOverrideKind = 'model' | 'effort' | 'rename' | 'permission-mode'
 
 type ControlOverrideHandler = (
   kind: ControlOverrideKind,

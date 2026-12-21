@@ -456,3 +456,25 @@ export function findMissedTasks(tasks: CronTask[], nowMs: number): CronTask[] {
     return next !== null && next < nowMs
   })
 }
+
+/**
+ * Model-facing framing for a due task (mirrors dsh's schedule reminder
+ * framing): state the origin, then the task identity, occurrence time, and
+ * its instruction as JSON-escaped fields.
+ *
+ * Slash-command prompts are returned verbatim so the command dispatcher still
+ * recognizes them (e.g. a nightly `/dream` task).
+ */
+export function formatScheduledTaskPrompt(
+  task: Pick<CronTask, 'id' | 'prompt'>,
+  occurrenceAtMs: number,
+): string {
+  if (task.prompt.trimStart().startsWith('/')) return task.prompt
+  return [
+    '[SCHEDULE REMINDER]',
+    'This is a scheduled message from the user',
+    `schedule_id_json: ${JSON.stringify(task.id)}`,
+    `occurrence_at: ${new Date(occurrenceAtMs).toISOString()}`,
+    `reminder_prompt_json: ${JSON.stringify(task.prompt)}`,
+  ].join('\n')
+}

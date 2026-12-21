@@ -1082,6 +1082,14 @@ async function run(): Promise<CommanderCommand> {
           };
           opts.brief = true;
           setKairosActive(true);
+          // Permanent built-in cron tasks (catch-up / morning-checkin / dream).
+          // Skipped when scheduled_tasks.json already exists.
+          await assistantModule.installAssistantCronTasks();
+          // KAIROS assistant is always-on: activate the proactive tick loop so
+          // the session keeps working between user turns (SleepTool + useProactive).
+          maybeActivateProactive({
+            proactive: true
+          });
           // Pre-seed an in-process team so Agent(name: "foo") spawns
           // teammates without TeamCreate. Must run BEFORE setup() captures
           // the teammateMode snapshot (initializeAssistantTeam calls

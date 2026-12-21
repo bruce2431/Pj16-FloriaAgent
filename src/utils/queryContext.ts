@@ -19,7 +19,11 @@ import type { AgentDefinition } from '../tools/AgentTool/loadAgentsDir.js'
 import type { Message } from '../types/message.js'
 import { createAbortController } from './abortController.js'
 import type { FileStateCache } from './fileStateCache.js'
-import type { CacheSafeParams } from './forkedAgent.js'
+import {
+  type CacheSafeParams,
+  getLastCacheSafeParams,
+} from './forkedAgent.js'
+import { getMessagesAfterCompactBoundary } from './messages.js'
 import { getMainLoopModel } from './model/model.js'
 import { asSystemPrompt } from './systemPromptType.js'
 import {
@@ -71,6 +75,52 @@ export async function fetchSystemPromptParts({
     customSystemPrompt !== undefined ? Promise.resolve({}) : getSystemContext(),
   ])
   return { defaultSystemPrompt, userContext, systemContext }
+}
+
+/**
+ * Build CacheSafeParams for a side question fork (/btw, web btw route).
+ *
+ * Prefers getLastCacheSafeParams — the exact systemPrompt/userContext/systemContext
+ * bytes the main thread sent on its last request (captured in stopHooks), so the
+ * fork shares the prompt cache. Falls back to rebuilding from scratch before the
+ * first turn completes.
+ */
+export async function buildSideQuestionCacheSafeParams(
+  context: import('./processUserInput/processUserInput.js').ProcessUserInputContext,
+): Promise<CacheSafeParams> {
+  const last = context.messages.at(-1)
+  const forkContextMessages = getMessagesAfterCompactBoundary(
+    last?.type === 'assistant' && last.message.stop_reason === null
+      ? context.messages.slice(0, -1)
+      : context.messages,
+  )
+  const saved = getLastCacheSafeParams()
+  if (saved) {
+    return {
+      systemPrompt: saved.systemPrompt,
+      userContext: saved.userContext,
+      systemContext: saved.systemContext,
+      toolUseContext: context,
+      forkContextMessages,
+    }
+  }
+  const [rawSystemPrompt, userContext, systemContext] = await Promise.all([
+    getSystemPrompt(
+      context.options.tools,
+      context.options.mainLoopModel,
+      [],
+      context.options.mcpClients,
+    ),
+    getUserContext(),
+    getSystemContext(),
+  ])
+  return {
+    systemPrompt: asSystemPrompt(rawSystemPrompt),
+    userContext,
+    systemContext,
+    toolUseContext: context,
+    forkContextMessages,
+  }
 }
 
 /**

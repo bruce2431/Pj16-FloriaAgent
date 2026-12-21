@@ -11,6 +11,7 @@ import {
   type AutoCompactTrackingState,
 } from './services/compact/autoCompact.js'
 import { buildPostCompactMessages } from './services/compact/compact.js'
+import { ensureServerObservedPrefillFromUsage } from './services/compact/autoCompactWindow.js'
 /* eslint-disable @typescript-eslint/no-require-imports */
 const reactiveCompact = feature('REACTIVE_COMPACT')
   ? (require('./services/compact/reactiveCompact.js') as typeof import('./services/compact/reactiveCompact.js'))
@@ -1093,6 +1094,16 @@ async function* queryLoop(
 
     // Execute post-sampling hooks after model response is complete
     if (assistantMessages.length > 0) {
+      // Sliding-window baseline: the first server usage sample in a window
+      // records its request-input prefill tokens (codex context_window.rs).
+      if (!toolUseContext.agentId) {
+        const usage = (
+          assistantMessages.at(-1)?.message as
+            | { usage?: { input_tokens?: number | null } }
+            | undefined
+        )?.usage
+        ensureServerObservedPrefillFromUsage(usage)
+      }
       void executePostSamplingHooks(
         [...messagesForQuery, ...assistantMessages],
         systemPrompt,

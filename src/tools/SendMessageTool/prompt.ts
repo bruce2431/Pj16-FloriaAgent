@@ -16,7 +16,7 @@ Use \`ListPeers\` to discover sessions, then send by sid:
 {"new_session": true, "project": "<project label>", "title": "<session title>", "message": "first task for the new session"}
 \`\`\`
 
-\`new_session\` spawns a brand-new session in \`project\` with required \`title\` (optional \`model\`) and delivers \`message\` as its first prompt; the result carries the new sid. Omit \`to\` in that form. Cross-session messages must be plain text. An incoming message is wrapped as \`<session-message from="会话：<title>" sid="<sid>">body</session-message>\`; the \`from\` attribute only carries the sender title. **To reply, copy that \`sid\` attribute as your \`to\`.**`
+\`new_session\` spawns a brand-new session in \`project\` with required \`title\` (optional \`model\`) and delivers \`message\` as its first prompt; the result carries the new sid. Omit \`to\` in that form. **Don't send to offline sessions (state missing/离线) — use \`new_session\`.** Prefer \`new_session\`; reuse a live sid only to continue its own work. Cross-session messages must be plain text. An incoming message is wrapped as \`<session-message from="会话：<title>" sid="<sid>">body</session-message>\`; the \`from\` attribute only carries the sender title. **To reply, copy that \`sid\` attribute as your \`to\`.**`
     : ''
   const udsRow = feature('UDS_INBOX')
     ? `\n| \`"uds:/path/to.sock"\` | Local Floria session's socket (same machine; use \`ListPeers\`) |

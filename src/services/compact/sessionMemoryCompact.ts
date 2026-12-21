@@ -3,6 +3,11 @@
  */
 
 import type { AgentId } from '../../types/ids.js'
+import {
+  advanceAutoCompactWindow,
+  getAutoCompactWindowSnapshot,
+  setEstimatedPrefill,
+} from './autoCompactWindow.js'
 import type { HookResultMessage, Message } from '../../types/message.js'
 import { logForDebugging } from '../../utils/debug.js'
 import { isEnvTruthy } from '../../utils/envUtils.js'
@@ -483,13 +488,31 @@ function createCompactionResultFromSessionMemory(
 
   const planAttachment = createPlanAttachmentIfNeeded(agentId)
   const attachments = planAttachment ? [planAttachment] : []
+  const finalBoundary = annotateBoundaryWithPreservedSegment(
+    boundaryMarker,
+    summaryMessages[summaryMessages.length - 1]!.uuid,
+    messagesToKeep,
+  )
+  const postCompactEstimate = estimateMessageTokens(summaryMessages)
+
+  // Sliding context window: advance the window generation on compaction
+  // (codex auto_compact_window semantics) and persist it on the boundary.
+  if (!agentId) {
+    const { windowNumber, ids } = advanceAutoCompactWindow()
+    setEstimatedPrefill(postCompactEstimate)
+    const compactMeta = finalBoundary.compactMetadata as Record<
+      string,
+      unknown
+    >
+    compactMeta.windowNumber = windowNumber
+    compactMeta.windowIds = ids
+    compactMeta.prefillInputTokens =
+      getAutoCompactWindowSnapshot().prefillInputTokens
+    compactMeta.prefillSource = 'estimated'
+  }
 
   return {
-    boundaryMarker: annotateBoundaryWithPreservedSegment(
-      boundaryMarker,
-      summaryMessages[summaryMessages.length - 1]!.uuid,
-      messagesToKeep,
-    ),
+    boundaryMarker: finalBoundary,
     summaryMessages,
     attachments,
     hookResults,
@@ -497,8 +520,8 @@ function createCompactionResultFromSessionMemory(
     preCompactTokenCount,
     // SM-compact has no compact-API-call, so postCompactTokenCount (kept for
     // event continuity) and truePostCompactTokenCount converge to the same value.
-    postCompactTokenCount: estimateMessageTokens(summaryMessages),
-    truePostCompactTokenCount: estimateMessageTokens(summaryMessages),
+    postCompactTokenCount: postCompactEstimate,
+    truePostCompactTokenCount: postCompactEstimate,
   }
 }
 

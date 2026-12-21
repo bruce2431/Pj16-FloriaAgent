@@ -15,12 +15,13 @@ import type { RemoteAgentTaskState } from '../../tasks/RemoteAgentTask/RemoteAge
 import type { TaskState } from '../../tasks/types.js';
 import { AbortError } from '../../utils/errors.js';
 import { lazySchema } from '../../utils/lazySchema.js';
+import { clearQueueNudge, hasDrainableQueuedPrompt } from '../../utils/messageQueueManager.js';
 import { extractTextContent } from '../../utils/messages.js';
 import { semanticBoolean } from '../../utils/semanticBoolean.js';
 import { sleep } from '../../utils/sleep.js';
 import { jsonParse } from '../../utils/slowOperations.js';
 import { countCharInString } from '../../utils/stringUtils.js';
-import { getTaskOutput } from '../../utils/task/diskOutput.js';
+import { getTaskOutput, getTaskOutputSize } from '../../utils/task/diskOutput.js';
 import { updateTaskState } from '../../utils/task/framework.js';
 import { formatTaskOutput } from '../../utils/task/outputFormatting.js';
 import type { ThemeName } from '../../utils/theme.js';
@@ -29,7 +30,8 @@ import BashToolResultMessage from '../BashTool/BashToolResultMessage.js';
 import { TASK_OUTPUT_TOOL_NAME } from './constants.js';
 const inputSchema = lazySchema(() => z.strictObject({
   task_id: z.string().describe('The task ID to get output from'),
-  block: semanticBoolean(z.boolean().default(true)).describe('Whether to wait for completion'),
+  block: semanticBoolean(z.boolean().default(true)).describe('Whether to wait for process exit (block=true waits until the task finishes or timeout; long-running services never finish — use block=false or Read the output file for progress)'),
+  wait_for: z.enum(['exit', 'output']).default('exit').describe("What to wait for when block=true: 'exit' waits for the process to exit, 'output' returns as soon as the task writes new output (or exits / times out) — use 'output' for long-running services"),
   timeout: z.number().min(0).max(600000).default(30000).describe('Max wait time in ms')
 }));
 type InputSchema = ReturnType<typeof inputSchema>;
@@ -49,7 +51,7 @@ type TaskOutput = {
   result?: string;
 };
 type TaskOutputToolOutput = {
-  retrieval_status: 'success' | 'timeout' | 'not_ready';
+  retrieval_status: 'success' | 'timeout' | 'not_ready'; // not_ready = 仍在运行，因新输出或回合中引导提前返回
   task: TaskOutput | null;
 };
 
@@ -114,11 +116,12 @@ async function getTaskOutputData(task: TaskState): Promise<TaskOutput> {
   return baseOutput;
 }
 
-// Wait for task to complete
+// Wait for task to complete (or, with waitForOutput, for new output on disk)
 async function waitForTaskCompletion(taskId: string, getAppState: () => {
   tasks?: Record<string, TaskState>;
-}, timeoutMs: number, abortController?: AbortController): Promise<TaskState | null> {
+}, timeoutMs: number, abortController?: AbortController, waitForOutput = false): Promise<{ task: TaskState | null; timedOut: boolean; outputGrew: boolean; steered: boolean }> {
   const startTime = Date.now();
+  const baselineSize = waitForOutput ? await getTaskOutputSize(taskId) : 0;
   while (Date.now() - startTime < timeoutMs) {
     // Check abort signal
     if (abortController?.signal.aborted) {
@@ -127,10 +130,22 @@ async function waitForTaskCompletion(taskId: string, getAppState: () => {
     const state = getAppState();
     const task = state.tasks?.[taskId] as TaskState | undefined;
     if (!task) {
-      return null;
+      return { task: null, timedOut: false, outputGrew: false, steered: false };
     }
     if (task.status !== 'running' && task.status !== 'pending') {
-      return task;
+      return { task, timedOut: false, outputGrew: false, steered: false };
+    }
+    // 回合中引导：队列里有待纳入的用户消息时提前收口（不打断回合、不动任务），
+    // 本轮循环随后把这批消息 drain 成 queued_command 附件注入当前回合。
+    if (hasDrainableQueuedPrompt()) {
+      clearQueueNudge();
+      return { task, timedOut: false, outputGrew: false, steered: true };
+    }
+    if (waitForOutput) {
+      const size = await getTaskOutputSize(taskId);
+      if (size > baselineSize) {
+        return { task, timedOut: false, outputGrew: true, steered: false };
+      }
     }
 
     // Wait before polling again
@@ -139,7 +154,7 @@ async function waitForTaskCompletion(taskId: string, getAppState: () => {
 
   // Timeout - return current state
   const finalState = getAppState();
-  return finalState.tasks?.[taskId] as TaskState ?? null;
+  return { task: finalState.tasks?.[taskId] as TaskState ?? null, timedOut: true, outputGrew: false, steered: false };
 }
 export const TaskOutputTool: Tool<InputSchema, TaskOutputToolOutput> = buildTool({
   name: TASK_OUTPUT_TOOL_NAME,
@@ -155,7 +170,7 @@ export const TaskOutputTool: Tool<InputSchema, TaskOutputToolOutput> = buildTool
     return inputSchema();
   },
   async description() {
-    return '[Deprecated] — prefer Read on the task output file path';
+    return '[Deprecated] — prefer Read on the task output file path; block=true waits for process exit, use block=false for running services';
   },
   isConcurrencySafe(_input) {
     return this.isReadOnly?.(_input) ?? false;
@@ -175,8 +190,10 @@ export const TaskOutputTool: Tool<InputSchema, TaskOutputToolOutput> = buildTool
 - Retrieves output from a running or completed task (background shell, agent, or remote session)
 - Takes a task_id parameter identifying the task
 - Returns the task output along with status information
-- Use block=true (default) to wait for task completion
-- Use block=false for non-blocking check of current status
+- Use block=true (default) to wait for the task process to exit; it returns early only on exit or timeout
+- For long-running services (servers, watchers) set block=true with wait_for='output': it returns as soon as new output is written, or exits/times out — no need to wait for process exit
+- Use block=false to snapshot current output immediately without waiting, or Read the output file path directly
+- Output reaches the file as soon as the child process flushes its stdout/stderr; child-side buffering (non-TTY block buffering) is not a Floria lag
 - Task IDs can be found using the /tasks command
 - Works with all task types: background shells, async agents, and remote sessions`;
   },
@@ -209,6 +226,7 @@ export const TaskOutputTool: Tool<InputSchema, TaskOutputToolOutput> = buildTool
     const {
       task_id,
       block,
+      wait_for,
       timeout
     } = input;
     const appState = toolUseContext.getAppState();
@@ -250,7 +268,12 @@ export const TaskOutputTool: Tool<InputSchema, TaskOutputToolOutput> = buildTool
         }
       });
     }
-    const completedTask = await waitForTaskCompletion(task_id, toolUseContext.getAppState, timeout, toolUseContext.abortController);
+    const {
+      task: completedTask,
+      timedOut,
+      outputGrew,
+      steered
+    } = await waitForTaskCompletion(task_id, toolUseContext.getAppState, timeout, toolUseContext.abortController, wait_for === 'output');
     if (!completedTask) {
       return {
         data: {
@@ -262,7 +285,7 @@ export const TaskOutputTool: Tool<InputSchema, TaskOutputToolOutput> = buildTool
     if (completedTask.status === 'running' || completedTask.status === 'pending') {
       return {
         data: {
-          retrieval_status: 'timeout' as const,
+          retrieval_status: ((outputGrew || steered) && !timedOut ? 'not_ready' : 'timeout') as 'timeout' | 'not_ready',
           task: await getTaskOutputData(completedTask)
         }
       };

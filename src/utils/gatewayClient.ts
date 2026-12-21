@@ -17,6 +17,7 @@ import WebSocket from 'ws'
 import { getSessionId } from '../bootstrap/state.js'
 import { invokeControlOverride } from '../bridge/controlOverrideHandle.js'
 import { invokeGatewayInterrupt } from '../bridge/gatewayInterruptHandle.js'
+import { invokeGatewayBtw } from '../bridge/gatewayBtwHandle.js'
 import { invokeGatewayQueueNudge } from '../bridge/gatewayQueueNudgeHandle.js'
 import {
   setGatewayPermissionCallbacks,
@@ -311,6 +312,11 @@ function openSocket(token: string): void {
     sock.send(JSON.stringify({ type: 'cli-hello', relay: true, pid: process.pid }))
     // 2026-08-24 模型 web/CLI 同步：连接后上报一次当前实际模型（网关存 sessionId→model 供 web 读取）
     reportCurrentModel()
+    // 权限模式同链：连接（含重连）后补报当前会话权限模式（网关重启后内存镜像清空，靠这次补回）
+    {
+      const pm = permissionModeGetter?.()
+      if (pm) reportSessionPermissionMode(pm)
+    }
     // 2026-08-30 队列快照：重连后补发一次当前排队状态（订阅期间的断线窗口靠它对齐）
     sendQueueState()
     // 2026-09-10 任务清单快照：同队列——重连补发当前可见清单，web 底栏任务浮窗对齐
@@ -347,6 +353,8 @@ function openSocket(token: string): void {
         error?: string
         /** 2026-11-30 子代理转录按需读取：请求携带 agentId，回执携带投影结果 */
         agentId?: string
+        /** 2026-12-15 web /btw 侧问：btw-request 携带问题原文 */
+        question?: string
         messages?: unknown[]
         truncated?: boolean
       }
@@ -388,6 +396,12 @@ function openSocket(token: string): void {
         return
       }
       if (msg.type === 'effort') {
+        invokeControlOverride(msg.type, msg.value)
+        return
+      }
+      // 权限模式控制消息：网关 POST /gateway/permission-mode 按会话路由 → GatewayControlBridge
+      // 落地 toolPermissionContext.mode（transitionPermissionMode 全套副作用），再上报校准。
+      if (msg.type === 'permission-mode') {
         invokeControlOverride(msg.type, msg.value)
         return
       }
@@ -469,6 +483,27 @@ function openSocket(token: string): void {
         reply(result.ok ? { ok: true } : { ok: false, error: result.error || '插话失败' })
         return
       }
+      // 2026-12-15 web /btw 侧问：网关 POST /gateway/btw 按会话精确路由 → REPL 侧 handler 跑
+      // runSideQuestion（与 CLI /btw 同源，不进主对话、不打断主循环）→ btw-result 回执等待方。
+      if (msg.type === 'btw-request' && typeof msg.requestId === 'string') {
+        const requestId = msg.requestId
+        const question = typeof msg.question === 'string' ? msg.question.trim() : ''
+        const reply = (payload: Record<string, unknown>): void => {
+          try {
+            sock.send(JSON.stringify({ type: 'btw-result', requestId, ...payload }))
+          } catch {
+            /* 断开忽略 */
+          }
+        }
+        if (!question) {
+          reply({ ok: false, error: '缺少问题' })
+          return
+        }
+        void invokeGatewayBtw(question).then((r) => {
+          reply(r.ok ? { ok: true, response: r.response ?? '' } : { ok: false, error: r.error || '侧问失败' })
+        })
+        return
+      }
       // 2026-09-15 会话间协作：别的会话的 agent 发来的消息（网关按 sid 精确路由）→ 与本地打字
       // 同路径 enqueue(mode:'prompt')：空闲即开回合、忙时入队、可催办，全套行为自动获得。
       // 来源内嵌在文本包装里（sessionMessage.ts）——模型直接读到来源，展示层由 conversationDisplay
@@ -520,6 +555,12 @@ function openSocket(token: string): void {
         setTimeout(() => process.exit(0), 100)
         return
       }
+      // 2026-12-19 web 侧栏终端标签页：网关路由来的命令在 CLI 内以 bash 模式执行（等同手敲 `!命令`，
+      // CLI 界面可见；输出由 processBashCommand 经 /gateway/terminal/report 回写终端缓冲）。
+      if (msg.type === 'terminal-exec' && typeof msg.text === 'string' && msg.text.trim()) {
+        enqueue({ value: msg.text, mode: 'bash', bridgeOrigin: true } as QueuedCommand)
+        return
+      }
       if (msg.type === 'send' && typeof msg.text === 'string' && msg.text.trim()) {
         // 2026-08-28 遥测端图片：网关透传 images（base64 无 data: 前缀）→ 构造 pastedContents，
         // 与本地粘贴图片完全同链路（enqueue → handlePromptSubmit：仅当文本 [Image #N] 占位与
@@ -537,6 +578,9 @@ function openSocket(token: string): void {
           ...(pasted ? { pastedContents: pasted } : {}),
           ...(turnPlugins.length ? { turnPlugins } : {}),
         } as QueuedCommand)
+        // 回合运行中：不打断回合，走催办链（与点排队气泡同一条）：前台任务转后台 +
+        // 生成流在安全点收尾，本轮 drain 把消息作为 queued_command 引导注入当前回合；空闲时 no-op。
+        invokeGatewayQueueNudge()
       }
     } catch {
       /* 忽略坏帧 */
@@ -585,7 +629,8 @@ function schedule(ms: number): void {
  */
 function queueItemsFromSnapshot(): Array<{ content: string; ts: number; from?: SessionSource }> {
   return getCommandQueueSnapshot()
-    .filter(cmd => cmd.mode === 'prompt')
+    // 排队区只报人发输入：系统注入（定时任务/提醒等 isMeta）不进 web 置底排队区。
+    .filter(cmd => cmd.mode === 'prompt' && !cmd.isMeta)
     .map(cmd => {
       let content = ''
       if (typeof cmd.value === 'string') {
@@ -1233,6 +1278,38 @@ export function reportSessionEffort(effort: string | null): void {
   } catch {
     /* 忽略 */
   }
+}
+
+/**
+ * 权限模式上报（POST /gateway/model-report 的 permissionMode 键）：网关存 sessionId→mode 并
+ * SSE permission-mode 群发，web 底栏权限座据此校准。GatewayControlBridge 在模式变化时调用；
+ * WS 重连时经 permissionModeGetter 补报当前模式。
+ */
+export function reportSessionPermissionMode(mode: string): void {
+  try {
+    const token = getGatewayToken()
+    if (!token) return
+    const sessionId = getSessionId()
+    if (!sessionId || !mode) return
+    void fetch(
+      `${gatewayBaseUrl()}/gateway/model-report?token=${encodeURIComponent(token)}`,
+      {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ sessionId, permissionMode: mode }),
+        signal: AbortSignal.timeout(3000),
+      },
+    ).catch(() => { /* 网关未起等静默 */ })
+  } catch {
+    /* 忽略 */
+  }
+}
+
+let permissionModeGetter: (() => string | null) | null = null
+
+/** GatewayControlBridge 注册当前权限模式读取口（WS 连接/重连时补报用）。 */
+export function setPermissionModeGetter(fn: (() => string | null) | null): void {
+  permissionModeGetter = fn
 }
 
 /**

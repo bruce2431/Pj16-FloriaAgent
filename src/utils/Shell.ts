@@ -145,6 +145,15 @@ async function getShellConfigImpl(): Promise<ShellConfig> {
 // Memoize the entire shell config so it only happens once per session
 export const getShellConfig = memoize(getShellConfigImpl)
 
+// No-snapshot provider for web terminal: Git Bash on Windows takes ~10s to build the
+// profile snapshot (hundreds of function-capture subshells), while a login shell (-l)
+// costs ~0.4s. Interactive terminal does not need the snapshot env.
+const getShellConfigNoSnapshot = memoize(async (): Promise<ShellConfig> => {
+  const binShell = await findSuitableShell()
+  const provider = await createBashShellProvider(binShell, { skipSnapshot: true })
+  return { provider }
+})
+
 export const getPsProvider = memoize(async (): Promise<ShellProvider> => {
   const psPath = await getCachedPowerShellPath()
   if (!psPath) {
@@ -172,6 +181,10 @@ export type ExecOptions = {
   shouldAutoBackground?: boolean
   /** When provided, stdout is piped (not sent to file) and this callback fires on each data chunk. */
   onStdout?: (data: string) => void
+  /** Same as onStdout for stderr. */
+  onStderr?: (data: string) => void
+  /** Skip the profile snapshot for bash (login shell init instead). */
+  skipSnapshot?: boolean
 }
 
 /**
@@ -191,10 +204,15 @@ export async function exec(
     shouldUseSandbox,
     shouldAutoBackground,
     onStdout,
+    onStderr,
+    skipSnapshot,
   } = options ?? {}
   const commandTimeout = timeout || DEFAULT_TIMEOUT
 
-  const provider = await resolveProvider[shellType]()
+  const provider =
+    skipSnapshot && shellType === 'bash'
+      ? (await getShellConfigNoSnapshot()).provider
+      : await resolveProvider[shellType]()
 
   const id = Math.floor(Math.random() * 0x10000)
     .toString(16)
@@ -281,7 +299,7 @@ export async function exec(
   // When onStdout is provided, use pipe mode: stdout flows through
   // StreamWrapper → TaskOutput in-memory buffer instead of a file fd.
   // This lets callers receive real-time stdout callbacks.
-  const usePipeMode = !!onStdout
+  const usePipeMode = !!onStdout || !!onStderr
   const taskId = generateTaskId('local_bash')
   const taskOutput = new TaskOutput(taskId, onProgress ?? null, !usePipeMode)
   await mkdir(getTaskOutputDir(), { recursive: true })
@@ -364,6 +382,11 @@ export async function exec(
     if (childProcess.stdout && onStdout) {
       childProcess.stdout.on('data', (chunk: string | Buffer) => {
         onStdout(typeof chunk === 'string' ? chunk : chunk.toString())
+      })
+    }
+    if (childProcess.stderr && onStderr) {
+      childProcess.stderr.on('data', (chunk: string | Buffer) => {
+        onStderr(typeof chunk === 'string' ? chunk : chunk.toString())
       })
     }
 

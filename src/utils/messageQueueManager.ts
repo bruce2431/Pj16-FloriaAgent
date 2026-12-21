@@ -169,11 +169,22 @@ export function clearQueueNudge(): void {
  * 主线程（agentId 未标记）。返回 undefined = 催办无从落地（断流只会白丢一次
  * 生成），REPL 侧据此拒绝置位。
  */
-export function getDrainableQueuedPrompt(): QueuedCommand | undefined {
-  return getCommandsByMaxPriority('next').find(
-    cmd =>
-      cmd.mode === 'prompt' && cmd.agentId === undefined && !isSlashCommand(cmd),
+function isDrainablePrompt(cmd: QueuedCommand): boolean {
+  return (
+    cmd.mode === 'prompt' &&
+    cmd.agentId === undefined &&
+    !isSlashCommand(cmd) &&
+    (cmd.priority ?? 'next') !== 'later'
   )
+}
+
+export function getDrainableQueuedPrompt(): QueuedCommand | undefined {
+  return commandQueue.find(isDrainablePrompt)
+}
+
+/** 零分配判空版（高频轮询用，如 TaskOutput 等待循环）。 */
+export function hasDrainableQueuedPrompt(): boolean {
+  return commandQueue.some(isDrainablePrompt)
 }
 
 // ============================================================================

@@ -870,6 +870,7 @@ async function* runShellCommand({
   let lastTotalBytes = 0;
   let backgroundShellId: string | undefined = undefined;
   let assistantAutoBackgrounded = false;
+  let interruptBackgrounded = false;
 
   // Progress signal: resolved by onProgress callback from the shared poller,
   // waking the generator to yield a progress update.
@@ -1083,13 +1084,35 @@ async function* runShellCommand({
       // Check if command was backgrounded (either via old mechanism or new backgroundAll)
       if (backgroundShellId) {
         return {
-          stdout: '',
+          // interrupt 转后台时把已产出的部分输出随结果带回（异步落号路径走到这里）
+          stdout: interruptBackgrounded ? fullOutput : '',
           stderr: '',
           code: 0,
           interrupted: false,
           backgroundTaskId: backgroundShellId,
           assistantAutoBackgrounded
         };
+      }
+
+      // 任意 interrupt（停止键 / Ctrl+C / 新消息）转后台保活，不杀进程；已后台化（backgroundAll 先到）跳过，交下方 foregroundTaskId 收口
+      if (abortController.signal.aborted && abortController.signal.reason === 'interrupt' && !interruptBackgrounded && shellCommand.status === 'running') {
+        interruptBackgrounded = true;
+        if (!isBackgroundTasksDisabled) {
+          startBackgrounding('tengu_bash_command_interrupt_backgrounded');
+          if (backgroundShellId) {
+            return {
+              stdout: fullOutput,
+              stderr: '',
+              code: 0,
+              interrupted: false,
+              backgroundTaskId: backgroundShellId,
+              assistantAutoBackgrounded
+            };
+          }
+          // 未注册前台任务：新后台任务异步落号，reloop 等 backgroundShellId 分支收口
+          continue;
+        }
+        shellCommand.kill();
       }
 
       // Check if this foreground task was backgrounded via backgroundAll()

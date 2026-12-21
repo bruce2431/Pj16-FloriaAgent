@@ -23,6 +23,7 @@ import {
   type CronTask,
   DEFAULT_CRON_JITTER_CONFIG,
   findMissedTasks,
+  formatScheduledTaskPrompt,
   getCronFilePath,
   hasCronTasksSync,
   jitteredNextCronRunMs,
@@ -75,10 +76,11 @@ type CronSchedulerOptions = {
   assistantMode?: boolean
   /**
    * When provided, receives the full CronTask on normal fires (and onFire is
-   * NOT called for that fire). Lets daemon callers see the task id/cron/etc
-   * instead of just the prompt string.
+   * NOT called for that fire). Lets callers see the task id/cron/etc instead
+   * of just the framed prompt; `occurrenceAtMs` is the committed fire time
+   * that became due.
    */
-  onFireTask?: (task: CronTask) => void
+  onFireTask?: (task: CronTask, occurrenceAtMs: number) => void
   /**
    * When provided, receives the missed one-shot tasks on initial load (and
    * onFire is NOT called with the pre-formatted notification). Daemon decides
@@ -291,9 +293,9 @@ export function createCronScheduler(
           t.id as AnalyticsMetadata_I_VERIFIED_THIS_IS_NOT_CODE_OR_FILEPATHS,
       })
       if (onFireTask) {
-        onFireTask(t)
+        onFireTask(t, next)
       } else {
-        onFire(t.prompt)
+        onFire(formatScheduledTaskPrompt(t, next))
       }
 
       // Aged-out recurring tasks fall through to the one-shot delete paths
