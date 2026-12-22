@@ -16,11 +16,15 @@ const OUT = './src/web/public/app.js'
 // 改顺序 = 挪本表行；改分段 = 动源文件里的 marker（增删普通行不破坏定位）。
 const PIECES: { file: string; part: number }[] = [
   { file: 'core/icons.js', part: 1 },
+  // 模型品牌图标唯一真源（插件页模型与底栏模型选择器共用）：须先于两处消费方。
+  { file: 'core/model-brand.js', part: 1 },
   // 管理页通用 UI 接缝（@floria/web 的 mgr 组件族）：与 icons 同属包接缝，须先于全部消费方
   // （views/cards/plugins/plugins-card.js 等）；缺包抛错，不在 Floria 内复刻结构。
   { file: 'core/mgr-ui.js', part: 1 },
   // 交付卡 / 文件变更卡组件族接缝（@floria/web 的 delivery.js）：同属包接缝，须先于 chat/messages/change-card.js
   { file: 'core/delivery-ui.js', part: 1 },
+  // Token 消耗热力图接缝（@floria/web 的 heatmap.js）：同属包接缝，须先于 sidebar/usage-heat.js
+  { file: 'core/heatmap-ui.js', part: 1 },
   { file: 'sidebar/mgr-data.js', part: 1 },
   // 界面状态纯数据（core/ui-state.js，2026-10-10 自 engine/state.js 下移）须先于 engine/state.js 与
   // core/{util,storage}.js（三件均 import 它）。
@@ -74,6 +78,8 @@ const PIECES: { file: string; part: number }[] = [
   { file: 'sidebar/rail-ext.js', part: 1 },
   { file: 'sidebar/mgr.js', part: 1 },
   { file: 'sidebar/bubble-search.js', part: 1 },
+  // 侧栏左上角 Token 消耗热力图小件（数据 GET /gateway/usage-calendar）：顶层只有定时器变量与函数声明。
+  { file: 'sidebar/usage-heat.js', part: 1 },
   // 侧栏开合核（2026-10-05 自 recent.js 抽出）：模块内全为函数声明，顶层无执行码。
   { file: 'engine/panel.js', part: 1 },
   // 分层治理（2026-10-10）：外部申报纯校验（engine/ext-decl.js）与卡契约注册表（engine/registry.js）

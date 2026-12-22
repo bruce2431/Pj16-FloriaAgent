@@ -32,6 +32,7 @@ const next = Math.max(vIndex, vSw) + 1
 
 const nextIndex = indexText
   .replace(/\/app\.js\?v=\d+/, `/app.js?v=${next}`)
+  .replace(/\/browser\/floria-side-browser\.iife\.js\?v=\d+/, `/browser/floria-side-browser.iife.js?v=${next}`)
   .replace(/\/browser\/floria-glass-dialog\.iife\.js\?v=\d+/, `/browser/floria-glass-dialog.iife.js?v=${next}`)
   .replace(/\/browser\/floria-glass-menus\.iife\.js\?v=\d+/, `/browser/floria-glass-menus.iife.js?v=${next}`)
   .replace(/\/browser\/floria-sidebar-browser\.css\?v=\d+/, `/browser/floria-sidebar-browser.css?v=${next}`)

@@ -20,6 +20,91 @@
   const { I } = window.FloriaWeb
   const { fileIcon } = window.FloriaCM6
 
+  const BRAND_ICONS = {
+    anthropic: 'M17.3041 3.541h-3.6718l6.696 16.918H24Zm-10.6082 0L0 20.459h3.7442l1.3693-3.5527h7.0052l1.3693 3.5528h3.7442L10.5363 3.5409Zm-.3712 10.2232 2.2914-5.9456 2.2914 5.9456Z',
+    openai: 'M22.2819 9.8211a5.9847 5.9847 0 0 0-.5157-4.9108 6.0462 6.0462 0 0 0-6.5098-2.9A6.0651 6.0651 0 0 0 4.9807 4.1818a5.9847 5.9847 0 0 0-3.9977 2.9 6.0462 6.0462 0 0 0 .7427 7.0966 5.98 5.98 0 0 0 .511 4.9107 6.051 6.051 0 0 0 6.5146 2.9001A5.9847 5.9847 0 0 0 13.2599 24a6.0557 6.0557 0 0 0 5.7718-4.2058 5.9894 5.9894 0 0 0 3.9977-2.9001 6.0557 6.0557 0 0 0-.7475-7.0729zm-9.022 12.6081a4.4755 4.4755 0 0 1-2.8764-1.0408l.1419-.0804 4.7783-2.7582a.7948.7948 0 0 0 .3927-.6813v-6.7369l2.02 1.1686a.071.071 0 0 1 .038.052v5.5826a4.504 4.504 0 0 1-4.4945 4.4944zm-9.6607-4.1254a4.4708 4.4708 0 0 1-.5346-3.0137l.142.0852 4.783 2.7582a.7712.7712 0 0 0 .7806 0l5.8428-3.3685v2.3324a.0804.0804 0 0 1-.0332.0615L9.74 19.9502a4.4992 4.4992 0 0 1-6.1408-1.6464zM2.3408 7.8956a4.485 4.485 0 0 1 2.3655-1.9728V11.6a.7664.7664 0 0 0 .3879.6765l5.8144 3.3543-2.0201 1.1685a.0757.0757 0 0 1-.071 0l-4.8303-2.7865A4.504 4.504 0 0 1 2.3408 7.872zm16.5963 3.8558L13.1038 8.364 15.1192 7.2a.0757.0757 0 0 1 .071 0l4.8303 2.7913a4.4944 4.4944 0 0 1-.6765 8.1042v-5.6772a.79.79 0 0 0-.407-.667zm2.0107-3.0231l-.142-.0852-4.7735-2.7818a.7759.7759 0 0 0-.7854 0L9.409 9.2297V6.8974a.0662.0662 0 0 1 .0284-.0615l4.8303-2.7866a4.4992 4.4992 0 0 1 6.6802 4.66zM8.3065 12.863l-2.02-1.1638a.0804.0804 0 0 1-.038-.0567V6.0742a4.4992 4.4992 0 0 1 7.3757-3.4537l-.142.0805L8.704 5.459a.7948.7948 0 0 0-.3927.6813zm1.0976-2.3654l2.602-1.4998 2.6069 1.4998v2.9994l-2.5974 1.4997-2.6067-1.4997Z',
+    gemini: 'M11.04 19.32Q12 21.51 12 24q0-2.49.93-4.68.96-2.19 2.58-3.81t3.81-2.55Q21.51 12 24 12q-2.49 0-4.68-.93a12.3 12.3 0 0 1-3.81-2.58 12.3 12.3 0 0 1-2.58-3.81Q12 2.49 12 0q0 2.49-.96 4.68-.93 2.19-2.55 3.81a12.3 12.3 0 0 1-3.81 2.58Q2.49 12 0 12q2.49 0 4.68.96 2.19.93 3.81 2.55t2.55 3.81',
+    deepseek: 'M23.748 4.651c-.254-.124-.364.113-.512.233-.051.04-.094.09-.137.137-.372.397-.806.657-1.373.626-.829-.046-1.537.214-2.163.848-.133-.782-.575-1.248-1.247-1.548-.352-.155-.708-.311-.955-.65-.172-.24-.219-.509-.305-.774-.055-.16-.11-.323-.293-.35-.2-.031-.278.136-.356.276-.313.572-.434 1.202-.422 1.84.027 1.436.633 2.58 1.838 3.393.137.094.172.187.129.323-.082.28-.18.553-.266.833-.055.179-.137.218-.328.14a5.5 5.5 0 0 1-1.737-1.179c-.857-.828-1.631-1.743-2.597-2.46a12 12 0 0 0-.689-.47c-.985-.957.13-1.743.387-1.836.27-.098.094-.433-.778-.428-.872.003-1.67.295-2.687.685a3 3 0 0 1-.465.136 9.6 9.6 0 0 0-2.883-.101c-1.885.21-3.39 1.1-4.497 2.622C.082 8.776-.231 10.854.152 13.02c.403 2.284 1.568 4.175 3.36 5.653 1.857 1.533 3.997 2.284 6.438 2.14 1.482-.085 3.132-.284 4.994-1.86.47.234.962.328 1.78.398.629.058 1.235-.031 1.705-.129.735-.155.684-.836.418-.961-2.155-1.004-1.682-.595-2.112-.926 1.095-1.295 2.768-3.598 3.284-6.733.05-.346.115-.834.108-1.114-.004-.171.035-.238.23-.257a4.2 4.2 0 0 0 1.545-.475c1.397-.763 1.96-2.016 2.093-3.517.02-.23-.004-.467-.247-.588M11.58 18.168c-2.088-1.642-3.101-2.183-3.52-2.16-.39.024-.32.472-.234.763.09.288.207.487.371.74.114.167.192.416-.113.603-.673.416-1.842-.14-1.897-.168-1.361-.801-2.5-1.86-3.301-3.306-.775-1.393-1.225-2.888-1.299-4.482-.02-.385.094-.522.477-.592a4.7 4.7 0 0 1 1.53-.038c2.131.311 3.946 1.264 5.467 2.774.868.86 1.525 1.887 2.202 2.89.72 1.066 1.494 2.082 2.48 2.915.348.291.626.513.892.677-.802.09-2.14.109-3.055-.615zm1.001-6.44a.306.306 0 0 1 .415-.287.3.3 0 0 1 .113.074.3.3 0 0 1 .086.214c0 .17-.136.307-.308.307a.303.303 0 0 1-.306-.307m3.11 1.596c-.2.081-.4.151-.591.16a1.25 1.25 0 0 1-.798-.254c-.274-.23-.47-.358-.551-.758a1.7 1.7 0 0 1 .015-.588c.07-.327-.007-.537-.238-.727-.188-.156-.426-.199-.689-.199a.6.6 0 0 1-.254-.078.253.253 0 0 1-.114-.358 1 1 0 0 1 .192-.21c.356-.202.767-.136 1.146.016.352.144.618.408 1.001.782.392.451.462.576.685.915.176.264.336.536.446.848.066.194-.02.353-.25.45',
+    qwen: 'M23.919 14.545 20.817 9.17l1.47-2.544a.56.56 0 0 0 0-.566l-1.633-2.83a.57.57 0 0 0-.49-.283h-6.207L12.487.402a.57.57 0 0 0-.49-.284H8.732a.56.56 0 0 0-.49.284L5.139 5.775h-2.94a.56.56 0 0 0-.49.284L.077 8.887a.56.56 0 0 0 0 .567L3.18 14.83l-1.47 2.545a.56.56 0 0 0 0 .566l1.634 2.83a.57.57 0 0 0 .49.283h6.205l1.47 2.545a.57.57 0 0 0 .49.284h3.266a.57.57 0 0 0 .49-.284l3.104-5.375h2.94a.57.57 0 0 0 .49-.283l1.634-2.828a.55.55 0 0 0-.004-.568M8.733.686l1.634 2.828-1.634 2.828H21.8L20.164 9.17H7.425L5.63 6.06Zm1.306 19.801-6.205-.002 1.634-2.83h3.265L2.201 6.344h3.267q3.182 5.517 6.367 11.032zm10.124-5.66L18.53 12l-6.532 11.315-1.634-2.83c2.129-3.673 4.25-7.351 6.373-11.028h3.592l3.102 5.374z',
+    kimi: 'M21.765.351C22.998.351 24 1.353 24 2.586S22.998 4.82 21.765 4.82h-1.974c-.15 0-.26-.12-.26-.26V2.586A2.237 2.237 0 0 1 21.765.35M9.41 13.388l8.447-8.377c.16-.16.07-.471-.14-.471h-4.55s-.1.02-.14.06l-9.099 9.029c-.14.14-.35.02-.35-.21V4.81c0-.15-.1-.27-.221-.27H.22c-.12 0-.22.12-.22.27v18.57c0 .15.1.27.22.27h3.137c.12 0 .22-.12.22-.27v-3.79c0-.08.03-.16.08-.21l2.826-2.796c.07-.07.16-.08.241-.03l7.546 5.551a8.9 8.9 0 0 0 4.018 1.493c.12.01.23-.11.23-.27V19.76c0-.14-.08-.25-.19-.26a5.8 5.8 0 0 1-2.355-.942l-6.533-4.73c-.14-.09-.15-.32-.03-.441',
+    openrouter: 'M16.778 1.844v1.919q-.569-.026-1.138-.032-.708-.008-1.415.037c-1.93.126-4.023.728-6.149 2.237-2.911 2.066-2.731 1.95-4.14 2.75-.396.223-1.342.574-2.185.798-.841.225-1.753.333-1.751.333v4.229s.768.108 1.61.333c.842.224 1.789.575 2.185.799 1.41.798 1.228.683 4.14 2.75 2.126 1.509 4.22 2.11 6.148 2.236.88.058 1.716.041 2.555.005v1.918l7.222-4.168-7.222-4.17v2.176c-.86.038-1.611.065-2.278.021-1.364-.09-2.417-.357-3.979-1.465-2.244-1.593-2.866-2.027-3.68-2.508.889-.518 1.449-.906 3.822-2.59 1.56-1.109 2.614-1.377 3.978-1.466.667-.044 1.418-.017 2.278.02v2.176L24 6.014Z',
+    glm: 'M11.991 23.503a.24.24 0 00-.244.248.24.24 0 00.244.249.24.24 0 00.245-.249.24.24 0 00-.22-.247l-.025-.001zM9.671 5.365a1.697 1.697 0 011.099 2.132l-.071.172-.016.04-.018.054c-.07.16-.104.32-.104.498-.035.71.47 1.279 1.186 1.314h.366c1.309.053 2.338 1.173 2.286 2.523-.052 1.332-1.152 2.38-2.478 2.327h-.174c-.715.018-1.274.64-1.239 1.368 0 .124.018.23.053.337.209.373.54.658.96.8.75.23 1.517-.125 1.9-.782l.018-.035c.402-.64 1.17-.96 1.92-.711.854.284 1.378 1.226 1.099 2.167a1.661 1.661 0 01-2.077 1.102 1.711 1.711 0 01-.907-.711l-.017-.035c-.2-.323-.463-.58-.851-.711l-.056-.018a1.646 1.646 0 00-1.954.746 1.66 1.66 0 01-1.065.764 1.677 1.677 0 01-1.989-1.279c-.209-.906.332-1.83 1.257-2.043a1.51 1.51 0 01.296-.035h.018c.68-.071 1.151-.622 1.116-1.333a1.307 1.307 0 00-.227-.693 2.515 2.515 0 01-.366-1.403 2.39 2.39 0 01.366-1.208c.14-.195.21-.444.227-.693.018-.71-.506-1.261-1.186-1.332l-.07-.018a1.43 1.43 0 01-.299-.07l-.05-.019a1.7 1.7 0 01-1.047-2.114 1.68 1.68 0 012.094-1.101zm-5.575 10.11c.26-.264.639-.367.994-.27.355.096.633.379.728.74.095.362-.007.748-.267 1.013-.402.41-1.053.41-1.455 0a1.062 1.062 0 010-1.482zm14.845-.294c.359-.09.738.024.992.297.254.274.344.665.237 1.025-.107.36-.396.634-.756.718-.551.128-1.1-.22-1.23-.781a1.05 1.05 0 01.757-1.26zm-.064-4.39c.314.32.49.753.49 1.206 0 .452-.176.886-.49 1.206-.315.32-.74.5-1.185.5-.444 0-.87-.18-1.184-.5a1.727 1.727 0 010-2.412 1.654 1.654 0 012.369 0zm-11.243.163c.364.484.447 1.128.218 1.691a1.665 1.665 0 01-2.188.923c-.855-.36-1.26-1.358-.907-2.228a1.68 1.68 0 011.33-1.038c.593-.08 1.183.169 1.547.652zm11.545-4.221c.368 0 .708.2.892.524.184.324.184.724 0 1.048a1.026 1.026 0 01-.892.524c-.568 0-1.03-.47-1.03-1.048 0-.579.462-1.048 1.03-1.048zm-14.358 0c.368 0 .707.2.891.524.184.324.184.724 0 1.048a1.026 1.026 0 01-.891.524c-.569 0-1.03-.47-1.03-1.048 0-.579.461-1.048 1.03-1.048zm10.031-1.475c.925 0 1.675.764 1.675 1.706s-.75 1.705-1.675 1.705-1.674-.763-1.674-1.705c0-.942.75-1.706 1.674-1.706zm-2.626-.684c.362-.082.653-.356.761-.718a1.062 1.062 0 00-.238-1.028 1.017 1.017 0 00-.996-.294c-.547.14-.881.7-.752 1.257.13.558.675.907 1.225.783zm0 16.876c.359-.087.644-.36.75-.72a1.062 1.062 0 00-.237-1.019 1.018 1.018 0 00-.985-.301 1.037 1.037 0 00-.762.717c-.108.361-.017.754.239 1.028.245.263.606.377.953.305l.043-.01zM17.19 3.5a.631.631 0 00.628-.64c0-.355-.279-.64-.628-.64a.631.631 0 00-.628.64c0 .355.28.64.628.64zm-10.38 0a.631.631 0 00.628-.64c0-.355-.28-.64-.628-.64a.631.631 0 00-.628.64c0 .355.279.64.628.64zm-5.182 7.852a.631.631 0 00-.628.64c0 .354.28.639.628.639a.63.63 0 00.627-.606l.001-.034a.62.62 0 00-.628-.64zm5.182 9.13a.631.631 0 00-.628.64c0 .355.279.64.628.64a.631.631 0 00.628-.64c0-.355-.28-.64-.628-.64zm10.38.018a.631.631 0 00-.628.64c0 .355.28.64.628.64a.631.631 0 00.628-.64c0-.355-.279-.64-.628-.64zm5.182-9.148a.631.631 0 00-.628.64c0 .354.279.639.628.639a.631.631 0 00.628-.64c0-.355-.28-.64-.628-.64zm-.384-4.992a.24.24 0 00.244-.249.24.24 0 00-.244-.249.24.24 0 00-.244.249c0 .142.122.249.244.249zM11.991.497a.24.24 0 00.245-.248A.24.24 0 001.99 0a.24.24 0 00-.244.249c0 .133.108.236.223.247l.021.001zM2.011 6.36a.24.24 0 00.245-.249.24.24 0 00-.244-.249.24.24 0 00-.244.249.24.24 0 00.244.249zm0 11.263a.24.24 0 00-.243.248.24.24 0 00.244.249.24.24 0 00.244-.249.252.252 0 00-.244-.248zm19.995-.018a.24.24 0 00-.245.248.24.24 0 00.245.25.24.24 0 00.244-.25.252.252 0 00-.244-.248z',
+    doubao: [
+      'M5.31 15.756c.172-3.75 1.883-5.999 2.549-6.739-3.26 2.058-5.425 5.658-6.358 8.308v1.12C1.501 21.513 4.226 24 7.59 24a6.59 6.59 0 002.2-.375c.353-.12.7-.248 1.039-.378.913-.899 1.65-1.91 2.243-2.992-4.877 2.431-7.974.072-7.763-4.5l.002.001z',
+      'M22.57 10.283c-1.212-.901-4.109-2.404-7.397-2.8.295 3.792.093 8.766-2.1 12.773a12.782 12.782 0 01-2.244 2.992c3.764-1.448 6.746-3.457 8.596-5.219 2.82-2.683 3.353-5.178 3.361-6.66a2.737 2.737 0 00-.216-1.084v-.002z',
+      'M14.303 1.867C12.955.7 11.248 0 9.39 0 7.532 0 5.883.677 4.545 1.807 2.791 3.29 1.627 5.557 1.5 8.125v9.201c.932-2.65 3.097-6.25 6.357-8.307.5-.318 1.025-.595 1.569-.829 1.883-.801 3.878-.932 5.746-.706-.222-2.83-.718-5.002-.87-5.617h.001z',
+      'M17.305 4.961a199.47 199.47 0 01-1.08-1.094c-.202-.213-.398-.419-.586-.622l-1.333-1.378c.151.615.648 2.786.869 5.617 3.288.395 6.185 1.898 7.396 2.8-1.306-1.275-3.475-3.487-5.266-5.323z',
+    ],
+    mistral: 'M17.143 3.429v3.428h-3.429v3.429h-3.428V6.857H6.857V3.43H3.43v13.714H0v3.428h10.286v-3.428H6.857v-3.429h3.429v3.429h3.429v-3.429h3.428v3.429h-3.428v3.428H24v-3.428h-3.43V3.429z',
+  }
+  const BRAND_COLORS = {
+    anthropic: '#d97757', openai: '#10a37f', gemini: '#4285f4', deepseek: '#4d6bfe', qwen: '#615ced',
+    glm: '#3859ff', kimi: '#111111', openrouter: '#6467f2', doubao: '#325ab4', mistral: '#ff7000', other: '#6b7280',
+  }
+  // 官方彩色应用图标（Simple Icons / SVG Logos / 品牌官网 favicon，落 src/web/public/model-icons）
+  const BRAND_IMAGES = {
+    deepseek: '/model-icons/deepseek.svg', gemini: '/model-icons/gemini.svg',
+    qwen: '/model-icons/qwen.svg', glm: '/model-icons/glm.png', claude: '/model-icons/claude.svg',
+    doubao: '/model-icons/doubao.png', openrouter: '/model-icons/openrouter.svg', mistral: '/model-icons/mistral.svg',
+  }
+  const BRAND_TESTS = [
+    ['claude', /claude/i],
+    ['anthropic', /anthropic/i],
+    ['openai', /openai|chatgpt|(^|[^a-z])gpt/i],
+    ['gemini', /gemini|google|generativelanguage/i],
+    ['deepseek', /deepseek/i],
+    ['qwen', /qwen|dashscope|aliyun|tongyi|通义/i],
+    ['glm', /glm|bigmodel|zhipu|智谱/i],
+    ['kimi', /moonshot|kimi/i],
+    ['openrouter', /openrouter/i],
+    ['doubao', /doubao|bytedance|volc/i],
+    ['mistral', /mistral/i],
+  ]
+  const HOST_TESTS = [
+    ['anthropic', /anthropic/],
+    ['gemini', /googleapis|generativelanguage|google\./],
+    ['deepseek', /deepseek/],
+    ['qwen', /dashscope|aliyun|qwen/],
+    ['glm', /bigmodel|zhipu/],
+    ['kimi', /moonshot/],
+    ['openrouter', /openrouter/],
+    ['doubao', /volc|bytedance/],
+    ['mistral', /mistral/],
+    ['openai', /openai/],
+  ]
+  function brandOf(name, cfg) {
+    const n = String(name || '').toLowerCase()
+    for (const [b, re] of BRAND_TESTS) if (re.test(n)) return b
+    const models = (cfg && Array.isArray(cfg.models) ? cfg.models.join(' ') : '').toLowerCase()
+    for (const [b, re] of BRAND_TESTS) if (re.test(models)) return b
+    const host = String((cfg && cfg.baseUrl) || '').toLowerCase()
+    for (const [b, re] of HOST_TESTS) if (re.test(host)) return b
+    return 'other'
+  }
+  // 模型选择器口径：先按供应商 key/名判，未命中再按模型 ID 判（如自定义供应商里的 deepseek-chat）
+  function brandOfModel(providerName, modelId, cfg) {
+    const b = brandOf(providerName, cfg)
+    return b !== 'other' ? b : brandOf(modelId)
+  }
+  const isDark = () => document.documentElement.dataset.theme === 'dark'
+  function iconImg(src, size) {
+    return '<img class="brand-ic" src="' + src + '" alt="" style="width:100%;height:100%;object-fit:contain;border-radius:inherit;display:block">'
+  }
+  function brandSvg(brand, big) {
+    const size = '100%'
+    if (brand === 'openai') return iconImg(isDark() ? '/model-icons/openai-white.svg' : '/model-icons/openai.svg', size)
+    if (brand === 'kimi') return iconImg(isDark() ? '/model-icons/kimi-white.svg' : '/model-icons/kimi.svg', size)
+    const src = BRAND_IMAGES[brand]
+    if (src) return iconImg(src, size)
+    const d = BRAND_ICONS[brand]
+    const paths = Array.isArray(d) ? d : d ? [d] : []
+    if (!paths.length) return ''
+    const color = brand === 'anthropic' ? (isDark() ? '#e8eaed' : '#181818') : (BRAND_COLORS[brand] || BRAND_COLORS.other)
+    const vb = brand === 'anthropic' ? '0 3.541 24 16.918' : '0 0 24 24'
+    return '<svg viewBox="' + vb + '" aria-hidden="true" fill="currentColor" style="width:100%;height:100%;color:' + color + '">' +
+      paths.map((p) => '<path d="' + p + '"/>').join('') + '</svg>'
+  }
+
   // 页面壳 / 搜索 / 分类 / 卡片 / 动作位 / 详情头的结构与绑定在包内（mgr.js + mgr.css），
   // 业务侧只提供数据与回调。缺包即抛错（不回落本地副本）。
   if (!window.FloriaWeb) throw new Error('@floria/web 包未加载（/webui/floria-web.iife.js 须先于 app.js）')
@@ -32,6 +117,9 @@
     deliverGridHtml,
     changesCardHtml,
   } = window.FloriaWeb
+
+  if (!window.FloriaWeb) throw new Error('@floria/web 包未加载（/webui/floria-web.iife.js 须先于 app.js）')
+  const { tokenHeatmapHtml } = window.FloriaWeb
 
   // ---------- 管理视图数据源（2026-08-15 起接后端 /gateway/plugins：只列本地已安装插件/技能） ----------
   // 结构镜像后端返回：{ plugins:{personal}, skills:{personal} }，每项 {n, d, v, k, en}。
@@ -6353,6 +6441,86 @@ function setFirstSendHash(v) { firstSendHash = v }
     )
   }
 
+  const USAGE_HEAT_WEEKS = 15
+  const USAGE_HEAT_CELL = 14
+  const USAGE_HEAT_REFRESH_MS = 60000
+  const USAGE_HEAT_METRIC_KEY = 'floria-usage-heat-metric'
+  const USAGE_HEAT_CACHE_KEY = 'floria-usage-heat-cache'
+  let usageHeatTimer = 0
+  let usageHeatData = null
+  let usageHeatMetric = 'tokens'
+  try {
+    if (localStorage.getItem(USAGE_HEAT_METRIC_KEY) === 'cost') usageHeatMetric = 'cost'
+  } catch {
+    /* 存储不可用用默认 */
+  }
+
+  function renderUsageHeat(data) {
+    const host = $('sb-usage')
+    if (!host || !data || typeof data.days !== 'object') return
+    usageHeatData = data
+    host.innerHTML = tokenHeatmapHtml(data.days, {
+      weeks: USAGE_HEAT_WEEKS,
+      cell: USAGE_HEAT_CELL,
+      gap: 1,
+      title: '',
+      currency: data.currency || '¥',
+      legend: false,
+      fluid: true,
+      total: false,
+      metric: usageHeatMetric,
+    })
+    try {
+      sessionStorage.setItem(USAGE_HEAT_CACHE_KEY, JSON.stringify(data))
+    } catch {
+      /* 存储不可用不缓存 */
+    }
+  }
+
+  function toggleUsageHeatMetric() {
+    usageHeatMetric = usageHeatMetric === 'cost' ? 'tokens' : 'cost'
+    try {
+      localStorage.setItem(USAGE_HEAT_METRIC_KEY, usageHeatMetric)
+    } catch {
+      /* 存储不可用不持久化 */
+    }
+    if (usageHeatData) renderUsageHeat(usageHeatData)
+  }
+
+  async function loadUsageHeat() {
+    if (needToken()) return
+    try {
+      const res = await fetch(apiUrl('/gateway/usage-calendar'))
+      if (!res.ok) return
+      const data = await res.json().catch(() => null)
+      if (data && typeof data.days === 'object') renderUsageHeat(data)
+    } catch {
+      /* 离线/失败保持上一次渲染 */
+    }
+  }
+
+  function initUsageHeat() {
+    const host = $('sb-usage')
+    if (host && host.dataset.metricBound !== '1') {
+      host.dataset.metricBound = '1'
+      host.addEventListener('click', toggleUsageHeatMetric)
+    }
+    try {
+      const cached = sessionStorage.getItem(USAGE_HEAT_CACHE_KEY)
+      if (cached) renderUsageHeat(JSON.parse(cached))
+    } catch {
+      /* 无缓存/坏缓存忽略，等拉取 */
+    }
+    loadUsageHeat()
+    clearInterval(usageHeatTimer)
+    usageHeatTimer = setInterval(() => {
+      if (document.visibilityState === 'visible') loadUsageHeat()
+    }, USAGE_HEAT_REFRESH_MS)
+    document.addEventListener('visibilitychange', () => {
+      if (document.visibilityState === 'visible') loadUsageHeat()
+    })
+  }
+
   // ---------- 侧栏开合核 ----------
   // 开合落地唯一实现：钉住态 + 可见态 + #sidebar.open + 折叠清拖拽调宽。recent.js 的 setPanel 委托本核
   // （弹层清理 / 行浮窗 / work 视图浮窗行状态留在其包装层）；卡（neurons/projects）只需「无导航收抽屉」
@@ -7829,86 +7997,6 @@ function setFirstSendHash(v) { firstSendHash = v }
   }
   function providerLabel(name) { return PROVIDER_LABELS[String(name || '').toLowerCase()] || name }
 
-  /* ---------- 供应商品牌图标（Simple Icons，内联自包含） ---------- */
-  const ICONS = {
-    anthropic: 'M17.3041 3.541h-3.6718l6.696 16.918H24Zm-10.6082 0L0 20.459h3.7442l1.3693-3.5527h7.0052l1.3693 3.5528h3.7442L10.5363 3.5409Zm-.3712 10.2232 2.2914-5.9456 2.2914 5.9456Z',
-    openai: 'M22.2819 9.8211a5.9847 5.9847 0 0 0-.5157-4.9108 6.0462 6.0462 0 0 0-6.5098-2.9A6.0651 6.0651 0 0 0 4.9807 4.1818a5.9847 5.9847 0 0 0-3.9977 2.9 6.0462 6.0462 0 0 0 .7427 7.0966 5.98 5.98 0 0 0 .511 4.9107 6.051 6.051 0 0 0 6.5146 2.9001A5.9847 5.9847 0 0 0 13.2599 24a6.0557 6.0557 0 0 0 5.7718-4.2058 5.9894 5.9894 0 0 0 3.9977-2.9001 6.0557 6.0557 0 0 0-.7475-7.0729zm-9.022 12.6081a4.4755 4.4755 0 0 1-2.8764-1.0408l.1419-.0804 4.7783-2.7582a.7948.7948 0 0 0 .3927-.6813v-6.7369l2.02 1.1686a.071.071 0 0 1 .038.052v5.5826a4.504 4.504 0 0 1-4.4945 4.4944zm-9.6607-4.1254a4.4708 4.4708 0 0 1-.5346-3.0137l.142.0852 4.783 2.7582a.7712.7712 0 0 0 .7806 0l5.8428-3.3685v2.3324a.0804.0804 0 0 1-.0332.0615L9.74 19.9502a4.4992 4.4992 0 0 1-6.1408-1.6464zM2.3408 7.8956a4.485 4.485 0 0 1 2.3655-1.9728V11.6a.7664.7664 0 0 0 .3879.6765l5.8144 3.3543-2.0201 1.1685a.0757.0757 0 0 1-.071 0l-4.8303-2.7865A4.504 4.504 0 0 1 2.3408 7.872zm16.5963 3.8558L13.1038 8.364 15.1192 7.2a.0757.0757 0 0 1 .071 0l4.8303 2.7913a4.4944 4.4944 0 0 1-.6765 8.1042v-5.6772a.79.79 0 0 0-.407-.667zm2.0107-3.0231l-.142-.0852-4.7735-2.7818a.7759.7759 0 0 0-.7854 0L9.409 9.2297V6.8974a.0662.0662 0 0 1 .0284-.0615l4.8303-2.7866a4.4992 4.4992 0 0 1 6.6802 4.66zM8.3065 12.863l-2.02-1.1638a.0804.0804 0 0 1-.038-.0567V6.0742a4.4992 4.4992 0 0 1 7.3757-3.4537l-.142.0805L8.704 5.459a.7948.7948 0 0 0-.3927.6813zm1.0976-2.3654l2.602-1.4998 2.6069 1.4998v2.9994l-2.5974 1.4997-2.6067-1.4997Z',
-    gemini: 'M11.04 19.32Q12 21.51 12 24q0-2.49.93-4.68.96-2.19 2.58-3.81t3.81-2.55Q21.51 12 24 12q-2.49 0-4.68-.93a12.3 12.3 0 0 1-3.81-2.58 12.3 12.3 0 0 1-2.58-3.81Q12 2.49 12 0q0 2.49-.96 4.68-.93 2.19-2.55 3.81a12.3 12.3 0 0 1-3.81 2.58Q2.49 12 0 12q2.49 0 4.68.96 2.19.93 3.81 2.55t2.55 3.81',
-    deepseek: 'M23.748 4.651c-.254-.124-.364.113-.512.233-.051.04-.094.09-.137.137-.372.397-.806.657-1.373.626-.829-.046-1.537.214-2.163.848-.133-.782-.575-1.248-1.247-1.548-.352-.155-.708-.311-.955-.65-.172-.24-.219-.509-.305-.774-.055-.16-.11-.323-.293-.35-.2-.031-.278.136-.356.276-.313.572-.434 1.202-.422 1.84.027 1.436.633 2.58 1.838 3.393.137.094.172.187.129.323-.082.28-.18.553-.266.833-.055.179-.137.218-.328.14a5.5 5.5 0 0 1-1.737-1.179c-.857-.828-1.631-1.743-2.597-2.46a12 12 0 0 0-.689-.47c-.985-.957.13-1.743.387-1.836.27-.098.094-.433-.778-.428-.872.003-1.67.295-2.687.685a3 3 0 0 1-.465.136 9.6 9.6 0 0 0-2.883-.101c-1.885.21-3.39 1.1-4.497 2.622C.082 8.776-.231 10.854.152 13.02c.403 2.284 1.568 4.175 3.36 5.653 1.857 1.533 3.997 2.284 6.438 2.14 1.482-.085 3.132-.284 4.994-1.86.47.234.962.328 1.78.398.629.058 1.235-.031 1.705-.129.735-.155.684-.836.418-.961-2.155-1.004-1.682-.595-2.112-.926 1.095-1.295 2.768-3.598 3.284-6.733.05-.346.115-.834.108-1.114-.004-.171.035-.238.23-.257a4.2 4.2 0 0 0 1.545-.475c1.397-.763 1.96-2.016 2.093-3.517.02-.23-.004-.467-.247-.588M11.58 18.168c-2.088-1.642-3.101-2.183-3.52-2.16-.39.024-.32.472-.234.763.09.288.207.487.371.74.114.167.192.416-.113.603-.673.416-1.842-.14-1.897-.168-1.361-.801-2.5-1.86-3.301-3.306-.775-1.393-1.225-2.888-1.299-4.482-.02-.385.094-.522.477-.592a4.7 4.7 0 0 1 1.53-.038c2.131.311 3.946 1.264 5.467 2.774.868.86 1.525 1.887 2.202 2.89.72 1.066 1.494 2.082 2.48 2.915.348.291.626.513.892.677-.802.09-2.14.109-3.055-.615zm1.001-6.44a.306.306 0 0 1 .415-.287.3.3 0 0 1 .113.074.3.3 0 0 1 .086.214c0 .17-.136.307-.308.307a.303.303 0 0 1-.306-.307m3.11 1.596c-.2.081-.4.151-.591.16a1.25 1.25 0 0 1-.798-.254c-.274-.23-.47-.358-.551-.758a1.7 1.7 0 0 1 .015-.588c.07-.327-.007-.537-.238-.727-.188-.156-.426-.199-.689-.199a.6.6 0 0 1-.254-.078.253.253 0 0 1-.114-.358 1 1 0 0 1 .192-.21c.356-.202.767-.136 1.146.016.352.144.618.408 1.001.782.392.451.462.576.685.915.176.264.336.536.446.848.066.194-.02.353-.25.45',
-    qwen: 'M23.919 14.545 20.817 9.17l1.47-2.544a.56.56 0 0 0 0-.566l-1.633-2.83a.57.57 0 0 0-.49-.283h-6.207L12.487.402a.57.57 0 0 0-.49-.284H8.732a.56.56 0 0 0-.49.284L5.139 5.775h-2.94a.56.56 0 0 0-.49.284L.077 8.887a.56.56 0 0 0 0 .567L3.18 14.83l-1.47 2.545a.56.56 0 0 0 0 .566l1.634 2.83a.57.57 0 0 0 .49.283h6.205l1.47 2.545a.57.57 0 0 0 .49.284h3.266a.57.57 0 0 0 .49-.284l3.104-5.375h2.94a.57.57 0 0 0 .49-.283l1.634-2.828a.55.55 0 0 0-.004-.568M8.733.686l1.634 2.828-1.634 2.828H21.8L20.164 9.17H7.425L5.63 6.06Zm1.306 19.801-6.205-.002 1.634-2.83h3.265L2.201 6.344h3.267q3.182 5.517 6.367 11.032zm10.124-5.66L18.53 12l-6.532 11.315-1.634-2.83c2.129-3.673 4.25-7.351 6.373-11.028h3.592l3.102 5.374z',
-    kimi: 'M21.765.351C22.998.351 24 1.353 24 2.586S22.998 4.82 21.765 4.82h-1.974c-.15 0-.26-.12-.26-.26V2.586A2.237 2.237 0 0 1 21.765.35M9.41 13.388l8.447-8.377c.16-.16.07-.471-.14-.471h-4.55s-.1.02-.14.06l-9.099 9.029c-.14.14-.35.02-.35-.21V4.81c0-.15-.1-.27-.221-.27H.22c-.12 0-.22.12-.22.27v18.57c0 .15.1.27.22.27h3.137c.12 0 .22-.12.22-.27v-3.79c0-.08.03-.16.08-.21l2.826-2.796c.07-.07.16-.08.241-.03l7.546 5.551a8.9 8.9 0 0 0 4.018 1.493c.12.01.23-.11.23-.27V19.76c0-.14-.08-.25-.19-.26a5.8 5.8 0 0 1-2.355-.942l-6.533-4.73c-.14-.09-.15-.32-.03-.441',
-    openrouter: 'M16.778 1.844v1.919q-.569-.026-1.138-.032-.708-.008-1.415.037c-1.93.126-4.023.728-6.149 2.237-2.911 2.066-2.731 1.95-4.14 2.75-.396.223-1.342.574-2.185.798-.841.225-1.753.333-1.751.333v4.229s.768.108 1.61.333c.842.224 1.789.575 2.185.799 1.41.798 1.228.683 4.14 2.75 2.126 1.509 4.22 2.11 6.148 2.236.88.058 1.716.041 2.555.005v1.918l7.222-4.168-7.222-4.17v2.176c-.86.038-1.611.065-2.278.021-1.364-.09-2.417-.357-3.979-1.465-2.244-1.593-2.866-2.027-3.68-2.508.889-.518 1.449-.906 3.822-2.59 1.56-1.109 2.614-1.377 3.978-1.466.667-.044 1.418-.017 2.278.02v2.176L24 6.014Z',
-    glm: 'M11.991 23.503a.24.24 0 00-.244.248.24.24 0 00.244.249.24.24 0 00.245-.249.24.24 0 00-.22-.247l-.025-.001zM9.671 5.365a1.697 1.697 0 011.099 2.132l-.071.172-.016.04-.018.054c-.07.16-.104.32-.104.498-.035.71.47 1.279 1.186 1.314h.366c1.309.053 2.338 1.173 2.286 2.523-.052 1.332-1.152 2.38-2.478 2.327h-.174c-.715.018-1.274.64-1.239 1.368 0 .124.018.23.053.337.209.373.54.658.96.8.75.23 1.517-.125 1.9-.782l.018-.035c.402-.64 1.17-.96 1.92-.711.854.284 1.378 1.226 1.099 2.167a1.661 1.661 0 01-2.077 1.102 1.711 1.711 0 01-.907-.711l-.017-.035c-.2-.323-.463-.58-.851-.711l-.056-.018a1.646 1.646 0 00-1.954.746 1.66 1.66 0 01-1.065.764 1.677 1.677 0 01-1.989-1.279c-.209-.906.332-1.83 1.257-2.043a1.51 1.51 0 01.296-.035h.018c.68-.071 1.151-.622 1.116-1.333a1.307 1.307 0 00-.227-.693 2.515 2.515 0 01-.366-1.403 2.39 2.39 0 01.366-1.208c.14-.195.21-.444.227-.693.018-.71-.506-1.261-1.186-1.332l-.07-.018a1.43 1.43 0 01-.299-.07l-.05-.019a1.7 1.7 0 01-1.047-2.114 1.68 1.68 0 012.094-1.101zm-5.575 10.11c.26-.264.639-.367.994-.27.355.096.633.379.728.74.095.362-.007.748-.267 1.013-.402.41-1.053.41-1.455 0a1.062 1.062 0 010-1.482zm14.845-.294c.359-.09.738.024.992.297.254.274.344.665.237 1.025-.107.36-.396.634-.756.718-.551.128-1.1-.22-1.23-.781a1.05 1.05 0 01.757-1.26zm-.064-4.39c.314.32.49.753.49 1.206 0 .452-.176.886-.49 1.206-.315.32-.74.5-1.185.5-.444 0-.87-.18-1.184-.5a1.727 1.727 0 010-2.412 1.654 1.654 0 012.369 0zm-11.243.163c.364.484.447 1.128.218 1.691a1.665 1.665 0 01-2.188.923c-.855-.36-1.26-1.358-.907-2.228a1.68 1.68 0 011.33-1.038c.593-.08 1.183.169 1.547.652zm11.545-4.221c.368 0 .708.2.892.524.184.324.184.724 0 1.048a1.026 1.026 0 01-.892.524c-.568 0-1.03-.47-1.03-1.048 0-.579.462-1.048 1.03-1.048zm-14.358 0c.368 0 .707.2.891.524.184.324.184.724 0 1.048a1.026 1.026 0 01-.891.524c-.569 0-1.03-.47-1.03-1.048 0-.579.461-1.048 1.03-1.048zm10.031-1.475c.925 0 1.675.764 1.675 1.706s-.75 1.705-1.675 1.705-1.674-.763-1.674-1.705c0-.942.75-1.706 1.674-1.706zm-2.626-.684c.362-.082.653-.356.761-.718a1.062 1.062 0 00-.238-1.028 1.017 1.017 0 00-.996-.294c-.547.14-.881.7-.752 1.257.13.558.675.907 1.225.783zm0 16.876c.359-.087.644-.36.75-.72a1.062 1.062 0 00-.237-1.019 1.018 1.018 0 00-.985-.301 1.037 1.037 0 00-.762.717c-.108.361-.017.754.239 1.028.245.263.606.377.953.305l.043-.01zM17.19 3.5a.631.631 0 00.628-.64c0-.355-.279-.64-.628-.64a.631.631 0 00-.628.64c0 .355.28.64.628.64zm-10.38 0a.631.631 0 00.628-.64c0-.355-.28-.64-.628-.64a.631.631 0 00-.628.64c0 .355.279.64.628.64zm-5.182 7.852a.631.631 0 00-.628.64c0 .354.28.639.628.639a.63.63 0 00.627-.606l.001-.034a.62.62 0 00-.628-.64zm5.182 9.13a.631.631 0 00-.628.64c0 .355.279.64.628.64a.631.631 0 00.628-.64c0-.355-.28-.64-.628-.64zm10.38.018a.631.631 0 00-.628.64c0 .355.28.64.628.64a.631.631 0 00.628-.64c0-.355-.279-.64-.628-.64zm5.182-9.148a.631.631 0 00-.628.64c0 .354.279.639.628.639a.631.631 0 00.628-.64c0-.355-.28-.64-.628-.64zm-.384-4.992a.24.24 0 00.244-.249.24.24 0 00-.244-.249.24.24 0 00-.244.249c0 .142.122.249.244.249zM11.991.497a.24.24 0 00.245-.248A.24.24 0 001.99 0a.24.24 0 00-.244.249c0 .133.108.236.223.247l.021.001zM2.011 6.36a.24.24 0 00.245-.249.24.24 0 00-.244-.249.24.24 0 00-.244.249.24.24 0 00.244.249zm0 11.263a.24.24 0 00-.243.248.24.24 0 00.244.249.24.24 0 00.244-.249.252.252 0 00-.244-.248zm19.995-.018a.24.24 0 00-.245.248.24.24 0 00.245.25.24.24 0 00.244-.25.252.252 0 00-.244-.248z',
-    doubao: [
-      'M5.31 15.756c.172-3.75 1.883-5.999 2.549-6.739-3.26 2.058-5.425 5.658-6.358 8.308v1.12C1.501 21.513 4.226 24 7.59 24a6.59 6.59 0 002.2-.375c.353-.12.7-.248 1.039-.378.913-.899 1.65-1.91 2.243-2.992-4.877 2.431-7.974.072-7.763-4.5l.002.001z',
-      'M22.57 10.283c-1.212-.901-4.109-2.404-7.397-2.8.295 3.792.093 8.766-2.1 12.773a12.782 12.782 0 01-2.244 2.992c3.764-1.448 6.746-3.457 8.596-5.219 2.82-2.683 3.353-5.178 3.361-6.66a2.737 2.737 0 00-.216-1.084v-.002z',
-      'M14.303 1.867C12.955.7 11.248 0 9.39 0 7.532 0 5.883.677 4.545 1.807 2.791 3.29 1.627 5.557 1.5 8.125v9.201c.932-2.65 3.097-6.25 6.357-8.307.5-.318 1.025-.595 1.569-.829 1.883-.801 3.878-.932 5.746-.706-.222-2.83-.718-5.002-.87-5.617h.001z',
-      'M17.305 4.961a199.47 199.47 0 01-1.08-1.094c-.202-.213-.398-.419-.586-.622l-1.333-1.378c.151.615.648 2.786.869 5.617 3.288.395 6.185 1.898 7.396 2.8-1.306-1.275-3.475-3.487-5.266-5.323z',
-    ],
-    mistral: 'M17.143 3.429v3.428h-3.429v3.429h-3.428V6.857H6.857V3.43H3.43v13.714H0v3.428h10.286v-3.428H6.857v-3.429h3.429v3.429h3.429v-3.429h3.428v3.429h-3.428v3.428H24v-3.428h-3.43V3.429z',
-  }
-  const BRAND_COLORS = {
-    anthropic: '#d97757', openai: '#10a37f', gemini: '#4285f4', deepseek: '#4d6bfe', qwen: '#615ced',
-    glm: '#3859ff', kimi: '#111111', openrouter: '#6467f2', doubao: '#325ab4', mistral: '#ff7000', other: '#6b7280',
-  }
-  // 官方彩色应用图标（Simple Icons / SVG Logos / 品牌官网 favicon，落 src/web/public/model-icons）
-  const BRAND_IMAGES = {
-    deepseek: '/model-icons/deepseek.svg', gemini: '/model-icons/gemini.svg',
-    qwen: '/model-icons/qwen.svg', glm: '/model-icons/glm.png', claude: '/model-icons/claude.svg',
-    doubao: '/model-icons/doubao.png', openrouter: '/model-icons/openrouter.svg', mistral: '/model-icons/mistral.svg',
-  }
-  const BRAND_TESTS = [
-    ['claude', /claude/i],
-    ['anthropic', /anthropic/i],
-    ['openai', /openai|chatgpt|(^|[^a-z])gpt/i],
-    ['gemini', /gemini|google|generativelanguage/i],
-    ['deepseek', /deepseek/i],
-    ['qwen', /qwen|dashscope|aliyun|tongyi|通义/i],
-    ['glm', /glm|bigmodel|zhipu|智谱/i],
-    ['kimi', /moonshot|kimi/i],
-    ['openrouter', /openrouter/i],
-    ['doubao', /doubao|bytedance|volc/i],
-    ['mistral', /mistral/i],
-  ]
-  const HOST_TESTS = [
-    ['anthropic', /anthropic/],
-    ['gemini', /googleapis|generativelanguage|google\./],
-    ['deepseek', /deepseek/],
-    ['qwen', /dashscope|aliyun|qwen/],
-    ['glm', /bigmodel|zhipu/],
-    ['kimi', /moonshot/],
-    ['openrouter', /openrouter/],
-    ['doubao', /volc|bytedance/],
-    ['mistral', /mistral/],
-    ['openai', /openai/],
-  ]
-  function brandOf(name, cfg) {
-    const n = String(name || '').toLowerCase()
-    for (const [b, re] of BRAND_TESTS) if (re.test(n)) return b
-    const models = (cfg && Array.isArray(cfg.models) ? cfg.models.join(' ') : '').toLowerCase()
-    for (const [b, re] of BRAND_TESTS) if (re.test(models)) return b
-    const host = String((cfg && cfg.baseUrl) || '').toLowerCase()
-    for (const [b, re] of HOST_TESTS) if (re.test(host)) return b
-    return 'other'
-  }
-  const isDark = () => document.documentElement.dataset.theme === 'dark'
-  function iconImg(src, size) {
-    return '<img class="brand-ic" src="' + src + '" alt="" style="width:100%;height:100%;object-fit:contain;border-radius:inherit;display:block">'
-  }
-  function brandSvg(brand, big) {
-    const size = '100%'
-    if (brand === 'openai') return iconImg(isDark() ? '/model-icons/openai-white.svg' : '/model-icons/openai.svg', size)
-    if (brand === 'kimi') return iconImg(isDark() ? '/model-icons/kimi-white.svg' : '/model-icons/kimi.svg', size)
-    const src = BRAND_IMAGES[brand]
-    if (src) return iconImg(src, size)
-    const d = ICONS[brand]
-    const paths = Array.isArray(d) ? d : d ? [d] : []
-    if (!paths.length) return ''
-    const color = brand === 'anthropic' ? (isDark() ? '#e8eaed' : '#181818') : (BRAND_COLORS[brand] || BRAND_COLORS.other)
-    const vb = brand === 'anthropic' ? '0 3.541 24 16.918' : '0 0 24 24'
-    return '<svg viewBox="' + vb + '" aria-hidden="true" fill="currentColor" style="width:100%;height:100%;color:' + color + '">' +
-      paths.map((p) => '<path d="' + p + '"/>').join('') + '</svg>'
-  }
 
   /* ---------- 数据 ---------- */
   function providers() { return CRED && CRED.providers ? CRED.providers : {} }
@@ -8135,16 +8223,21 @@ function setFirstSendHash(v) { firstSendHash = v }
     }
   }
   function renderModelGrid(host) { MgrUI.grid(host || modelSection() || BODY, modelGridOpts()) }
+  function capBadgesHtml(caps) {
+    return caps.map((c) => {
+      const icon = I[CAP_ICON[c]]
+      return icon ? '<span class="cap-ic" title="' + esc(c) + '" aria-label="' + esc(c) + '">' + icon + '</span>' : ''
+    }).join('')
+  }
   function modelItem(m) {
     const on = VIEW.selected.has(m.id)
-    const tags = []
-    if (m.vision) tags.push('识图')
-    if (m.tool) tags.push('工具绑定')
-    if (on) tags.push('已启用')
+    const meta = metaFor(VIEW.provider, m.id)
+    const caps = capsOf(meta, m)
     return {
       key: m.id,
-      name: m.id,
-      desc: [m.name, ...tags].filter(Boolean).join(' · '),
+      name: (meta && meta.name) || m.name || m.id,
+      desc: '',
+      badges: capBadgesHtml(caps),
       color: MgrUI.color(m.id),
       initial: (m.id[0] || '?').toUpperCase(),
       action: { on, key: m.id, title: on ? '已启用（点击停用）' : '未启用（点击启用）' },
@@ -8304,6 +8397,12 @@ function setFirstSendHash(v) { firstSendHash = v }
     }
     return '<section class="minfo-sec"><h3 class="mgr-dl-sech">API 价格<span class="minfo-src">每百万 tokens</span></h3>' + body + '</section>'
   }
+  // 能力图标（I 表的 cap* 键 + 悬停文本）
+  const CAP_ICON = {
+    文本生成: 'capText', 图片生成: 'capImage', 视频生成: 'capVideo', 音频生成: 'capAudio',
+    识图: 'capVision', 视频理解: 'capVideoIn', 音频输入: 'capAudioIn', 'PDF 输入': 'capPdf',
+    工具调用: 'capTools', 推理: 'capReasoning', 结构化输出: 'capStructured', 附件: 'capAttach', 开源权重: 'capOpenWeights',
+  }
   function capsOf(meta, catalogModel) {
     const caps = []
     if (meta) {
@@ -8336,8 +8435,13 @@ function setFirstSendHash(v) { firstSendHash = v }
     }
     let body
     if (caps.length) {
-      body = '<div class="chips">' + caps.map((c, i) =>
-        '<span class="chip' + (i < 3 ? ' strong' : '') + '">' + esc(c) + '</span>').join('') + '</div>'
+      body = '<div class="chips">' + caps.map((c, i) => {
+        const icon = I[CAP_ICON[c]]
+        const tip = esc(c)
+        return icon
+          ? '<span class="chip cap-chip' + (i < 3 ? ' strong' : '') + '" title="' + tip + '" aria-label="' + tip + '">' + icon + '</span>'
+          : '<span class="chip' + (i < 3 ? ' strong' : '') + '" title="' + tip + '">' + tip + '</span>'
+      }).join('') + '</div>'
     } else if (loading) {
       body = '<div class="minfo-note">正在加载模型能力…</div>'
     } else {
@@ -8389,11 +8493,11 @@ function setFirstSendHash(v) { firstSendHash = v }
     const on = PVIEW.selected.has(v.model)
     const loading = !MODELS_DEV && !MODELS_DEV_FAILED_AT
     const desc = (meta && meta.description) || ''
-    const sub = [meta && meta.name, meta && meta.family].filter(Boolean).join(' · ') ||
-      (catalogModel && catalogModel.name) || v.provider
+    const subParts = [...new Set([meta && meta.family].filter((x) => x && x !== v.model && x !== (meta && meta.name)))]
+    const sub = subParts.join(' · ')
     MgrUI.detail(BODY, {
       typeLabel: providerLabel(v.provider),
-      name: v.model,
+      name: (meta && meta.name) || (catalogModel && catalogModel.name) || v.model,
       sub,
       icon: brandSvg(brandOf(v.provider, cfg), true),
       color: MgrUI.color(v.provider),
@@ -8877,7 +8981,7 @@ function setFirstSendHash(v) { firstSendHash = v }
   }
 
   const pluginsCardDef = {
-    id: 'plugins', title: '插件', tip: '插件 / 技能 / 应用 / 模型', icon: 'dshPlugin', tab: true,
+    id: 'plugins', title: '插件', tip: '插件 / 技能 / 应用 / 模型', icon: 'plugAt', tab: true,
     mount(body, ctx) { PLUGINS_CTX = ctx; PLUGINS_BODY = body; renderMgrPlugins(body, ctx) },
     refresh() { renderMgrGrid() },
     deactivate() { if (modelsKind.deactivate) modelsKind.deactivate() },
@@ -15799,6 +15903,18 @@ function wkMerge3(base, local, remote) {
       getStartLinks: allProjectLinks,
       launchTarget: launchSideBrowserTarget,
       engineCall: engineCardCall,
+      onElementRequest: ({ mode, instruction, url, tag, selector, label, text }) => {
+        const lines = [
+          mode === 'modify' ? '请修改所选网页元素。' : '请解释所选网页元素。',
+          '页面：' + (url || '未知'),
+          '元素：' + tag + (label ? ' · ' + label : ''),
+          '选择器：' + selector,
+        ]
+        if (text) lines.push('可见文字：' + text)
+        lines.push('要求：' + instruction)
+        composerAppendText('\n' + lines.join('\n') + '\n')
+        composerFocus()
+      },
       onChange: syncBrowserButton,
       // 自动注册：组件为 /preview/<label>/、/backend/<label>/ web 帧上报 mount/unmount/active，
       // 这里把帧挂进卡片总线——预览卡（floria-pv）的 broadcast 与 src-open 才能经同一总线到达。
@@ -17821,36 +17937,23 @@ document.addEventListener('click', (e) => {
       html += `<button type="button" class="cell"><span class="cellLabel">模型</span><span class="cellValue">${esc(mname)}</span><span class="cellChevron">${I.dshChevRight}</span></button>`
       html += `<button type="button" class="cell"><span class="cellLabel">推理等级</span><span class="cellValue">${esc(ename)}</span><span class="cellChevron">${I.dshChevRight}</span></button>`
     } else if (msel.pane === 'model') {
-      // dsh model 面板：.groups > .group[.groupTitle + .option×]，check 尾勾；分组按凭据池供应商（与 MGR 模型 tab 同判据）
+      // dsh model 面板：扁平 .option×（不显供应商标题），每项前置模型品牌图标 + 名称，check 尾勾；
+      // 同 ID 多供应商各成一条，不按 ID 去重
       const rows = mselRows()
       if (!rows.length) {
         html += `<div class="empty">暂无模型</div>`
       } else {
         html += `<div class="groups">`
-        // 分组按供应商（providerId 区分同标签的不同供应商条目）；同 ID 多供应商各成一条，不按 ID 去重
-        const groups = []
-        for (const r of rows) {
-          const key = r.providerId || r.provider || modelProviderOf({ k: r.id, v: r.id })
-          const title = r.provider || r.providerId || modelProviderOf({ k: r.id, v: r.id })
-          let g = groups.find((x) => x.key === key)
-          if (!g) { g = { key, provider: title, items: [] }; groups.push(g) }
-          g.items.push(r)
-        }
-        let idx = 0
         const cur = currentChoice()
         const curId = cur?.model.id
         const curProv = cur?.providerId || ''
-        for (const g of groups) {
-          html += `<div class="group"><div class="groupTitle">${esc(g.provider)}</div>`
-          for (const r of g.items) {
-            const on = idx === msel.active ? ' on' : ''
-            // 能区分供应商时按 (供应商, 模型) 匹配；否则回落仅按模型 ID
-            const selected = r.id === curId && (r.providerId ? r.providerId === curProv : true)
-            html += `<button type="button" class="option${on}" data-idx="${idx}" role="menuitemradio" aria-checked="${selected}"><span class="optionCopy"><span class="modelName">${esc(r.id)}</span></span><span class="check">${selected ? I.dshCheck : ''}</span></button>`
-            idx++
-          }
-          html += `</div>`
-        }
+        rows.forEach((r, idx) => {
+          const on = idx === msel.active ? ' on' : ''
+          // 能区分供应商时按 (供应商, 模型) 匹配；否则回落仅按模型 ID
+          const selected = r.id === curId && (r.providerId ? r.providerId === curProv : true)
+          const icon = brandSvg(brandOfModel(r.providerId || r.provider || '', r.id))
+          html += `<button type="button" class="option${on}" data-idx="${idx}" role="menuitemradio" aria-checked="${selected}">${icon ? `<span class="modelIcon" aria-hidden="true">${icon}</span>` : ''}<span class="optionCopy"><span class="modelName">${esc(r.id)}</span></span><span class="check">${selected ? I.dshCheck : ''}</span></button>`
+        })
         html += `</div>`
       }
     } else if (msel.pane === 'effort') {
@@ -19884,6 +19987,7 @@ function setApprovalPending(v) { approvalPending = v }
     // 应用目录补拉（2026-10-10）：工作区根 .claude/preview 申报的应用清单 + 已启用侧栏 tab。
     // boot 时 token 未就绪会取空，故与 loadSessions 同点补拉；断连重连自愈走同点（hideGate 即恢复口）。
     syncGlobalPlugins()
+    authData.loadUsageHeat?.() // 侧栏 Token 消耗热力图（boot 时 token 未就绪会早退，解锁后补拉）
     initLive()
     // 恢复当前界面（gToken 已就绪）：预览态重挂 iframe、管理视图补拉数据、会话态增量刷新
     if (state.preview) authUi.route()
@@ -20900,7 +21004,7 @@ function setGatewayPorts(p) { gwApproval = p.approval; gwSendPort = p.send; gwMe
     })
     setAuthPorts({
       ui: { route, closeMentionPop, renderRecent },
-      data: { loadMgrData, loadModelsData, ensureWork },
+      data: { loadMgrData, loadModelsData, ensureWork, loadUsageHeat },
       send: { syncGwSend },
     })
     setLiveModelHook(applySessionModel) // 实时同步：CLI 上报模型 → 校准输入栏模型 seat
@@ -20922,6 +21026,7 @@ function setGatewayPorts(p) { gwApproval = p.approval; gwSendPort = p.send; gwMe
     bootRegistry()
     initWork()
     initSideBrowser() // 侧边浏览器（右缘抽屉）：挂载 + inline 卡注册
+    initUsageHeat() // 侧栏左上角 Token 消耗热力图小件
     route()
     if (GATEWAY) initGateway()
     else if (window.__FLORIA_DEMO__) composerPlaceholder('输入消息，Enter 发送') // ?demo=1：无后端但界面按可编辑态展示

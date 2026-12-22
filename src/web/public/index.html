@@ -27,10 +27,10 @@
   <link rel="stylesheet" href="/vendor/katex/katex.min.css?v=473" />
   <!-- UI 基础包（@floria/web，2026-10-24）：主题令牌 + reset + 统一滚动条。须排在业务样式之前，
        app.js 之前另加载其 IIFE（window.FloriaWeb）。源 = SubPj1-FloriaWebUI安装包开发/packages/web/。 -->
-  <link rel="stylesheet" href="/webui/floria-web.css?v=17" />
+  <link rel="stylesheet" href="/webui/floria-web.css?v=24" />
   <link rel="stylesheet" href="/styles.css?v=790" />
   <!-- 侧边浏览器（GUI 形态）：右列抽屉样式，对照 SubPj6-FloriaGUI；只在 chat 模式由宿主挂载。 -->
-  <link rel="stylesheet" href="/browser/floria-sidebar-browser.css?v=1032" />
+  <link rel="stylesheet" href="/browser/floria-sidebar-browser.css?v=1054" />
 </head>
 <body>
 <div id="app">
@@ -53,6 +53,8 @@
           </div>
         </div>
         <div id="chat-panel">
+        <!-- 侧栏左上角 Token 消耗热力图小件（sidebar/usage-heat.js → /gateway/usage-calendar → @floria/web tokenHeatmapHtml） -->
+        <div class="sb-usage" id="sb-usage"></div>
         <!-- 管理入口 tabs（第一方会话/插件/预览 + 已启用的应用）：renderMgrTabs() 按 CARDS + APP_TABS + EXT 生成 -->
         <div class="mgr-tabs" id="mgr-tabs"></div>
         <div id="recent">
@@ -314,20 +316,20 @@
 <script src="/vendor/fflate.js?v=1"></script>
 <!-- UI 基础包 IIFE（2026-10-24）：挂 window.FloriaWeb（I / esc / fromHtml / VERSION），
      核心图标表改为转调本全局；fileIcon 改由 /cm6 包的 dsh 图标族提供。须在 app.js 之前加载，缺包时模块直接抛错。 -->
-<script src="/webui/floria-web.iife.js?v=17"></script>
+<script src="/webui/floria-web.iife.js?v=24"></script>
 <!-- 离线演示模式（2026-11-13）：?demo=1 时用静态数据渲染真实界面，不连网关；须在 app.js 之前
      装好 fetch/EventSource 垫片，供预览卡 iframe 内嵌（.claude/preview/floria-map）。 -->
 <script src="/demo-data.js?v=4"></script>
 <script src="/demo-mode.js?v=1"></script>
 <!-- 侧边浏览器组件（2026-12-09）：SubPj5 包构建的全局 IIFE，挂 window.FloriaSideBrowser；
      side-browser-host.js 显式取用，缺失即抛错，故须在 app.js 之前加载。 -->
-<script src="/browser/floria-side-browser.iife.js?v=1"></script>
+<script src="/browser/floria-side-browser.iife.js?v=1054"></script>
 <!-- 中央弹窗液态玻璃壳（2026-12-18）：SubPj5 包构建的全局 IIFE，挂 window.FloriaGlassDialog；
      各中央弹窗经 open() 调用，须在 app.js 之前加载。 -->
-<script src="/browser/floria-glass-dialog.iife.js?v=1032"></script>
+<script src="/browser/floria-glass-dialog.iife.js?v=1054"></script>
 <!-- 液态玻璃菜单族（2026-12-18）：SubPj5 包构建的全局 IIFE，挂 window.FloriaGlassMenus
      （右键菜单 / 侧栏项目选择器），须在 app.js 之前加载。 -->
-<script src="/browser/floria-glass-menus.iife.js?v=1032"></script>
-<script src="/app.js?v=1032"></script>
+<script src="/browser/floria-glass-menus.iife.js?v=1054"></script>
+<script src="/app.js?v=1054"></script>
 </body>
 </html>

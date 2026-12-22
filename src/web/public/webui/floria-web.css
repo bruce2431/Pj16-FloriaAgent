@@ -191,8 +191,11 @@ html[data-theme="dark"] {
 .mgr-ic.ic { background: none; color: var(--text-2); }
 .mgr-ic.ic svg { width: 24px; height: 24px; }
 .mgr-meta { flex: 1; min-width: 0; }
-.mgr-name { font-size: 15px; font-weight: 600; color: var(--text); display: flex; align-items: center; gap: 6px; }
+.mgr-name { font-size: 15px; font-weight: 600; color: var(--text); display: flex; align-items: center; gap: 6px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
 .mgr-desc { font-size: 12px; color: var(--text-2); margin-top: 2px; line-height: 1.5; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.mgr-badges { display: flex; flex-wrap: wrap; align-items: center; gap: 2px; margin-top: 4px; color: var(--text-3); }
+.mgr-badges .cap-ic { display: inline-flex; align-items: center; justify-content: center; width: 22px; height: 22px; cursor: default; }
+.mgr-badges svg { width: 15px; height: 15px; display: block; }
 /* 动作位（Codex 风）：细线 + = 未安装/未启用，✓ = 已安装/已启用；悬停才浮底 */
 .mgr-act-btn { flex: none; width: 32px; height: 32px; border-radius: 8px; display: inline-flex; align-items: center; justify-content: center; color: var(--text-2); transition: background 0.15s, color 0.15s; }
 .mgr-act-btn svg { width: 17px; height: 17px; }
@@ -325,3 +328,100 @@ html[data-theme="dark"] {
   color: var(--text-3); font: inherit; font-size: 12px; text-align: left; cursor: pointer;
 }
 .chg-toggle:hover { background: var(--hover); color: var(--text-2); }
+
+
+/* Token 消耗热力图（heatmap.js 配套）。只含本组件族类名，令牌取自 theme.css。 */
+:root {
+  --thm-empty: #eceef2;
+  --thm-strong: #162e9c;
+  --thm-l1: #c3d1ff;
+  --thm-l2: #8ea6fd;
+  --thm-l3: #5a7bf5;
+  --thm-l4: #2f4fd6;
+  --thm-l5: #162e9c;
+}
+html[data-theme="dark"] {
+  --thm-empty: #26272b;
+  --thm-strong: #a8beff;
+  --thm-l1: #26418f;
+  --thm-l2: #3a63e0;
+  --thm-l3: #6c8cff;
+  --thm-l4: #a8beff;
+  --thm-l5: #e6edff;
+}
+
+.thm {
+  display: inline-flex;
+  flex-direction: column;
+  gap: 8px;
+  width: fit-content;
+  max-width: 100%;
+  color: var(--text);
+  font-size: 12px;
+  line-height: 1.2;
+  user-select: none;
+}
+.thm-head { display: flex; flex-direction: column; gap: 2px; }
+.thm-title { font-size: 11px; font-weight: 500; color: var(--text-2); letter-spacing: 0.02em; white-space: nowrap; }
+.thm-sum { display: flex; align-items: baseline; gap: 8px; }
+.thm-tok { font-size: 15px; font-weight: 600; line-height: 1.25; color: var(--text); font-variant-numeric: tabular-nums; white-space: nowrap; }
+.thm-money { font-size: 12px; color: var(--text-2); font-variant-numeric: tabular-nums; white-space: nowrap; }
+.thm-empty-txt { font-size: 13px; font-weight: 500; color: var(--text-3); }
+
+.thm-plot { display: flex; flex-direction: column; gap: 4px; }
+.thm-months {
+  display: grid;
+  grid-auto-flow: column;
+  grid-auto-columns: var(--thm-cell, 10px);
+  column-gap: var(--thm-gap, 2px);
+  height: 12px;
+}
+.thm-month { font-size: 9px; line-height: 12px; color: var(--text-3); white-space: nowrap; overflow: visible; }
+.thm-weeks {
+  display: grid;
+  grid-auto-flow: column;
+  grid-auto-columns: var(--thm-cell, 10px);
+  grid-template-rows: repeat(7, var(--thm-cell, 10px));
+  gap: var(--thm-gap, 2px);
+}
+/* 竖向布局：每周一行（周一..周日 7 列），月标占行首列（小号右对齐）。 */
+.thm-weeks.thm-grid-v {
+  grid-auto-flow: row;
+  grid-auto-columns: auto;
+  grid-template-columns: auto repeat(7, var(--thm-cell, 10px));
+  grid-template-rows: none;
+  align-items: center;
+}
+.thm-grid-v .thm-month { text-align: right; padding-right: 2px; line-height: 1; }
+.thm-vert .thm-plot { gap: 0; }
+/* 竖向铺满：7 列等分容器宽、方格居中且边长封顶在文字大小（14px）。 */
+.thm-fluid-wrap { width: 100%; }
+.thm-weeks.thm-grid-v.thm-fluid { grid-template-columns: auto repeat(7, minmax(0, 1fr)); width: 100%; }
+.thm-fluid .thm-cell { width: 14px; max-width: 14px; height: 14px; justify-self: center; }
+/* 横向铺满：周列等分容器宽，方格按列宽等比成正方形、与月份标签列对齐。 */
+.thm-fluid-h { width: 100%; }
+.thm-fluid-h .thm-weeks,
+.thm-fluid-h .thm-months { width: 100%; grid-auto-columns: minmax(0, 1fr); }
+.thm-fluid-h .thm-weeks { grid-template-rows: repeat(7, auto); }
+.thm-fluid-h .thm-weeks .thm-cell { width: 100%; height: auto; aspect-ratio: 1; }
+
+.thm-cell {
+  display: block;
+  width: var(--thm-cell, 10px);
+  height: var(--thm-cell, 10px);
+  border-radius: calc(var(--thm-cell, 10px) * 0.22);
+  background: var(--thm-empty);
+}
+.thm-cell[data-level="1"] { background: var(--thm-l1); }
+.thm-cell[data-level="2"] { background: var(--thm-l2); }
+.thm-cell[data-level="3"] { background: var(--thm-l3); }
+.thm-cell[data-level="4"] { background: var(--thm-l4); }
+.thm-cell[data-level="5"] { background: var(--thm-l5); }
+/* 线性强度：按 --thm-p（当日值 / 窗口最大值）在底色与强色间连续混色。 */
+.thm-cell[data-date] { background: color-mix(in srgb, var(--thm-strong) var(--thm-p, 0%), var(--thm-empty)); }
+.thm-pad { background: transparent; }
+.thm-weeks .thm-cell:not(.thm-pad) { transition: transform 0.1s ease; }
+.thm-weeks .thm-cell:not(.thm-pad):hover { outline: 1px solid var(--text-2); outline-offset: 1px; }
+
+.thm-foot { display: flex; align-items: center; justify-content: flex-end; gap: var(--thm-gap, 2px); }
+.thm-legend-txt { font-size: 10px; color: var(--text-3); margin: 0 3px; }

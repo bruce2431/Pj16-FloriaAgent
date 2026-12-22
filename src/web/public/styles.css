@@ -1441,6 +1441,7 @@ html[data-theme="dark"] #cmd-pop .row.rowActive { background: rgba(77, 107, 254,
 }
 :is(#model-pop, #perm-pop) .option:hover, :is(#model-pop, #perm-pop) .option.on { background: var(--hover-ink); }
 :is(#model-pop, #perm-pop) .optionCopy { display: flex; flex: 1; flex-direction: column; min-width: 0; }
+:is(#model-pop, #perm-pop) .modelIcon { display: flex; align-items: center; justify-content: center; flex: 0 0 18px; width: 18px; height: 18px; border-radius: 4px; overflow: hidden; }
 :is(#model-pop, #perm-pop) .modelName { overflow: hidden; color: inherit; font-size: 14px; line-height: 20px; font-weight: 500; text-overflow: ellipsis; white-space: nowrap; }
 :is(#model-pop, #perm-pop) .description { overflow: hidden; color: var(--ink-3); font-size: 12px; line-height: 18px; text-overflow: ellipsis; white-space: nowrap; }
 :is(#model-pop, #perm-pop) .check { display: grid; place-items: center; flex: 0 0 18px; color: var(--ink); }
@@ -1622,6 +1623,11 @@ body.sb-resizing #input-wrap.docked { transition: none !important; }
 body.sb-resizing { cursor: grabbing !important; user-select: none; }
 
 .panel-header { display: flex; align-items: center; justify-content: space-between; padding: 14px 12px 10px 16px; }
+/* 侧栏左上角 Token 消耗热力图小件（sidebar/usage-heat.js → @floria/web .thm 组件）：无底框无标题，空态收起 */
+.sb-usage { margin: 0 12px 10px 16px; }
+.sb-usage:empty { display: none; }
+.sb-usage .thm { width: 100%; max-width: 100%; }
+.sb-usage .thm-weeks { cursor: pointer; }
 .floria-logo { display: flex; align-items: center; gap: 7px; font-size: 19px; font-weight: 800; letter-spacing: -0.3px; color: var(--text); background: none; border: 0; padding: 0; cursor: pointer; font-family: inherit; }
 /* 液态玻璃风格的常驻胶囊按钮（低栏三入口 / 项目选择器触发）：纯 CSS 绘制、不进玻璃引擎，
    点开时才挂载玻璃弹层。 */
@@ -1776,6 +1782,8 @@ body.sb-resizing { cursor: grabbing !important; user-select: none; }
 .models-view .chips { display: flex; flex-wrap: wrap; gap: 8px; margin-top: 14px; }
 .models-view .chip { padding: 5px 13px; border-radius: 999px; background: var(--hover); color: var(--text-2); font-size: 12.5px; line-height: 1.5; }
 .models-view .chip.strong { background: var(--active); color: var(--text); }
+.models-view .chip.cap-chip { display: inline-flex; align-items: center; justify-content: center; width: 32px; height: 32px; padding: 0; cursor: default; }
+.models-view .chip.cap-chip svg { width: 17px; height: 17px; display: block; }
 .models-view .minfo-note { margin-top: 12px; font-size: 12.5px; line-height: 1.6; color: var(--text-3); }
 .models-view .minfo-note.warn { color: var(--warn-fg); }
 @media (max-width: 640px) { .models-view .price-grid { grid-template-columns: repeat(2, minmax(0, 1fr)); } }

@@ -24,6 +24,7 @@ import { initCodeBlock } from './core/markdown.js'
 import { saveMgrView } from './core/storage.js'
 import { gwSend, syncGwSend } from './inputbar/send.js'
 import { openSearch } from './sidebar/bubble-search.js'
+import { initUsageHeat, loadUsageHeat } from './sidebar/usage-heat.js'
 import { renderProject } from './sidebar/mgr.js'
 import { setPanel, newWebSession, renderRecent, getFirstSendHash, setFirstSendHash } from './sidebar/recent.js'
 import { initWork, ensureWork } from './sidebar/work.js'
@@ -141,7 +142,7 @@ import { renderSummary } from './chat/summary.js'
     })
     setAuthPorts({
       ui: { route, closeMentionPop, renderRecent },
-      data: { loadMgrData, loadModelsData, ensureWork },
+      data: { loadMgrData, loadModelsData, ensureWork, loadUsageHeat },
       send: { syncGwSend },
     })
     setLiveModelHook(applySessionModel) // 实时同步：CLI 上报模型 → 校准输入栏模型 seat
@@ -163,6 +164,7 @@ import { renderSummary } from './chat/summary.js'
     bootRegistry()
     initWork()
     initSideBrowser() // 侧边浏览器（右缘抽屉）：挂载 + inline 卡注册
+    initUsageHeat() // 侧栏左上角 Token 消耗热力图小件
     route()
     if (GATEWAY) initGateway()
     else if (window.__FLORIA_DEMO__) composerPlaceholder('输入消息，Enter 发送') // ?demo=1：无后端但界面按可编辑态展示

@@ -3,13 +3,14 @@
 import { hideGate } from '../engine/auth.js'
 import { needToken, apiSetModel } from '../engine/gateway.js'
 import { I } from '../core/icons.js'
+import { brandOfModel, brandSvg } from '../core/model-brand.js'
 import { inputEl, state } from '../engine/state.js'
 import { esc, toast } from '../core/util.js'
 import { isTouch } from '../core/device.js'
 import { EFFORT_LEVELS, cmd, msel, modelPop, modelSeatEl, closeCmdPop } from './commands.js'
 import { closePermPop } from './permission-select.js'
 import { closeMentionPop } from './mention.js'
-import { MGR, MODELS, MODELS_LOADING, MODELS_ERR, loadModelsData, modelProviderOf } from '../sidebar/mgr-data.js'
+import { MGR, MODELS, MODELS_LOADING, MODELS_ERR, loadModelsData } from '../sidebar/mgr-data.js'
 /* @module inputbar/model-select.js */
   // 模型目录条目：{ id=模型 ID, providerId=供应商 Key（网关下发 items[].providerId）, provider=展示标签 }。
   // 同一模型 ID 可被多个供应商声明（2026-11-28）：按 (providerId, id) 逐条保留，不可按 ID 去重，
@@ -247,36 +248,23 @@ import { MGR, MODELS, MODELS_LOADING, MODELS_ERR, loadModelsData, modelProviderO
       html += `<button type="button" class="cell"><span class="cellLabel">模型</span><span class="cellValue">${esc(mname)}</span><span class="cellChevron">${I.dshChevRight}</span></button>`
       html += `<button type="button" class="cell"><span class="cellLabel">推理等级</span><span class="cellValue">${esc(ename)}</span><span class="cellChevron">${I.dshChevRight}</span></button>`
     } else if (msel.pane === 'model') {
-      // dsh model 面板：.groups > .group[.groupTitle + .option×]，check 尾勾；分组按凭据池供应商（与 MGR 模型 tab 同判据）
+      // dsh model 面板：扁平 .option×（不显供应商标题），每项前置模型品牌图标 + 名称，check 尾勾；
+      // 同 ID 多供应商各成一条，不按 ID 去重
       const rows = mselRows()
       if (!rows.length) {
         html += `<div class="empty">暂无模型</div>`
       } else {
         html += `<div class="groups">`
-        // 分组按供应商（providerId 区分同标签的不同供应商条目）；同 ID 多供应商各成一条，不按 ID 去重
-        const groups = []
-        for (const r of rows) {
-          const key = r.providerId || r.provider || modelProviderOf({ k: r.id, v: r.id })
-          const title = r.provider || r.providerId || modelProviderOf({ k: r.id, v: r.id })
-          let g = groups.find((x) => x.key === key)
-          if (!g) { g = { key, provider: title, items: [] }; groups.push(g) }
-          g.items.push(r)
-        }
-        let idx = 0
         const cur = currentChoice()
         const curId = cur?.model.id
         const curProv = cur?.providerId || ''
-        for (const g of groups) {
-          html += `<div class="group"><div class="groupTitle">${esc(g.provider)}</div>`
-          for (const r of g.items) {
-            const on = idx === msel.active ? ' on' : ''
-            // 能区分供应商时按 (供应商, 模型) 匹配；否则回落仅按模型 ID
-            const selected = r.id === curId && (r.providerId ? r.providerId === curProv : true)
-            html += `<button type="button" class="option${on}" data-idx="${idx}" role="menuitemradio" aria-checked="${selected}"><span class="optionCopy"><span class="modelName">${esc(r.id)}</span></span><span class="check">${selected ? I.dshCheck : ''}</span></button>`
-            idx++
-          }
-          html += `</div>`
-        }
+        rows.forEach((r, idx) => {
+          const on = idx === msel.active ? ' on' : ''
+          // 能区分供应商时按 (供应商, 模型) 匹配；否则回落仅按模型 ID
+          const selected = r.id === curId && (r.providerId ? r.providerId === curProv : true)
+          const icon = brandSvg(brandOfModel(r.providerId || r.provider || '', r.id))
+          html += `<button type="button" class="option${on}" data-idx="${idx}" role="menuitemradio" aria-checked="${selected}">${icon ? `<span class="modelIcon" aria-hidden="true">${icon}</span>` : ''}<span class="optionCopy"><span class="modelName">${esc(r.id)}</span></span><span class="check">${selected ? I.dshCheck : ''}</span></button>`
+        })
         html += `</div>`
       }
     } else if (msel.pane === 'effort') {

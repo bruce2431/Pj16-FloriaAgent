@@ -11,6 +11,7 @@ import { live, state } from '../engine/state.js'
 import { findSession } from '../engine/sessions.js'
 import { isGlobalLabel } from '../engine/ext-runtime.js'
 import { activeWorkLabel, toast } from '../../core/util.js'
+import { composerAppendText, composerFocus } from '../../inputbar/composer-cm.js'
 /* @module feature/side-browser/side-browser-host.js */
 
   // 引擎卡调用：POST /gateway/card-call（label=@engine）→ SubPj6 托管的 moli 驱动库。
@@ -340,6 +341,18 @@ import { activeWorkLabel, toast } from '../../core/util.js'
       getStartLinks: allProjectLinks,
       launchTarget: launchSideBrowserTarget,
       engineCall: engineCardCall,
+      onElementRequest: ({ mode, instruction, url, tag, selector, label, text }) => {
+        const lines = [
+          mode === 'modify' ? '请修改所选网页元素。' : '请解释所选网页元素。',
+          '页面：' + (url || '未知'),
+          '元素：' + tag + (label ? ' · ' + label : ''),
+          '选择器：' + selector,
+        ]
+        if (text) lines.push('可见文字：' + text)
+        lines.push('要求：' + instruction)
+        composerAppendText('\n' + lines.join('\n') + '\n')
+        composerFocus()
+      },
       onChange: syncBrowserButton,
       // 自动注册：组件为 /preview/<label>/、/backend/<label>/ web 帧上报 mount/unmount/active，
       // 这里把帧挂进卡片总线——预览卡（floria-pv）的 broadcast 与 src-open 才能经同一总线到达。

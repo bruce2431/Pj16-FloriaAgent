@@ -13,6 +13,7 @@ import { handleFileRoutes } from './files.js'
 import { handlePreviewRoutes } from './preview.js'
 import { handleSessionRoutes } from './sessions.js'
 import { handleSystemRoutes } from './system.js'
+import { handleUsageRoutes } from './usage.js'
 import type { RouteContext, RouteHandler } from './types.js'
 
 const ROUTE_HANDLERS: RouteHandler[] = [
@@ -21,6 +22,7 @@ const ROUTE_HANDLERS: RouteHandler[] = [
   handleSessionRoutes,
   handlePreviewRoutes,
   handleFileRoutes,
+  handleUsageRoutes,
 ]
 
 export async function handleRequest(req: IncomingMessage, res: ServerResponse, root: string): Promise<void> {

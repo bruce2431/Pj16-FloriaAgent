@@ -156,6 +156,7 @@ import { syncGlobalPlugins } from './ext-runtime.js'
     // 应用目录补拉（2026-10-10）：工作区根 .claude/preview 申报的应用清单 + 已启用侧栏 tab。
     // boot 时 token 未就绪会取空，故与 loadSessions 同点补拉；断连重连自愈走同点（hideGate 即恢复口）。
     syncGlobalPlugins()
+    authData.loadUsageHeat?.() // 侧栏 Token 消耗热力图（boot 时 token 未就绪会早退，解锁后补拉）
     initLive()
     // 恢复当前界面（gToken 已就绪）：预览态重挂 iframe、管理视图补拉数据、会话态增量刷新
     if (state.preview) authUi.route()

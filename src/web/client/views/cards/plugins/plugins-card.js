@@ -50,7 +50,7 @@ import { agentsKind, commandsKind, hooksKind, mcpKind, cronKind } from './kind-c
   }
 
   const pluginsCardDef = {
-    id: 'plugins', title: '插件', tip: '插件 / 技能 / 应用 / 模型', icon: 'dshPlugin', tab: true,
+    id: 'plugins', title: '插件', tip: '插件 / 技能 / 应用 / 模型', icon: 'plugAt', tab: true,
     mount(body, ctx) { PLUGINS_CTX = ctx; PLUGINS_BODY = body; renderMgrPlugins(body, ctx) },
     refresh() { renderMgrGrid() },
     deactivate() { if (modelsKind.deactivate) modelsKind.deactivate() },

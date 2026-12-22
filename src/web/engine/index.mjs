@@ -1006,7 +1006,7 @@ class Driver {
 
     async 'page.evaluate'(args) {
       const tab = this.#getTab(args);
-      this.#markActivity(tab, { kind: 'evaluate' });
+      if (args.source !== 'element-picker') this.#markActivity(tab, { kind: 'evaluate' });
       const expression = String(args.expression ?? '');
       if (!expression.trim()) throw new ToolError('E_INTERNAL', '缺少 expression');
       const timeoutMs = Math.min(60000, Math.max(500, Number(args.timeout) || 15000));
