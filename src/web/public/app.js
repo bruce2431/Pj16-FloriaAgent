@@ -3384,13 +3384,31 @@ function setLastNavHash(v) { lastNavHash = v }
     if (parts[0] !== 'mcp' || !parts[1]) return null
     return parts.slice(2).join('__') || parts[1]
   }
-  // 工具块元信息：英文名 + 中文动作 + 详情（命令/路径/搜索词等）
+  // 工具块元信息：英文名 + 中文动作 + 详情（命令/路径/搜索词等）+ 代码预览（主入参字段，无则入参 JSON）
   function toolMeta(block) {
     const name = block.name || 'tool'
     const zh = TOOL_NAMES[name] || mcpShortName(name) || name
     const inp = block.input && typeof block.input === 'object' ? block.input : null
     const detail = inp ? (inp.file_path || inp.filePath || inp.query || inp.pattern || inp.command || inp.toolName || inp.path || '') : ''
-    return { name, zh, detail: typeof detail === 'string' && detail ? String(detail).slice(0, 120) : '' }
+    let code = ''
+    if (inp) {
+      const v = inp.command || inp.file_path || inp.filePath || inp.path || inp.pattern || inp.query || inp.url || inp.prompt || inp.description || ''
+      code = typeof v === 'string' ? v : ''
+      if (!code) { try { code = JSON.stringify(inp) } catch { code = '' } }
+    }
+    return { name, zh, detail: typeof detail === 'string' && detail ? String(detail).slice(0, 120) : '', code }
+  }
+  // 工具调用行状态文案：运行中 / 完成（带耗时 Ns）/ 失败
+  function toolStatusText(state) {
+    if (state === 'running') return '正在执行'
+    if (state === 'failed') return '执行失败'
+    const sec = state && state.durSec
+    if (sec == null) return '已经完成执行了'
+    return `已经在${fmtDur(Number(sec)) || '0s'}内完成执行了`
+  }
+  // 状态 + 代码预览（代码超出所在行宽由 CSS 省略号截断；title 保留全文）
+  function toolSummaryInner(t, state) {
+    return `<span class="t-ico">${toolIcon(t.name)}</span><span class="tl-text"><span class="tl-state">${esc(toolStatusText(state))}</span>${t.code ? `<code class="tl-code" title="${esc(t.code)}">${esc(t.code)}</code>` : ''}</span>`
   }
   // 工具状态行两级展开（用户需求：展开看调用详情，再次点击看更详细的输入和输出）：
   //   一级 = summary 点击 → 入参逐项 + 输出前缀预览；
@@ -3409,7 +3427,7 @@ function setLastNavHash(v) { lastNavHash = v }
     if (typeof v === 'string') return v
     try { return JSON.stringify(v) } catch { return String(v) }
   }
-  function toolStepHtml(block, result, running) {
+  function toolStepHtml(block, result, running, state) {
     const t = toolMeta(block)
     const inp = block.input && typeof block.input === 'object' && !Array.isArray(block.input) ? block.input : null
     const argRows = inp
@@ -3423,12 +3441,13 @@ function setLastNavHash(v) { lastNavHash = v }
     const jsonText = block.input != null ? clipText(JSON.stringify(block.input, null, 2), TOOL_JSON_CLIP) : '（无参数）'
     const outFull = out ? clipText(out, TOOL_RESULT_CLIP) : (running ? '（运行中，尚无输出）' : '（无输出）')
     const ioHtml = `<details class="tool-io"><summary>输入与输出</summary><div class="tool-io-body"><div class="tool-io-h">输入</div><pre class="tool-pre">${esc(jsonText)}</pre><div class="tool-io-h">输出</div><pre class="tool-pre">${esc(outFull)}</pre></div></details>`
-    const sum = `<summary class="tool-line${running ? ' tool-running' : ''}" data-name="${esc(t.name)}"><span class="t-ico">${toolIcon(t.name)}</span><span class="tl-text">${esc(t.zh)}${t.detail ? ' ' + esc(t.detail) : ''}</span></summary>`
+    const st = state || (running ? 'running' : {})
+    const sum = `<summary class="tool-line${running ? ' tool-running' : ''}${state === 'failed' ? ' tool-failed' : ''}" data-name="${esc(t.name)}">${toolSummaryInner(t, st)}</summary>`
     return `<details class="tool-step">${sum}<div class="tool-step-body"><div class="tool-args">${argsHtml}</div>${outPre}${ioHtml}</div></details>`
   }
-  // result = 对应 tool_result 文本（未完成/未拿到时 undefined）；running = 实时段运行态行
-  function toolLine(block, result) {
-    return toolStepHtml(block, result, false)
+  // result = 对应 tool_result 文本（未完成/未拿到时 undefined）；state = { durSec, isError }（undefined = 运行中）
+  function toolLine(block, result, state) {
+    return toolStepHtml(block, result, false, state && state.isError ? 'failed' : (state || {}))
   }
   // 提问在消息流里的紧凑行（DSH 工具行语义）：icon + 「提问」+ 状态（等待回答 / 已回答）。
   // 2026-09-11 ④ 用户定案移除只读提问卡（`questionCardHtml` 静态不可交互的输入栏接管卡，
@@ -3586,7 +3605,7 @@ function setLastNavHash(v) { lastNavHash = v }
         // 根治：唯一行容器 .fold-state 同时承载「运行行（可收缩，.tl-text 省略号收尾）+ 状态尾缀（原子）」，
         // 收缩压力落在工具文本上、尾缀恒完整 → 几何上不可能再出现逐字换行。
         const cur = toolMeta(running[running.length - 1].block)
-        const runLine = `<span class="tool-line tool-running" data-name="${esc(cur.name)}"><span class="t-ico">${toolIcon(cur.name)}</span><span class="tl-text">正在运行：${esc(cur.zh)}${cur.detail ? ' ' + esc(cur.detail) : ''}</span></span>`
+        const runLine = `<span class="tool-line tool-running" data-name="${esc(cur.name)}">${toolSummaryInner(cur, 'running')}</span>`
         if (isTail && vacuumState) {
           sumInner = `<span class="fold-state">${runLine}${stateSpan(true, false)}</span>`
           stateAppend = '' // 已并入本行，防下方 ${stateAppend} 二次追加
@@ -3645,7 +3664,7 @@ function setLastNavHash(v) { lastNavHash = v }
   // 当前正在运行的工具步（实时段专用）：复用原灰色工具行（tool-line）的 inline 形态，仅加 .tool-running
   // 光泽扫动标识运行态（无蓝点、无 <details> 提示行、无输入 JSON，用户 2026-08-26 定案）。
   function toolCurHtml(block) {
-    return toolStepHtml(block, undefined, true)
+    return toolStepHtml(block, undefined, true, 'running')
   }
 
   // ---- 文件变更汇总卡片（Codex 风格：+N 绿 / -N 红）----
@@ -4511,7 +4530,7 @@ function setLastNavHash(v) { lastNavHash = v }
           if (it.kind === 'think') it.html = thinkRowHtml(it.text, false)
           else if (it.kind === 'ask') it.html = askLineHtml(it.answer != null)
           else if (it.kind === 'reply') it.html = replyBubbleHtml(s.key, it.text, it.turnUsage, it.ts, it.model)
-          else if (it.kind === 'tool') it.html = toolLine(it.block, it.result)
+          else if (it.kind === 'tool') it.html = toolLine(it.block, it.result, it)
         }
       }
       // 思考行不做 running 态回填（思考永不独立成行：真空态=liveFoldBody 工具行内 .fold-state
@@ -4676,7 +4695,7 @@ function setLastNavHash(v) { lastNavHash = v }
             seg.lastAsk = it
             seg.lastStep = 'ask'
           } else {
-            const t = toolMeta(b); seg.items.push({ kind: 'tool', html: lazy ? '' : toolLine(b), block: b, name: t.name, zh: t.zh }); seg.lastTool = b.name; seg.pendingTools.push(seg.items.length - 1); seg.lastStep = 'tool' // 待完成工具队列（FIFO：连续多个 tool_use 全部登记，tool_result 按序逐个标记 done）
+            const t = toolMeta(b); seg.items.push({ kind: 'tool', html: lazy ? '' : toolLine(b, undefined, 'running'), block: b, name: t.name, zh: t.zh, startTs: m.timestamp || 0 }); seg.lastTool = b.name; seg.pendingTools.push(seg.items.length - 1); seg.lastStep = 'tool' // 待完成工具队列（FIFO：连续多个 tool_use 全部登记，tool_result 按序逐个标记 done）
           }
         }
         else if (b.kind === 'tool_result') {
@@ -4693,7 +4712,10 @@ function setLastNavHash(v) { lastNavHash = v }
             const it = seg.items[pi]
             it.done = true
             it.result = typeof b.text === 'string' ? b.text : ''
-            it.html = lazy ? '' : toolLine(it.block, it.result)
+            it.isError = b.isError === true || /<tool_use_error>/.test(it.result)
+            it.endTs = m.timestamp || 0
+            it.durSec = (it.startTs && it.endTs && it.endTs >= it.startTs) ? Math.round((it.endTs - it.startTs) / 1000) : null
+            it.html = lazy ? '' : toolLine(it.block, it.result, it)
           }
           seg.lastStep = 'result'
           // AskUserQuestion 答案关联：最近的未回答提问卡吸附该 tool_result 文本并标出所选

@@ -1,9 +1,9 @@
-// web-hash: cda4241cc7507501
+// web-hash: 27e79ff8121e7a6e
 /* 遥测 · 会话查看器 — Service Worker（静态资源缓存 + 离线兜底） */
 /* 2026-08-28 CORE 改绝对路径：SPA 路径路由（/session/<hash>）下 SW scope=/，相对路径等价但显式绝对防歧义 */
-const CACHE = 'floria-v1054'
+const CACHE = 'floria-v1056'
 // 一次性整页重载：仅此版本 SW 激活且检测到旧缓存（= 老客户端升级）时，导航所有受控窗口。
-const FORCE_RELOAD_ONCE = 'floria-v1054'
+const FORCE_RELOAD_ONCE = 'floria-v1056'
 // /vendor/katex/*（2026-10-06 公式渲染）：js+css+woff2 字体一并预缓存，保证离线时公式仍可排版
 // /cm6/*（2026-10-24）：@floria/cm6 全局 IIFE（CM6 依赖全内联）随包预缓存，离线编辑可用
 const CORE = ['/', '/index.html', '/styles.css', '/app.js', '/manifest.json', '/icon.ico',
@@ -77,6 +77,8 @@ self.addEventListener('fetch', (e) => {
   if (url.pathname.startsWith('/gateway/')) return
   // /preview/ 不缓存：入口带网关 token（?token=），避免带凭据的响应进缓存残留，且预览页始终实时
   if (url.pathname.startsWith('/preview/')) return
+  // 预览后端（/backend/*）不缓存：卡片静态资源由后端实时提供，缓存会残留旧前端
+  if (url.pathname.startsWith('/backend/')) return
 
   // HTML 导航网络优先且不回退缓存（2026-09-18 根修）：离线兜底曾在网络抖动瞬间静默回喂缓存里的
   // 旧 index.html → 旧 app.js（v330 之前无自愈的旧代码永停旧版，「刷新了还在跑旧前端」实报的交付

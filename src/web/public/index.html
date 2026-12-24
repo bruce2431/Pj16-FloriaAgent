@@ -30,7 +30,7 @@
   <link rel="stylesheet" href="/webui/floria-web.css?v=24" />
   <link rel="stylesheet" href="/styles.css?v=790" />
   <!-- 侧边浏览器（GUI 形态）：右列抽屉样式，对照 SubPj6-FloriaGUI；只在 chat 模式由宿主挂载。 -->
-  <link rel="stylesheet" href="/browser/floria-sidebar-browser.css?v=1054" />
+  <link rel="stylesheet" href="/browser/floria-sidebar-browser.css?v=1056" />
 </head>
 <body>
 <div id="app">
@@ -323,13 +323,13 @@
 <script src="/demo-mode.js?v=1"></script>
 <!-- 侧边浏览器组件（2026-12-09）：SubPj5 包构建的全局 IIFE，挂 window.FloriaSideBrowser；
      side-browser-host.js 显式取用，缺失即抛错，故须在 app.js 之前加载。 -->
-<script src="/browser/floria-side-browser.iife.js?v=1054"></script>
+<script src="/browser/floria-side-browser.iife.js?v=1056"></script>
 <!-- 中央弹窗液态玻璃壳（2026-12-18）：SubPj5 包构建的全局 IIFE，挂 window.FloriaGlassDialog；
      各中央弹窗经 open() 调用，须在 app.js 之前加载。 -->
-<script src="/browser/floria-glass-dialog.iife.js?v=1054"></script>
+<script src="/browser/floria-glass-dialog.iife.js?v=1056"></script>
 <!-- 液态玻璃菜单族（2026-12-18）：SubPj5 包构建的全局 IIFE，挂 window.FloriaGlassMenus
      （右键菜单 / 侧栏项目选择器），须在 app.js 之前加载。 -->
-<script src="/browser/floria-glass-menus.iife.js?v=1054"></script>
-<script src="/app.js?v=1054"></script>
+<script src="/browser/floria-glass-menus.iife.js?v=1056"></script>
+<script src="/app.js?v=1056"></script>
 </body>
 </html>

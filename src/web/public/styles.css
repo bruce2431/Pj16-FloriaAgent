@@ -396,10 +396,17 @@ html[data-theme="dark"] #app .view-card { background: var(--plane); }
   color: var(--text-3); font-size: 14px; line-height: 22px; margin: 0; padding: 0;
   max-width: 100%; min-width: 0; overflow: hidden;
 }
-/* 2026-08-26 工具文本超长不换行省略：动作 + 详情整段收进 .tl-text，超出容器宽度截断显示省略号 */
+/* 工具调用行状态文案 + 代码预览：状态不缩写，代码按行宽省略号截断 */
 .tool-line .tl-text {
-  min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap;
+  min-width: 0; flex: 0 1 auto; overflow: hidden;
+  display: inline-flex; align-items: center; gap: 6px;
 }
+.tool-line .tl-state { flex: none; white-space: nowrap; }
+.tool-line .tl-code {
+  min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap;
+  font-family: var(--mono); font-size: 12px; color: var(--text-3);
+}
+.tool-line.tool-failed .tl-state { color: var(--danger-fg); }
 /* 2026-08-21：工具步骤图标改 DSH 风格 SVG（16px leading 槽放 14px 图标，替代旧 ⚙ 齿轮）。
  * 2026-09-11 提为通用类（去掉 .tool-line 前缀）：状态显示行（正在思考/生成/压缩）复用同款行首槽
  * ——两类状态共享同一文字左基准（16px 槽 + 5px gap，见 .tool-line/.think-state 的 gap），同一宿主行

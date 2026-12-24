@@ -133,7 +133,7 @@ import { CHEV } from './icons.js'
           if (it.kind === 'think') it.html = thinkRowHtml(it.text, false)
           else if (it.kind === 'ask') it.html = askLineHtml(it.answer != null)
           else if (it.kind === 'reply') it.html = replyBubbleHtml(s.key, it.text, it.turnUsage, it.ts, it.model)
-          else if (it.kind === 'tool') it.html = toolLine(it.block, it.result)
+          else if (it.kind === 'tool') it.html = toolLine(it.block, it.result, it)
         }
       }
       // 思考行不做 running 态回填（思考永不独立成行：真空态=liveFoldBody 工具行内 .fold-state
@@ -298,7 +298,7 @@ import { CHEV } from './icons.js'
             seg.lastAsk = it
             seg.lastStep = 'ask'
           } else {
-            const t = toolMeta(b); seg.items.push({ kind: 'tool', html: lazy ? '' : toolLine(b), block: b, name: t.name, zh: t.zh }); seg.lastTool = b.name; seg.pendingTools.push(seg.items.length - 1); seg.lastStep = 'tool' // 待完成工具队列（FIFO：连续多个 tool_use 全部登记，tool_result 按序逐个标记 done）
+            const t = toolMeta(b); seg.items.push({ kind: 'tool', html: lazy ? '' : toolLine(b, undefined, 'running'), block: b, name: t.name, zh: t.zh, startTs: m.timestamp || 0 }); seg.lastTool = b.name; seg.pendingTools.push(seg.items.length - 1); seg.lastStep = 'tool' // 待完成工具队列（FIFO：连续多个 tool_use 全部登记，tool_result 按序逐个标记 done）
           }
         }
         else if (b.kind === 'tool_result') {
@@ -315,7 +315,10 @@ import { CHEV } from './icons.js'
             const it = seg.items[pi]
             it.done = true
             it.result = typeof b.text === 'string' ? b.text : ''
-            it.html = lazy ? '' : toolLine(it.block, it.result)
+            it.isError = b.isError === true || /<tool_use_error>/.test(it.result)
+            it.endTs = m.timestamp || 0
+            it.durSec = (it.startTs && it.endTs && it.endTs >= it.startTs) ? Math.round((it.endTs - it.startTs) / 1000) : null
+            it.html = lazy ? '' : toolLine(it.block, it.result, it)
           }
           seg.lastStep = 'result'
           // AskUserQuestion 答案关联：最近的未回答提问卡吸附该 tool_result 文本并标出所选
