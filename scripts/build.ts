@@ -447,7 +447,7 @@ function portHolderName(port: number): string | null {
   return name ? name.trim() : null
 }
 
-if (dev && existsSync(builtPath)) {
+if (dev && !compile && existsSync(builtPath)) {
   const holder = portHolderName(8124)
   const newName = builtPath.replace(/\\/g, '/').split('/').pop()!
   if (holder && holder !== newName) {

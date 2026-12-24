@@ -48,6 +48,8 @@ export type DisplayBlock = {
   name?: string
   input?: unknown
   fileChange?: DisplayFileChange
+  /** tool_result 执行失败标记（源块 is_error=true 或原文含 <tool_use_error> 包装） */
+  isError?: boolean
   /**
    * image 块专属（2026-08-30 web 内联渲染）：pastedContents id（= file-cache/<sessionId>/<id>.<ext>
    * 文件名主干，与文本里 `[Image #N]` 占位一一对应）。取自转录 user 记录 / queued_command attachment
@@ -396,6 +398,7 @@ function toDisplayBlock(
         typeof t === 'string' ? t : Array.isArray(t) ? t.map((x) => (x && typeof x === 'object' && 'text' in x ? String(x.text) : '')).join(' ') : ''
       const txt = stripToolErrorWrapper(rawTxt)
       const block: DisplayBlock = { kind: 'tool_result', text: txt }
+      if ((b as { is_error?: boolean }).is_error === true || /<tool_use_error>/.test(rawTxt)) block.isError = true
       // 文件变更（Edit/Write）：源码侧解析真实增删行数 → 结构化 fileChange，
       // 遥测端「N 个文件已更改」卡片直接消费字段，不再从文本正则反解。
       const fc = parseFileChangeFromToolResult(txt)

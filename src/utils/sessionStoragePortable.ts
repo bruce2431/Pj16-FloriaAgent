@@ -323,31 +323,26 @@ export async function findLastCustomTitle(
   const fh = await fsOpen(file, 'r')
   try {
     const { size } = await fh.stat()
+    const buf = Buffer.allocUnsafe(Math.min(size, CHUNK))
     let end = size
     while (end > 0) {
       const start = Math.max(0, end - CHUNK)
       const len = end - start
-      const buf = Buffer.allocUnsafe(len)
       const { bytesRead } = await fh.read(buf, 0, len, start)
-      const chunk = buf.toString('utf8', 0, bytesRead)
+      // 在原始字节中定位标记。大型图片、工具输出和无标题的窗口无需解码成 JS 字符串。
+      const chunk = buf.subarray(0, bytesRead)
       let idx = chunk.lastIndexOf(CUSTOM_TITLE_MARKER)
       while (idx >= 0) {
-        const lineStart = chunk.lastIndexOf('\n', idx - 1) + 1
-        const lineEnd = chunk.indexOf('\n', idx)
-        const line =
-          lineEnd >= 0 ? chunk.slice(lineStart, lineEnd) : chunk.slice(lineStart)
-        // Only trust real custom-title record lines — the marker text can
-        // appear inside message content
-        if (!line.trimStart().startsWith('{"type":"custom-title"')) {
-          idx = chunk.lastIndexOf(CUSTOM_TITLE_MARKER, idx - 1)
-          continue
+        const lineStart = idx === 0 ? 0 : chunk.lastIndexOf(10, idx - 1) + 1
+        const lineEnd = chunk.indexOf(10, idx)
+        const line = chunk.toString('utf8', lineStart, lineEnd < 0 ? bytesRead : lineEnd)
+        if (line.trimStart().startsWith('{"type":"custom-title"')) {
+          const title = extractLastJsonStringField(line, 'customTitle')
+          if (title) return title
         }
-        const t = extractLastJsonStringField(line, 'customTitle')
-        if (t) return t
+        if (idx === 0) break
         idx = chunk.lastIndexOf(CUSTOM_TITLE_MARKER, idx - 1)
       }
-      // Overlap the previous window so records cut across chunk seams are
-      // still seen. start === 0 means the head is covered — stop.
       if (start === 0) break
       end = start + OVERLAP
     }

@@ -40,7 +40,7 @@ import { feature } from 'bun:bundle'
 
 const HEALTH_TIMEOUT_MS = 1500
 const PROBE_RETRY_MS = 10_000
-const RECONNECT_BASE_MS = 1_000
+const RECONNECT_BASE_MS = 250
 const RECONNECT_MAX_MS = 60_000
 
 /**
@@ -64,6 +64,8 @@ let started = false
 let ws: WebSocket | null = null
 let timer: NodeJS.Timeout | null = null
 let attempt = 0
+let probing = false
+const openWaiters = new Set<() => void>()
 // 2026-09-08 web 关闭会话优雅退出：网关 stopWebSession 精确路由 {type:'shutdown'} 后置位，
 // close 不再重连、进程 exit 0（WT closeOnExit=graceful 自动收 tab，不留「已退出进程」提示页）。
 let shuttingDown = false
@@ -256,7 +258,7 @@ async function isGatewayUp(): Promise<boolean> {
  * 2026-08-28 网关缺失自愈：探测失败（网关确证不在）时自动拉起独立网关进程。
  * 此前网关 crash/空闲回收退出后 REPL 只会静默无限重连，遥测端永远连不上，需手动 /server on
  * （2026-08-28 遥测端断连事故根因之一）。ensureGatewayAutoStart 内部 60s 节流 + 不强抢端口，
- * spawn 后下一轮 PROBE_RETRY 自然连上。feature 内联门控保 PRIVATE_GATEWAY 关闭时 tree-shake。
+ * 启动阶段使用短退避，避免刚拉起就空等十秒。feature 内联门控保 PRIVATE_GATEWAY 关闭时 tree-shake。
  */
 async function autoStartGateway(): Promise<void> {
   try {
@@ -271,21 +273,25 @@ async function autoStartGateway(): Promise<void> {
 
 /** 探测网关 → 读盘 token → 连 /clients。网关未起则定时重试（gateway 后起也能连上）。 */
 async function probeAndConnect(): Promise<void> {
-  if (ws) return
-  if (!(await isGatewayUp())) {
-    void autoStartGateway()
-    schedule(PROBE_RETRY_MS)
-    return
+  if (ws || probing || shuttingDown) return
+  probing = true
+  try {
+    if (!(await isGatewayUp())) {
+      void autoStartGateway()
+      schedule(Math.min(reconnectDelay(), PROBE_RETRY_MS))
+      return
+    }
+    // 每次握手读取最新凭据，不复用刚启动或重启前的空值和旧 token。
+    const token = loadGatewayTokenFromDisk(true)
+    if (!token) {
+      schedule(Math.min(reconnectDelay(), PROBE_RETRY_MS))
+      return
+    }
+    setGatewayToken(token)
+    openSocket(token)
+  } finally {
+    probing = false
   }
-  const token = loadGatewayTokenFromDisk()
-  if (!token) {
-    // 网关起来了但 token 尚未落盘（瞬态）：稍后再试
-    schedule(PROBE_RETRY_MS)
-    return
-  }
-  // 让本进程的 HTTP 上报也带 token（否则非网关宿主的 CLI 上报会被 401）
-  setGatewayToken(token)
-  openSocket(token)
 }
 
 function openSocket(token: string): void {
@@ -295,7 +301,7 @@ function openSocket(token: string): void {
   const url = `ws://${host}:${port}/clients?token=${encodeURIComponent(token)}&session=${encodeURIComponent(sid)}`
   let sock: WebSocket
   try {
-    sock = new WebSocket(url)
+    sock = new WebSocket(url, { handshakeTimeout: 3000 })
   } catch {
     schedule(RECONNECT_BASE_MS)
     return
@@ -304,7 +310,11 @@ function openSocket(token: string): void {
   // 2026-09-11 审批中继回调已提升为模块级常驻（见文件上方 permissionCallbacks 及其注释），
   // 与 WS 连接生命周期解耦：连接建立/断开都不再增删回调，断连期弹窗照常入待发表待补发。
   sock.on('open', () => {
+    if (ws !== sock) return
     attempt = 0
+    if (timer) clearTimeout(timer)
+    timer = null
+    for (const ready of openWaiters) ready()
     // 2026-08-24 中继握手：告知网关本 CLI 带审批/提问中继代码（网关 /gateway/diagnostics trail 记 cli-hello，
     // 用于判断「cliClients 有会话但不中继」是旧进程还是新代码 bug）。
     // 2026-09-07 spawn 链 wt 直并后网关拿不到 -PassThru pid：握手上报本进程 pid，
@@ -335,6 +345,7 @@ function openSocket(token: string): void {
     activityResync?.()
   })
   sock.on('message', async (data) => {
+    if (ws !== sock) return
     try {
       const msg = JSON.parse(data.toString()) as {
         type?: string
@@ -909,26 +920,31 @@ export type SessionMessageResult = { ok: true; sid?: string } | { ok: false; err
 async function ensureSocketOpen(timeoutMs = 2_500): Promise<boolean> {
   if (ws && ws.readyState === WebSocket.OPEN) return true
   startGatewayProbeAndConnect()
-  const deadline = Date.now() + timeoutMs
-  while (Date.now() < deadline) {
-    if (ws && ws.readyState === WebSocket.OPEN) return true
-    await new Promise(resolve => setTimeout(resolve, 50))
-  }
-  return ws !== null && ws.readyState === WebSocket.OPEN
+  // 主动请求不必等待断线退避结束；同一时刻只允许一个探测。
+  if (timer) clearTimeout(timer)
+  timer = null
+  void probeAndConnect()
+  return new Promise<boolean>((resolve) => {
+    const ready = () => {
+      clearTimeout(deadline)
+      openWaiters.delete(ready)
+      resolve(ws?.readyState === WebSocket.OPEN)
+    }
+    const deadline = setTimeout(ready, timeoutMs)
+    openWaiters.add(ready)
+  })
 }
 
 let sessionMessageSeq = 0
-const SESSION_MESSAGE_TIMEOUT_MS = 20_000
-/** 新建会话超时须 > 网关注册超时（20s），让网关的失败回执先到（否则本端先超时，失败原因丢失）。 */
-const SESSION_CREATE_TIMEOUT_MS = 25_000
+// 新建和补投都可能等待网关 20s 注册期限，为失败回执和进程准备留出余量。
+const SESSION_MESSAGE_TIMEOUT_MS = 25_000
 
 /**
  * 会话间协作（2026-09-15）：把一条消息投给另一个会话（session_send 工具的出口）。
  *
  * 网关只做「按已解析 sid 路由」（在线直投 / spawn 在途暂存 / 离线冷启补投，与 web 发送同三形态），
  * 会话名 → sid 的解析在工具侧完成（见 sessionAddressing.ts）——网关不引入第二份标题索引。
- * 回执语义 = 「网关已接手投递」而非「目标已消费」：离线目标冷启是异步的，网关无法同步等到
- * 目标进程 ack，故不在协议层伪装成端到端确认。
+ * 成功回执表示网关已将消息交给目标连接的发送队列。对端模型是否消费不在回执范围内。
  */
 export async function sendSessionMessage(
   toSid: string,
@@ -967,10 +983,8 @@ export async function sendSessionMessage(
  * 会话间协作（2026-09-20）：拉起一个**全新**会话并把 text 作为其首条消息投递（session_send 的
  * new_session 形态出口）。
  *
- * 与 sendSessionMessage 的差别只在网关侧链路：本帧让网关先 spawnWebSession(undefined, project)
- * 并**等 /clients 注册完成**再投递，成功回执才带新会话 sid——「已投递」不是乐观承诺（对比
- * POST /gateway/wsession 的预分配 sid：那条链在注册超时时会清掉暂存，消息静默丢失而调用方
- * 已收到成功）。故超时取 25s（> 网关注册超时 20s），失败原因由网关回执带回来。
+ * 新建流程先等 /clients 注册再命名和投递，成功回执带新会话 sid。
+ * POST /gateway/wsession 则立即返回预分配 sid，后台启动错误经 SSE ws-failed 通知。
  *
  * project 的合法性（label 是否存在于目录）由工具侧查目录前置校验——网关 webSessionProjectRoot
  * 对未知 label 的既有语义是回退全局根，属 web 建会话的既有行为，本链路不改它也不依赖它。
@@ -992,8 +1006,8 @@ export async function createSessionAndSend(
   return new Promise<SessionMessageResult>(resolve => {
     const timer = setTimeout(() => {
       pendingSessionMessages.delete(requestId)
-      resolve({ ok: false, error: `网关 ${SESSION_CREATE_TIMEOUT_MS}ms 内未回执，新会话创建结果未知` })
-    }, SESSION_CREATE_TIMEOUT_MS)
+      resolve({ ok: false, error: `网关 ${SESSION_MESSAGE_TIMEOUT_MS}ms 内未回执，新会话创建结果未知` })
+    }, SESSION_MESSAGE_TIMEOUT_MS)
     pendingSessionMessages.set(requestId, { resolve, timer })
     try {
       ws!.send(

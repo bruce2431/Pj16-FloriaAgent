@@ -71,9 +71,9 @@ export function saveGatewayTokenToDisk(token: string): void {
  * 结果带 TTL 缓存：过期后重读文件。文件缺失也算一次探测（TTL 后重试），
  * 避免「网关未起时读到空串被永久缓存」，也覆盖网关重启换新 token 的场景。
  */
-export function loadGatewayTokenFromDisk(): string {
+export function loadGatewayTokenFromDisk(refresh = false): string {
   const now = Date.now()
-  if (diskLoaded && now - diskLoadTime < DISK_TOKEN_TTL_MS) return diskTokenCache
+  if (!refresh && diskLoaded && now - diskLoadTime < DISK_TOKEN_TTL_MS) return diskTokenCache
   diskLoadTime = now
   try {
     const p = tokenFilePath()

@@ -571,22 +571,9 @@ export async function isToolSearchEnabled(
     })
   }
 
-  // Check if the model's endpoint accepts tool_reference blocks. The static
-  // name list can't speak for a 3P shim — accepting the block is a property of
-  // the vendor's endpoint, not of the model name — so ask the endpoint itself
-  // once per process and cache the answer. The probe request is spent only
-  // when something would actually be deferred, so sessions with no MCP or
-  // deferred tools never pay for it.
-  const supportsToolReference = modelSupportsToolReference(model)
-    ? tools.some(t => isDeferredTool(t))
-      ? await probeToolReferenceSupport(model)
-      : true
-    : false
-  if (!supportsToolReference) {
-    logForDebugging(
-      `Tool search disabled for model '${model}': its endpoint does not accept tool_reference blocks. ` +
-        `This feature is only available on endpoints that implement the Anthropic tool-search beta.`,
-    )
+  // Resolve local gates first. Missing or disabled ToolSearch cannot use a
+  // tool_reference, even when the request contains deferrable tools.
+  if (!modelSupportsToolReference(model)) {
     logModeDecision(false, 'standard', 'model_unsupported')
     return false
   }
@@ -601,9 +588,19 @@ export async function isToolSearchEnabled(
   }
 
   const mode = getToolSearchMode()
+  const supportsDeferredTools = async (): Promise<boolean> => {
+    if (!tools.some(t => isDeferredTool(t))) return true
+    if (await probeToolReferenceSupport(model)) return true
+    logForDebugging(
+      `Tool search disabled for model '${model}': endpoint rejected tool_reference blocks.`,
+    )
+    logModeDecision(false, 'standard', 'model_unsupported')
+    return false
+  }
 
   switch (mode) {
     case 'tst':
+      if (!(await supportsDeferredTools())) return false
       logModeDecision(true, mode, 'tst_enabled')
       return true
 
@@ -616,6 +613,7 @@ export async function isToolSearchEnabled(
       )
 
       if (enabled) {
+        if (!(await supportsDeferredTools())) return false
         logForDebugging(
           `Auto tool search enabled: ${debugDescription}` +
             (source ? ` [source: ${source}]` : ''),
