@@ -1,7 +1,9 @@
-import { spawn, type ChildProcess } from 'node:child_process'
+import { spawn } from 'node:child_process'
 import { randomUUID } from 'node:crypto'
-import { copyFileSync, existsSync, mkdirSync, readdirSync, renameSync, statSync } from 'node:fs'
-import { basename, join, resolve, sep } from 'node:path'
+import { existsSync, readdirSync } from 'node:fs'
+import { dirname, join, resolve } from 'node:path'
+import { prepareExe } from './cliExecutable.js'
+import { launchOnce, waitForCli, waitForReconnection } from './cliRegistration.js'
 import { feature } from 'bun:bundle'
 import { WebSocket } from 'ws'
 import { getPortableRoot } from '../../utils/envUtils.js'
@@ -12,6 +14,7 @@ import {
   cliPids,
   cliRegisterAt,
   ENABLE_IDLE_RECLAIM,
+  GLOBAL_PROJECT_LABEL,
   gwState,
   persistBackendRegistry,
   persistWebSessions,
@@ -21,112 +24,38 @@ import {
   webSessions,
 } from '../core/state.js'
 import { triggerStopLocalGateway } from '../gateway/transport.js'
-import type { EjectTarget, WebSessionProc } from '../core/types.js'
+import type { EjectTarget } from '../core/types.js'
 import { isDir, isPidAlive, killTree, killTreeExcept } from '../core/utils.js'
 import { killBackend, reclaimIdleBackends } from './backends.js'
-import { findProjects } from './projects.js'
 
-export const spawningPromises = new Map<string, Promise<string>>()
-export const cliHelloPids = new Map<string, number>()
-export const pendingDeliveries = new Map<string, Record<string, unknown>[]>()
+type SessionLocation = { cwd: string; projectLabel?: string }
 
-export function sessionProjectRootOf(sessionId: string): { projectLabel?: string } | null {
-  for (const g of findProjects(getPortableRoot())) {
-    if (existsSync(join(g.dir, sessionId + '.jsonl'))) {
-      return g.scope === 'project' ? { projectLabel: g.label } : {}
-    }
+// 恢复只需定位转录。沿用 findProjects 的全局优先、顶层目录顺序，不读其他项目的预览配置。
+export function sessionProjectRootOf(sessionId: string): SessionLocation | null {
+  if (!sessionId || /[\\/:]/.test(sessionId)) return null
+  const root = getPortableRoot()
+  const hasSession = (cwd: string) => existsSync(join(cwd, '.claude', 'projects', sessionId + '.jsonl'))
+  if (hasSession(root)) return { cwd: root }
+  for (const entry of readdirSync(root, { withFileTypes: true })) {
+    if (!entry.isDirectory() || entry.name.startsWith('.')) continue
+    const cwd = join(root, entry.name)
+    if (hasSession(cwd)) return { cwd, projectLabel: entry.name }
   }
   return null
 }
 
 export function webSessionProjectRoot(project: string | undefined): string {
-  if (project && project.trim()) {
-    const root = getPortableRoot()
-    const g = findProjects(root).find((x) => x.label === project)
-    if (g) return resolve(g.dir, '..', '..')
-    // 未登记项目（尚无 .claude/projects）但确为工作区根下的顶层目录：直接作为项目根。
-    const name = project.trim()
-    const direct = resolve(root, name)
-    if (name && !name.includes('/') && !name.includes('\\') && direct.startsWith(resolve(root) + sep) && isDir(direct)) {
-      return direct
-    }
-  }
-  return getPortableRoot()
-}
-
-const CLI_EXE_RE = /^(cli(?:-dev)?)-(\d{14})(?:-(.+))?\.exe$/i
-
-function listCliExes(dir: string): { path: string; name: string; ts: string }[] {
-  let names: string[] = []
-  try {
-    names = readdirSync(dir)
-  } catch {
-    return []
-  }
-  const out: { path: string; name: string; ts: string }[] = []
-  for (const name of names) {
-    const m = CLI_EXE_RE.exec(name)
-    if (!m) continue
-    const p = join(dir, name)
-    try {
-      if (!statSync(p).isFile()) continue
-    } catch {
-      continue
-    }
-    out.push({ path: p, name, ts: m[2]! })
-  }
-  return out.sort((a, b) => a.ts.localeCompare(b.ts))
-}
-
-function moveToTrash(filePath: string, baseDir: string): void {
-  try {
-    const trashDir = join(baseDir, '.trash')
-    mkdirSync(trashDir, { recursive: true })
-    // Windows：正在运行的 exe 不能删，但同卷可改名移走
-    renameSync(filePath, join(trashDir, basename(filePath)))
-  } catch (e) {
-    console.warn(`[gateway] 旧 exe 移入 .trash 失败（下次重试）${filePath}：${(e as Error).message}`)
-  }
-}
-
-// 按目标 cwd 选会话 exe：优先 cwd 最新本地 exe；缺失或落后于全局根最新构建时，
-// 清走 cwd 旧 exe（移 .trash）并拷入全局根最新产物后再启动。
-export function webSessionExe(cwd?: string): string {
-  try {
-    const root = getPortableRoot()
-    const targetDir = cwd ? resolve(cwd) : root
-    const globalNewest = listCliExes(root).at(-1)
-    if (!globalNewest) return process.execPath
-    if (resolve(targetDir) === resolve(root)) return globalNewest.path
-    const local = listCliExes(targetDir)
-    const localNewest = local.at(-1)
-    if (localNewest && localNewest.ts >= globalNewest.ts) {
-      for (const old of local.slice(0, -1)) moveToTrash(old.path, targetDir)
-      return localNewest.path
-    }
-    for (const old of local) moveToTrash(old.path, targetDir)
-    const dest = join(targetDir, globalNewest.name)
-    copyFileSync(globalNewest.path, dest)
-    return dest
-  } catch (e) {
-    console.warn(`[gateway] 会话 exe 选择失败，回落当前进程：${(e as Error).message}`)
-    return process.execPath
-  }
+  const root = getPortableRoot()
+  const name = project?.trim()
+  if (!name || name === GLOBAL_PROJECT_LABEL || /[\\/:]/.test(name)) return root
+  const direct = resolve(root, name)
+  return dirname(direct) === resolve(root) && isDir(direct) ? direct : root
 }
 
 export function detachWebSessionClient(ws: WebSocket): void {
   for (const p of webSessions.values()) {
     p.clients.delete(ws)
   }
-}
-
-export function flushPendingDeliveries(sessionId: string): void {
-  const q = pendingDeliveries.get(sessionId)
-  if (!q?.length) return
-  const t = cliClients.get(sessionId)
-  if (!t || t.readyState !== WebSocket.OPEN) return
-  pendingDeliveries.delete(sessionId)
-  for (const frame of q) t.send(JSON.stringify(frame))
 }
 
 export function webSessionEntryAlive(sid: string): boolean {
@@ -137,16 +66,17 @@ export function webSessionEntryAlive(sid: string): boolean {
 
 export function spawnWebSession(
   resume: string | undefined,
-  project: string | undefined,
+  location: SessionLocation,
   sidForNew?: string,
   opts?: { model?: string; provider?: string; permissionMode?: string },
 ): Promise<string> {
   if (gwState.ejecting) return Promise.reject(new Error('网关正在安全卸载'))
+  if (resume && cliClients.get(resume)?.readyState === WebSocket.OPEN) return Promise.resolve(resume)
   if (resume && webSessions.has(resume)) {
     const existing = webSessions.get(resume)
     if (existing && webSessionEntryAlive(resume)) {
       existing.lastActive = Date.now()
-      return Promise.resolve(resume)
+      return waitForReconnection(resume)
     }
     if (existing) {
       console.log(`[gateway] wsession: 复用检查发现死记录，清理后走恢复 spawn sid=${resume}`)
@@ -155,18 +85,14 @@ export function spawnWebSession(
     }
   }
   const lastReg = resume ? cliRegisterAt.get(resume) : undefined
-  if (resume && lastReg && Date.now() - lastReg < CLI_RECENT_REGISTER_MS) {
+  if (resume && lastReg && Date.now() - lastReg < CLI_RECENT_REGISTER_MS && isPidAlive(cliPids.get(resume) ?? 0)) {
     console.log(`[gateway] wsession: 近期注册痕迹（${Date.now() - lastReg}ms 前），复用活进程不 spawn sid=${resume}`)
-    return Promise.resolve(resume)
+    return waitForReconnection(resume)
   }
   const sid = resume ?? sidForNew ?? randomUUID()
-  const inflight = spawningPromises.get(sid)
-  if (inflight) return inflight
-  let effectiveProject = project
-  if (resume && !effectiveProject) {
-    effectiveProject = sessionProjectRootOf(resume)?.projectLabel
-  }
-  const p = new Promise<string>((resolvePromise, reject) => {
+  const { cwd, projectLabel } = location
+  const startedAt = Date.now()
+  return launchOnce(sid, async () => {
     const args = resume ? ['--resume', resume] : ['--session-id', sid]
     const optModel = opts?.model?.trim()
     const storedLaunch = resume ? sessionModelLaunch.get(sid) : undefined
@@ -183,75 +109,28 @@ export function spawnWebSession(
     if (launchPermissionMode) args.push('--permission-mode', launchPermissionMode)
     // 仅新建会话选了跳过权限时才携带该开关（放行 bypass 可用性）；普通会话与中途切换不携带。
     if (launchPermissionMode === 'bypassPermissions') args.push('--allow-dangerously-skip-permissions')
-    const cwd = webSessionProjectRoot(effectiveProject)
     // 全局根（无项目）会话启用 KAIROS 常驻助手；项目会话保持经典一问一答。
     if (feature('KAIROS') && resolve(cwd) === resolve(getPortableRoot())) {
       args.push('--assistant')
     }
-    const exe = webSessionExe(cwd)
+    const exe = await prepareExe(cwd)
+    if (cliClients.get(sid)?.readyState === WebSocket.OPEN) return sid
+    const preparedAt = Date.now()
     const gwUrl = `http://127.0.0.1:${gwState.currentPort}`
     console.log(
-      `[gateway] wsession: spawn 开始 resume=${resume ?? '新建'} sid=${sid} project=${effectiveProject ?? '(笔/全局根)'} model=${launchModel ?? '(默认)'} provider=${launchProvider ?? '(默认)'} exe=${exe} cwd=${cwd}`,
+      `[gateway] wsession: spawn 开始 resume=${resume ?? '新建'} sid=${sid} project=${projectLabel ?? '(笔/全局根)'} model=${launchModel ?? '(默认)'} provider=${launchProvider ?? '(默认)'} exe=${exe} cwd=${cwd}`,
     )
     // resume 不得继承任何残留供应商：显式清掉后再按本次启动表决定是否注入。
     const childEnv: NodeJS.ProcessEnv = { ...process.env, FLOIRA_GATEWAY: gwUrl, FLORIA_IN_WT: '1' }
     delete childEnv.FLORIA_SESSION_PROVIDER
     if (launchProvider) childEnv.FLORIA_SESSION_PROVIDER = launchProvider
-    let child: ChildProcess
-    try {
-      child = spawn('wt.exe', ['-w', 'last', 'nt', '-d', cwd, exe, ...args], {
-        env: childEnv,
-        stdio: 'ignore',
-      })
-    } catch (e) {
-      reject(e as Error)
-      return
-    }
-    const startedAt = Date.now()
-    const REGISTER_TIMEOUT_MS = 20_000
-    const timer = setInterval(() => {
-      if (cliClients.has(sid)) {
-        clearInterval(timer)
-        console.log(`[gateway] wsession: 注册成功 sid=${sid} 耗时=${((Date.now() - startedAt) / 1000).toFixed(1)}s`)
-        const helloPid = cliHelloPids.get(sid)
-        cliHelloPids.delete(sid)
-        const proc: WebSessionProc = {
-          sessionId: sid,
-          pid: helloPid,
-          clients: new Set(),
-          startedAt,
-          lastActive: Date.now(),
-        }
-        webSessions.set(sid, proc)
-        persistWebSessions()
-        resolvePromise(sid)
-        return
-      }
-      if (Date.now() - startedAt > REGISTER_TIMEOUT_MS) {
-        clearInterval(timer)
-        console.error(
-          `[gateway] wsession: 注册超时 sid=${sid} exe=${exe}（${REGISTER_TIMEOUT_MS / 1000}s 内未完成 /clients 注册，wt 打开失败或 CLI 探测不到网关）`,
-        )
-        reject(new Error(`web 会话启动超时（${REGISTER_TIMEOUT_MS / 1000}s 内未完成网关注册）`))
-      }
-    }, 300)
-    child.on('exit', (code) => {
-      if (code !== 0 && !cliClients.has(sid) && !webSessions.has(sid)) {
-        clearInterval(timer)
-        console.error(`[gateway] wsession: wt 打开 CLI 窗口失败 sid=${sid} exit=${code ?? '?'}`)
-        reject(new Error(`打开本地 CLI 窗口失败（wt exit ${code ?? '?'}）`))
-      }
-    })
-    child.on('error', (err) => {
-      clearInterval(timer)
-      reject(err)
-    })
+    const child = spawn('wt.exe', ['-w', 'last', 'nt', '-d', cwd, exe, ...args], { env: childEnv, stdio: 'ignore' })
+    const launchedAt = Date.now()
+    await waitForCli(sid, 20_000, child)
+    const readyAt = Date.now()
+    console.log(`[gateway] wsession: 注册成功 sid=${sid} 耗时=${(readyAt - startedAt) / 1000}s prepareMs=${preparedAt - startedAt} spawnMs=${launchedAt - preparedAt} registerMs=${readyAt - launchedAt}`)
+    return sid
   })
-  const tracked = p.finally(() => {
-    spawningPromises.delete(sid)
-  })
-  spawningPromises.set(sid, tracked)
-  return tracked
 }
 
 export function gracefulStopCli(sid: string, pid: number | undefined): void {

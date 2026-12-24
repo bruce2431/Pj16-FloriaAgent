@@ -2,12 +2,11 @@ import { WebSocket } from 'ws'
 import { cliClients } from '../core/state.js'
 import type { DeliveryFeedback } from '../core/types.js'
 import {
-  pendingDeliveries,
   sessionProjectRootOf,
-  spawningPromises,
   spawnWebSession,
   webSessionEntryAlive,
 } from './webSessions.js'
+import { isLaunching, stageDelivery, waitForReconnection } from './cliRegistration.js'
 
 const approvalTrail: Array<{ ts: number; ev: string; sessionId?: string; requestId?: string; detail?: string }> = []
 
@@ -45,8 +44,6 @@ export function pendingApprovalsReplay(ws: WebSocket, sessionId: string): void {
   }
 }
 
-const resumingSessions = new Map<string, Promise<unknown>>()
-
 export function deliverToSession(
   sessionId: string,
   frame: Record<string, unknown>,
@@ -62,49 +59,23 @@ export function deliverToSession(
     }
     return
   }
-  const spawning = spawningPromises.has(sessionId)
+  const spawning = isLaunching(sessionId)
+  let registration: Promise<string>
   if (spawning || webSessionEntryAlive(sessionId)) {
-    const q = pendingDeliveries.get(sessionId) ?? []
-    q.push(frame)
-    pendingDeliveries.set(sessionId, q)
     fb.staged(spawning)
-    fb.done(true)
-    return
-  }
-  resumeAndDeliver(sessionId, frame, fb)
-}
-
-function resumeAndDeliver(sessionId: string, frame: Record<string, unknown>, fb: DeliveryFeedback): void {
-  const loc = sessionProjectRootOf(sessionId)
-  if (!loc) {
-    fb.done(false, '目标会话未在线，且磁盘上找不到该会话文件')
-    return
-  }
-  fb.resuming()
-  let p = resumingSessions.get(sessionId)
-  if (!p) {
-    p = spawnWebSession(sessionId, loc.projectLabel).finally(() => resumingSessions.delete(sessionId))
-    resumingSessions.set(sessionId, p)
-  }
-  p.then(() => {
-    const t0 = Date.now()
-    const tryInject = (): void => {
-      const t = cliClients.get(sessionId)
-      if (t && t.readyState === WebSocket.OPEN) {
-        try {
-          t.send(JSON.stringify(frame))
-          fb.done(true)
-        } catch (e) {
-          fb.done(false, '投递失败：' + ((e as Error)?.message ?? String(e)))
-        }
-      } else if (Date.now() - t0 < 5000) {
-        setTimeout(tryInject, 400)
-      } else {
-        fb.done(false, '会话恢复后仍未连接，消息未投递')
-      }
+    registration = waitForReconnection(sessionId)
+  } else {
+    const loc = sessionProjectRootOf(sessionId)
+    if (!loc) {
+      fb.done(false, '目标会话未在线，且磁盘上找不到该会话文件')
+      return
     }
-    tryInject()
-  }).catch((e) => {
-    fb.done(false, '恢复会话失败：' + ((e as Error)?.message || e))
-  })
+    fb.resuming()
+    registration = spawnWebSession(sessionId, loc)
+  }
+  // launchOnce 在微任务中启动，当前帧在让出事件循环之前已入队。
+  void stageDelivery(sessionId, frame, registration).then(
+    () => fb.done(true),
+    (e) => fb.done(false, '恢复会话失败：' + ((e as Error)?.message || e)),
+  )
 }

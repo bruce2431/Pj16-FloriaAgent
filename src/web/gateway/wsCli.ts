@@ -34,10 +34,8 @@ import { isPidAlive, normalizeGatewayTasks } from '../core/utils.js'
 import { applyPendingModelSwitch } from '../domain/models.js'
 import { ensureSseWatches, scheduleSseFlush } from '../domain/sse.js'
 import { absorbTurnPoints } from './core/turnPoints.js'
+import { notifyCliRegistered } from '../domain/cliRegistration.js'
 import {
-  cliHelloPids,
-  flushPendingDeliveries,
-  spawningPromises,
   spawnWebSession,
   webSessionProjectRoot,
 } from '../domain/webSessions.js'
@@ -63,11 +61,12 @@ export function attachCliSocket(ws: WebSocket, sid: string, root: string): void 
           }
         }
         cliClients.set(sid, ws)
+        ws.send(JSON.stringify({ type: 'registered', session: sid }))
         cliRegisterAt.set(sid, Date.now())
         applyPendingModelSwitch(sid)
         approvalTrailPush('cli-register', sid)
-        ensureSseWatches(root)
-        flushPendingDeliveries(sid)
+        notifyCliRegistered(sid)
+        if (sseClients.size) setImmediate(() => ensureSseWatches(root))
         {
           const s = `data: ${JSON.stringify({ type: 'session-up', session: sid })}\n\n`
           sendAll(sseClients, (c) => {
@@ -105,6 +104,11 @@ export function attachCliSocket(ws: WebSocket, sid: string, root: string): void 
             usage?: unknown
             context?: unknown
             files?: unknown
+            title?: unknown
+            pasted?: unknown
+            teammates?: unknown
+            plugins?: unknown
+            shells?: unknown
             newFiles?: unknown
             subagents?: unknown
             agentId?: unknown
@@ -129,13 +133,11 @@ export function attachCliSocket(ws: WebSocket, sid: string, root: string): void 
             sessionDeltaSeq.delete(sid)
             approvalTrailPush('cli-hello', sid, undefined, m.relay === true ? 'relay-on' : 'relay-off')
             if (typeof m.pid === 'number' && m.pid > 0) cliPids.set(sid, m.pid)
-            if (typeof m.pid === 'number' && m.pid > 0 && (webSessions.has(sid) || spawningPromises.has(sid))) {
+            if (typeof m.pid === 'number' && m.pid > 0 && webSessions.has(sid)) {
               const proc = webSessions.get(sid)
               if (proc && proc.pid !== m.pid) {
                 proc.pid = m.pid
                 persistWebSessions()
-              } else if (!proc) {
-                cliHelloPids.set(sid, m.pid)
               }
             }
             return
@@ -410,14 +412,15 @@ export function attachCliSocket(ws: WebSocket, sid: string, root: string): void 
               const newSid = randomUUID()
               const createProvider = modelRaw ? findModelProvider(modelRaw) : null
               if (modelRaw && createProvider) recordSessionModelLaunch(newSid, modelRaw, createProvider)
+              const cwd = webSessionProjectRoot(project)
               spawnWebSession(
                 undefined,
-                project,
+                { cwd, projectLabel: project },
                 newSid,
                 modelRaw ? { model: modelRaw, ...(createProvider ? { provider: createProvider } : {}) } : undefined,
               )
                 .then(async () => {
-                  const p = join(webSessionProjectRoot(project), '.claude', 'projects', `${newSid}.jsonl`)
+                  const p = join(cwd, '.claude', 'projects', `${newSid}.jsonl`)
                   try {
                     await saveCustomTitle(newSid as UUID, title, p)
                     await saveAgentName(newSid as UUID, title, p)
@@ -497,7 +500,8 @@ export function attachCliSocket(ws: WebSocket, sid: string, root: string): void 
         })
 
         const detach = () => {
-          if (cliClients.get(sid) === ws) cliClients.delete(sid)
+          if (cliClients.get(sid) !== ws) return
+          cliClients.delete(sid)
           sessionQueues.delete(sid)
           sessionModels.delete(sid)
           sessionPermissionModes.delete(sid)
@@ -546,5 +550,4 @@ export function attachCliSocket(ws: WebSocket, sid: string, root: string): void 
         }
         ws.on('close', detach)
         ws.on('error', detach)
-        ws.send(JSON.stringify({ type: 'registered', session: sid }))
 }

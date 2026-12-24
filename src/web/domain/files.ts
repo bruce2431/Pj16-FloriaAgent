@@ -1,7 +1,9 @@
 import { dlopen, FFIType, JSCallback, ptr } from 'bun:ffi'
+import { spawn } from 'node:child_process'
 import { createHash } from 'node:crypto'
 import { existsSync, mkdirSync, readdirSync, readFileSync, renameSync, statSync, unlinkSync, writeFileSync } from 'node:fs'
 import { basename, dirname, join, resolve, sep } from 'node:path'
+import { getPortableRoot } from '../../utils/envUtils.js'
 import { recordFileModifier, type FileModifierWriter } from '../../utils/fileModifierRegistry.js'
 import type { EntryOpResult, FileWriteResult, ProjectComment } from '../core/types.js'
 import { resolveWithinRoot, runProcessQuiet, sanitizeEntryName, tarBin, tsStamp } from '../core/utils.js'
@@ -281,9 +283,38 @@ function revealLibsOf(): RevealLibs | null {
   }
 }
 
-export type RevealResult = { ok: boolean; error?: string }
+export type RevealResult = { ok: boolean; error?: string; via?: 'arke' | 'explorer' }
 
-export function revealInExplorer(abs: string, isDirFlag: boolean): RevealResult {
+function arkeExe(): string {
+  return process.env.FLORIA_ARK_PATH || join(getPortableRoot(), '.tools', 'Arke', 'arke.exe')
+}
+
+function launchArke(exe: string, abs: string): Promise<RevealResult> {
+  return new Promise((resolve) => {
+    let settled = false
+    const done = (r: RevealResult): void => {
+      if (settled) return
+      settled = true
+      clearTimeout(timer)
+      resolve(r)
+    }
+    const child = spawn(exe, [abs], { detached: true, stdio: 'ignore' })
+    const timer = setTimeout(() => done({ ok: true, via: 'arke' }), 800)
+    child.once('spawn', () => {
+      child.unref()
+      done({ ok: true, via: 'arke' })
+    })
+    child.once('error', (e) => done({ ok: false, error: `Arke 启动失败：${e.message}` }))
+  })
+}
+
+export async function revealInExplorer(abs: string, isDirFlag: boolean): Promise<RevealResult> {
+  const exe = arkeExe()
+  if (existsSync(exe)) {
+    const arke = await launchArke(exe, abs)
+    if (arke.ok) return arke
+    console.log(`[gateway] ${arke.error}，回退系统资源管理器`)
+  }
   const libs = revealLibsOf()
   if (!libs) return { ok: false, error: '资源管理器调用不可用（FFI 初始化失败）' }
   const before = new Map(libs.windows().map((w) => [String(w.hwnd), w.visible]))
@@ -320,7 +351,7 @@ export function revealInExplorer(abs: string, isDirFlag: boolean): RevealResult 
     if (Date.now() < deadline) setTimeout(tick, 50)
   }
   setTimeout(tick, 30)
-  return { ok: true }
+  return { ok: true, via: 'explorer' }
 }
 
 const FILE_HISTORY_CONTEXT = 3

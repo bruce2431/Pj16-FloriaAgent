@@ -519,10 +519,12 @@ export async function handleFileRoutes(ctx: RouteContext): Promise<boolean> {
         return true
       }
       const isDirFlag = statSync(vAbs).isDirectory()
-      console.log(
-        `[gateway] 资源管理器定位 ${vBase.name} → ${vAbs}（${isDirFlag ? '目录' : '文件'} · 请求到发起 ${Date.now() - tRevealIn}ms）`,
-      )
-      const reveal = revealInExplorer(vAbs, isDirFlag)
+      const reveal = await revealInExplorer(vAbs, isDirFlag)
+      if (reveal.ok) {
+        console.log(
+          `[gateway] ${reveal.via === 'arke' ? 'Arke' : '资源管理器'}定位 ${vBase.name} → ${vAbs}（${isDirFlag ? '目录' : '文件'} · 请求到响应 ${Date.now() - tRevealIn}ms）`,
+        )
+      }
       if (!reveal.ok) {
         // 不暴露完整路径，只回失败原因（不含路径的 hr 码）；前端 toast 直接呈现。
         sendJson(res, 500, { ok: false, error: reveal.error || '资源管理器打开失败' })

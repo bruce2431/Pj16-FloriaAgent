@@ -111,8 +111,7 @@ export function ensurePreviewWatches(projs: ProjectInfo[]): void {
   }
 }
 
-export function ensureSseWatches(root: string): void {
-  const projs = findProjects(root)
+export function ensureSseWatches(root: string, projs = findProjects(root)): void {
   for (const g of projs) {
     if (sseWatches.has(g.dir)) continue
     try {

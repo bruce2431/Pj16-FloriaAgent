@@ -1,4 +1,4 @@
-import { existsSync, readdirSync, readFileSync, statSync } from 'node:fs'
+import { createReadStream, existsSync, readdirSync, statSync } from 'node:fs'
 import { stat } from 'node:fs/promises'
 import { basename, join, resolve, sep } from 'node:path'
 import { filterConversationForDisplay } from '../../utils/conversationDisplay.js'
@@ -103,19 +103,26 @@ async function parseMetaCached(file: string): Promise<SessionMeta | null> {
             createdAt: meta.startAt ?? meta.updatedAt,
           }
     sessionMetaCache.set(file, { size: st.size, mtimeMs: st.mtimeMs, meta: full })
-    if (sessionMetaCache.size > 500) {
-      const keys = [...sessionMetaCache.keys()]
-      for (const k of keys.slice(0, 250)) sessionMetaCache.delete(k)
-    }
+    if (sessionMetaCache.size > 4096) sessionMetaCache.delete(sessionMetaCache.keys().next().value!)
     return full
   }
   return null
 }
 
-export async function listSessions(root: string) {
+// 多个页面同时刷新只建立一个索引。限制并发读取，避免每个历史文件同时分配扫描缓冲区。
+const scans = new Map<string, ReturnType<typeof scanSessions>>()
+export function listSessions(root: string) {
+  const current = scans.get(root)
+  if (current) return current
+  const scan = scanSessions(root).finally(() => scans.delete(root))
+  scans.set(root, scan)
+  return scan
+}
+
+async function scanSessions(root: string) {
   sweepStaleMaps()
-  ensureSseWatches(root)
   const groups = findProjects(root)
+  ensureSseWatches(root, groups)
   const sessions: unknown[] = []
   for (const g of groups) {
     let files: string[] = []
@@ -124,7 +131,14 @@ export async function listSessions(root: string) {
     } catch {
       continue
     }
-    const metas = await Promise.all(files.map((f) => parseMetaCached(join(g.dir, f))))
+    const metas = new Array<SessionMeta | null>(files.length)
+    let next = 0
+    await Promise.all(Array.from({ length: Math.min(files.length, 8) }, async () => {
+      while (next < files.length) {
+        const i = next++
+        metas[i] = await parseMetaCached(join(g.dir, files[i]!))
+      }
+    }))
     for (let i = 0; i < files.length; i++) {
       const f = files[i]
       const meta = metas[i]
@@ -191,19 +205,18 @@ export function resolveUploadSession(id: string, root: string): { root: string; 
   return null
 }
 
-export function readSession(id: string, root: string) {
+export async function readSession(id: string, root: string) {
   const { path: p } = decodeSessionPath(id, root)
   if (!existsSync(p) || !statSync(p).isFile()) {
     const marker = sep + '.claude' + sep + 'projects'
     const k = p.toLowerCase().lastIndexOf(marker.toLowerCase())
     return { file: basename(p), path: p, messages: [], cwd: k > 0 ? p.slice(0, k) : undefined }
   }
-  const raw = readFileSync(p, 'utf8')
   const records: Record<string, unknown>[] = []
   let cwd: string | undefined
-  for (const line of raw.split('\n')) {
+  function consume(line: string): void {
     const s = line.trim()
-    if (!s) continue
+    if (!s) return
     try {
       const r = JSON.parse(s)
       if (!cwd && typeof (r as { cwd?: unknown }).cwd === 'string' && (r as { cwd: string }).cwd) {
@@ -221,6 +234,20 @@ export function readSession(id: string, root: string) {
       /* 跳过坏行 */
     }
   }
+  // 分块让出事件循环。UTF-8 解码器处理跨块字符，超长记录仅在换行时合并一次。
+  const fragments: string[] = []
+  const input = createReadStream(p, { encoding: 'utf8', highWaterMark: 256 * 1024 })
+  for await (const chunk of input) {
+    const lines = String(chunk).split('\n')
+    const end = lines.pop()!
+    if (lines.length && fragments.length) {
+      lines[0] = fragments.join('') + lines[0]
+      fragments.length = 0
+    }
+    for (const line of lines) consume(line)
+    if (end) fragments.push(end)
+  }
+  if (fragments.length) consume(fragments.join(''))
   const messages = filterConversationForDisplay(records as never, 'prompt-tail-think')
   // 上下文占用不在此计算（2026-11-28 下沉 CLI）：网关只做传输，context 由 CLI usage-state
   // 快照经 routes/sessions.ts 附带。

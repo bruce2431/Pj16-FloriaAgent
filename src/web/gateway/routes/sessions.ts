@@ -47,7 +47,6 @@ import {
 import { scheduleSseFlush } from '../../domain/sse.js'
 import {
   gracefulStopCli,
-  pendingDeliveries,
   sessionProjectRootOf,
   spawnWebSession,
   stopWebSession,
@@ -59,7 +58,7 @@ import type { RouteContext } from './types.js'
 const TERM_TEXT_CAP = 262144
 
 function terminalBaseCwd(sid: string): string {
-  return sessionActivity.get(sid)?.cwd || webSessionProjectRoot(sessionProjectRootOf(sid)?.projectLabel)
+  return sessionActivity.get(sid)?.cwd || sessionProjectRootOf(sid)?.cwd || webSessionProjectRoot(undefined)
 }
 
 export async function handleSessionRoutes(ctx: RouteContext): Promise<boolean> {
@@ -104,9 +103,11 @@ export async function handleSessionRoutes(ctx: RouteContext): Promise<boolean> {
       const launchPermissionMode = normalizePermissionMode(parsed.permissionMode)
       if (launchModel) recordSessionModelLaunch(sid, launchModel, launchProvider)
       if (launchPermissionMode) sessionPermissionModes.set(sid, { mode: launchPermissionMode, updatedAt: Date.now() })
+      const location = (resume && !project ? sessionProjectRootOf(resume) : null)
+        ?? { cwd: webSessionProjectRoot(project), projectLabel: project }
       spawnWebSession(
         resume,
-        project,
+        location,
         sid,
         launchModel || launchPermissionMode
           ? {
@@ -116,15 +117,12 @@ export async function handleSessionRoutes(ctx: RouteContext): Promise<boolean> {
           : undefined,
       ).catch((e) => {
         console.error(`[gateway] wsession: 后台启动失败 sid=${sid}`, e)
-        pendingDeliveries.delete(sid)
         const s = `data: ${JSON.stringify({ type: 'ws-failed', session: sid, error: e?.message ?? String(e) })}\n\n`
         sendAll(sseClients, (c) => {
           c.res.write(s)
         })
       })
-      let projLabel = project
-      if (resume && !projLabel) projLabel = sessionProjectRootOf(resume)?.projectLabel
-      const projRoot = webSessionProjectRoot(projLabel)
+      const projRoot = location.cwd
       const id = Buffer.from(join(projRoot, '.claude', 'projects', `${sid}.jsonl`)).toString('base64url')
       sendJson(res, 200, { id, hash: sid, resumed: !!resume, project: project ?? null, cwd: projRoot })
     } catch (e) {
@@ -499,7 +497,7 @@ export async function handleSessionRoutes(ctx: RouteContext): Promise<boolean> {
     }
     try {
       const { uuid } = decodeSessionPath(id, root)
-      const data: Record<string, unknown> = { ...readSession(id, root) }
+      const data: Record<string, unknown> = { ...await readSession(id, root) }
       const disp = conversationDisplays.get(uuid)
       if (disp && Array.isArray(disp.messages) && disp.messages.length) {
         data.messages = mergeDisplayMessages(data.messages as never, disp.messages as never)
