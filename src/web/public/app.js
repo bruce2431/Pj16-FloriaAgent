@@ -1214,7 +1214,7 @@ function setConnUp(v) { connUp = v }
       }
       return MD_LINK_OK(u) ? `<a href="${u}" target="_blank" rel="noopener">${linkGlyph(u)}${t}</a>` : t
     })
-    s = s.replace(/(^|[\s(])(https?:\/\/[^\s<)]+)/g, (_, p, u) => p + `<a href="${u}" target="_blank" rel="noopener">${linkGlyph(u)}${u}</a>`)
+    s = s.replace(/(^|[^\w.\-/:@?=&%#~+])(https?:\/\/[^\s<)\u2000-\u206f\u3000-\u303f\u4e00-\u9fff\uff00-\uffef]+)/g, (_, p, u) => p + `<a href="${u}" target="_blank" rel="noopener">${linkGlyph(u)}${u}</a>`)
     // 旧令牌（[插件:X]/[会话:X]/[@文件:…]/[@引用…]/[@Pj15:…]）彻底废弃：不再解析，按普通文本呈现。
     s = s.replace(/\u0000(\d+)\u0000/g, (_, i) => `<code>${codes[+i]}</code>`)
     return restoreMath(s)

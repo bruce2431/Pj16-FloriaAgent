@@ -1223,9 +1223,9 @@ html[data-theme="dark"] #app .view-card { background: var(--plane); }
 /* 链接 chip 的行内模型、内衬（--chip-inline-pad）、图标几何、颜色与 hover 反馈唯一真源 =
    @floria/cm6 包 src/styles.js（注入 #floria-cm6-style），宿主不持有。这里只留业务语义：
    换行策略、可点击性光标、跳转。 */
-.mention { white-space: nowrap; user-select: none; cursor: default; }
+.mention { white-space: normal; overflow-wrap: anywhere; user-select: none; cursor: default; }
 /* 文件名与正文同一文本流，长名随段落自然换行（不再用 inline-flex + text-overflow 截断）。 */
-.mention .m-nm { max-width: none; }
+.mention .m-nm { max-width: none; overflow-wrap: anywhere; }
 /* 2026-10-24 定案：引用件不再有 ×（删除统一走原子跳过 + 退格整块删）——.m-x 样式随之退役。 */
 /* 附件文件引用 chip（2026-10-22）：消息气泡内 `.mention-chip.m-att`、编辑器内 `.cm-att-file.mention`
    —— 形 = 类型徽标 + 文件名（与 @ 文件 chip 同族），文件名用正文字体（覆盖 .m-path 的等宽）。 */
