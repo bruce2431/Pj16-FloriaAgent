@@ -71,6 +71,7 @@ import {
   FILE_EDIT_TOOL_NAME,
   FILE_UNEXPECTEDLY_MODIFIED_ERROR,
 } from './constants.js'
+import { singleEditedLine } from './editedLine.js'
 import { getEditToolDescription } from './prompt.js'
 import {
   type FileEditInput,
@@ -678,10 +679,15 @@ export const FileEditTool = buildTool({
       }
     }
 
+    const line =
+      userModified || data.gitDiff || data.concurrentNote?.startsWith('merged')
+        ? undefined
+        : singleEditedLine(structuredPatch)
+    const location = line === undefined ? 'successfully' : `at line ${line}`
     return {
       tool_use_id: toolUseID,
       type: 'tool_result',
-      content: `The file ${filePath} has been updated successfully${modifiedNote}${changeSuffix}.${concurrentSuffix}`,
+      content: `The file ${filePath} has been updated ${location}${modifiedNote}${changeSuffix}.${concurrentSuffix}`,
     }
   },
 } satisfies ToolDef<ReturnType<typeof inputSchema>, FileEditOutput>)

@@ -23,6 +23,7 @@ import { semanticBoolean } from '../../utils/semanticBoolean.js'
 import { semanticNumber } from '../../utils/semanticNumber.js'
 import { plural } from '../../utils/stringUtils.js'
 import { GREP_TOOL_NAME, getDescription } from './prompt.js'
+import { formatNumberedMatches } from './numberedMatches.js'
 import {
   getToolUseSummary,
   renderToolResultMessage,
@@ -359,7 +360,7 @@ export const GrepTool = buildTool({
 
     // Add line numbers if requested
     if (show_line_numbers && output_mode === 'content') {
-      args.push('-n')
+      args.push('-n', '--null')
     }
 
     // Add context flags (-C/context takes precedence over context_before/context_after)
@@ -456,22 +457,20 @@ export const GrepTool = buildTool({
         offset,
       )
 
-      const finalLines = limitedResults.map(line => {
-        // Lines have format: /absolute/path:line_content or /absolute/path:num:content
-        const colonIndex = line.indexOf(':')
-        if (colonIndex > 0) {
-          const filePath = line.substring(0, colonIndex)
-          const rest = line.substring(colonIndex)
-          return toRelativePath(filePath) + rest
-        }
-        return line
-      })
+      const content = show_line_numbers
+        ? formatNumberedMatches(limitedResults, toRelativePath)
+        : limitedResults.map(line => {
+            const colon = line.indexOf(':', /^[a-z]:[\\/]/i.test(line) ? 2 : 0)
+            return colon > 0
+              ? toRelativePath(line.slice(0, colon)) + line.slice(colon)
+              : line
+          }).join('\n')
       const output = {
         mode: 'content' as const,
         numFiles: 0, // Not applicable for content mode
         filenames: [],
-        content: finalLines.join('\n'),
-        numLines: finalLines.length,
+        content,
+        numLines: limitedResults.length,
         ...(appliedLimit !== undefined && { appliedLimit }),
         ...(offset > 0 && { appliedOffset: offset }),
       }

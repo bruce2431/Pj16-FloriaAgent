@@ -4,7 +4,7 @@ export const FILE_WRITE_TOOL_NAME = 'Write'
 export const DESCRIPTION = 'Write a file to the local filesystem.'
 
 function getPreReadInstruction(): string {
-  return `\n- If this is an existing file, you MUST use the ${FILE_READ_TOOL_NAME} tool first to read the file's contents. This tool will fail if you did not read the file first.`
+  return `\n- Before overwriting an existing file, use ${FILE_READ_TOOL_NAME} on that file. Reuse a current read. Grep and shell output do not count.`
 }
 
 export function getWriteToolDescription(): string {

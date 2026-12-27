@@ -15,10 +15,10 @@ export const LINE_FORMAT_INSTRUCTION =
   '- Results are returned using cat -n format, with line numbers starting at 1'
 
 export const OFFSET_INSTRUCTION_DEFAULT =
-  "- You can optionally specify a line offset and limit (especially handy for long files), but it's recommended to read the whole file by not providing these parameters"
+  '- Read small files or tasks needing the whole file in one call. For a known location in a large file, use offset and limit to cover the whole relevant block with context. Avoid tiny successive pages.'
 
 export const OFFSET_INSTRUCTION_TARGETED =
-  '- When you already know which part of the file you need, only read that part. This can be important for larger files.'
+  '- For a known location, read the entire relevant block with enough surrounding context in one call. Omit limits when the whole file is needed.'
 
 /**
  * Renders the Read tool prompt template.  The caller (FileReadTool) supplies
