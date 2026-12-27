@@ -10,6 +10,7 @@ const sessionTranscriptModule = feature('KAIROS')
 import { APIUserAbortError } from '@anthropic-ai/sdk'
 import {
   advanceAutoCompactWindow,
+  exportAutoCompactWindowMetadata,
   getAutoCompactWindowSnapshot,
   setEstimatedPrefill,
 } from './autoCompactWindow.js'
@@ -811,6 +812,7 @@ export async function partialCompactConversation(
   cacheSafeParams: CacheSafeParams,
   userFeedback?: string,
   direction: PartialCompactDirection = 'from',
+  isAutoCompact = false,
 ): Promise<CompactionResult> {
   try {
     const messagesToSummarize =
@@ -852,7 +854,7 @@ export async function partialCompactConversation(
     context.setSDKStatus?.('compacting')
     const hookResult = await executePreCompactHooks(
       {
-        trigger: 'manual',
+        trigger: isAutoCompact ? 'auto' : 'manual',
         customInstructions: null,
       },
       context.abortController.signal,
@@ -897,6 +899,7 @@ export async function partialCompactConversation(
     for (;;) {
       summaryResponse = await streamCompactSummary({
         messages: apiMessages,
+        requireSharedPrefix: isAutoCompact,
         summaryRequest,
         appState: context.getAppState(),
         context,
@@ -904,6 +907,14 @@ export async function partialCompactConversation(
         cacheSafeParams: retryCacheSafeParams,
       })
       summary = getAssistantMessageText(summaryResponse)
+      if (isAutoCompact) {
+        if (summaryResponse.message.stop_reason === 'max_tokens') {
+          throw new Error(ERROR_MESSAGE_INCOMPLETE_RESPONSE)
+        }
+        if (summary?.startsWith(PROMPT_TOO_LONG_ERROR_MESSAGE)) {
+          throw new Error(ERROR_MESSAGE_PROMPT_TOO_LONG)
+        }
+      }
       if (!summary?.startsWith(PROMPT_TOO_LONG_ERROR_MESSAGE)) break
 
       ptlAttempts++
@@ -1047,7 +1058,7 @@ export async function partialCompactConversation(
             ?.uuid
         : messagesToKeep.at(-1)?.uuid
     const boundaryMarker = createCompactBoundaryMessage(
-      'manual',
+      isAutoCompact ? 'auto' : 'manual',
       preCompactTokenCount ?? 0,
       lastPreCompactUuid,
       userFeedback,
@@ -1103,11 +1114,27 @@ export async function partialCompactConversation(
     })
     const postCompactHookResult = await executePostCompactHooks(
       {
-        trigger: 'manual',
+        trigger: isAutoCompact ? 'auto' : 'manual',
         compactSummary: summary,
       },
       context.abortController.signal,
     )
+
+    const truePostCompactTokenCount = roughTokenCountEstimationForMessages([
+      boundaryMarker,
+      ...summaryMessages,
+      ...messagesToKeep,
+      ...postCompactFileAttachments,
+      ...hookMessages,
+    ])
+    if (isAutoCompact && !context.agentId) {
+      advanceAutoCompactWindow()
+      setEstimatedPrefill(truePostCompactTokenCount)
+      Object.assign(
+        boundaryMarker.compactMetadata,
+        exportAutoCompactWindowMetadata(),
+      )
+    }
 
     // 'from': prefix-preserving → boundary; 'up_to': suffix → last summary
     const anchorUuid =
@@ -1127,10 +1154,11 @@ export async function partialCompactConversation(
       userDisplayMessage: postCompactHookResult.userDisplayMessage,
       preCompactTokenCount,
       postCompactTokenCount,
+      truePostCompactTokenCount,
       compactionUsage,
     }
   } catch (error) {
-    addErrorNotificationIfNeeded(error, context)
+    if (!isAutoCompact) addErrorNotificationIfNeeded(error, context)
     throw error
   } finally {
     context.setStreamMode?.('requesting')
@@ -1170,6 +1198,7 @@ export function createCompactCanUseTool(): CanUseToolFn {
 
 async function streamCompactSummary({
   messages,
+  requireSharedPrefix = false,
   summaryRequest,
   appState,
   context,
@@ -1177,6 +1206,7 @@ async function streamCompactSummary({
   cacheSafeParams,
 }: {
   messages: Message[]
+  requireSharedPrefix?: boolean
   summaryRequest: UserMessage
   appState: Awaited<ReturnType<ToolUseContext['getAppState']>>
   context: ToolUseContext
@@ -1281,6 +1311,10 @@ async function streamCompactSummary({
         })
       }
     }
+
+    // Optional cost compaction only pays off with a shared prefix. A cold
+    // second request can exceed the projected savings. Keep the old context.
+    if (requireSharedPrefix) throw new Error(ERROR_MESSAGE_INCOMPLETE_RESPONSE)
 
     // Regular streaming path (fallback when cache sharing fails or is disabled)
     const retryEnabled = getFeatureValue_CACHED_MAY_BE_STALE(

@@ -69,6 +69,8 @@ import {
 import { resolveAppliedEffort } from '../../utils/effort.js'
 import { isEnvTruthy } from '../../utils/envUtils.js'
 import { errorMessage } from '../../utils/errors.js'
+import { isSimpleDeepSeekTurn, withDeepSeekLookupHints } from '../../utils/deepseekEffort.js'
+import { isDeepSeekV4 } from '../compact/deepseekCost.js'
 import { computeFingerprintFromMessages } from '../../utils/fingerprint.js'
 import { captureAPIRequest, logError } from '../../utils/log.js'
 import {
@@ -1258,7 +1260,15 @@ async function* queryModel(
   })
 
   queryCheckpoint('query_message_normalization_start')
-  let messagesForAPI = normalizeMessagesForAPI(messages, filteredTools)
+  const deepSeekForeground =
+    isDeepSeekV4(options.model) &&
+    process.env.FLORIA_DEEPSEEK_AUTO_EFFORT !== '0' &&
+    !options.agentId &&
+    (options.querySource === 'sdk' || options.querySource.startsWith('repl_main_thread'))
+  let messagesForAPI = normalizeMessagesForAPI(
+    deepSeekForeground ? withDeepSeekLookupHints(messages, filteredTools) : messages,
+    filteredTools,
+  )
   queryCheckpoint('query_message_normalization_end')
 
   // Model-specific post-processing: strip tool-search-specific fields if the
@@ -1352,7 +1362,12 @@ async function* queryModel(
   // filter(Boolean) works by converting each element to a boolean - empty strings become false and are filtered out.
   systemPrompt = asSystemPrompt(
     [
-      getAttributionHeader(fingerprint),
+      // Anthropic-specific attribution varies with the first message and
+      // build. Keep it off the shared DeepSeek prefix unless explicitly set.
+      isDeepSeekV4(options.model) && getAPIProvider() === 'openai' &&
+      process.env.CLAUDE_CODE_ATTRIBUTION_HEADER === undefined
+        ? ''
+        : getAttributionHeader(fingerprint),
       getCLISyspromptPrefix({
         isNonInteractive: options.isNonInteractiveSession,
         hasAppendSystemPrompt: options.hasAppendSystemPrompt,
@@ -1450,7 +1465,18 @@ async function* queryModel(
     }
   }
 
-  const effort = resolveAppliedEffort(options.model, options.effortValue)
+  // Only unpinned foreground turns can use automatic effort. Never turn
+  // thinking off or change an explicit selection, including Off (null).
+  const autoLow =
+    deepSeekForeground &&
+    options.effortValue === undefined &&
+    process.env.CLAUDE_CODE_EFFORT_LEVEL === undefined &&
+    (getPoolModelEffortLevels(options.model)?.includes('low') ?? true) &&
+    isSimpleDeepSeekTurn(messages)
+  const effort = resolveAppliedEffort(
+    options.model,
+    autoLow ? 'low' : options.effortValue,
+  )
   // 显式 Off（effortValue===null）且模型凭据池声明含 'off' 档 → 真关思考（2026-09-18）：
   // 仅发 effort 参数无法表达「关」（GLM/DS 官方档位无 medium/off 一层），DS anthropic 端点
   // 实证 thinking:{type:'disabled'} 才是真关（不带字段=默认开思考）。GLM 官方不支持禁用思考，

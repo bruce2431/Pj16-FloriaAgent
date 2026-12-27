@@ -576,8 +576,9 @@ export async function loadConversationForResume(
 
     // Inject a session-continuity note so a freshly resumed process knows how
     // long the session was dormant and whether the previous run ended cleanly.
-    // Placed at the HEAD (not the tail) so detectTurnInterruption cannot read
-    // it as the last user message and mistake the resume for a live turn.
+    // Append after interruption detection. A fresh timestamp at the head
+    // invalidates every cached history token and breaks recordTranscript's
+    // already-persisted prefix. isMeta keeps this out of human turn detection.
     const boundaryFile = sourceJsonlFile ?? log?.fullPath
     const continuityNote = buildSessionContinuityNote({
       lastActivityTs,
@@ -587,7 +588,7 @@ export async function loadConversationForResume(
       const [noteMessage] = normalizeMessages([
         createUserMessage({ content: continuityNote, isMeta: true }),
       ])
-      if (noteMessage) messages.unshift(noteMessage)
+      if (noteMessage) messages.push(noteMessage)
     }
 
     return {

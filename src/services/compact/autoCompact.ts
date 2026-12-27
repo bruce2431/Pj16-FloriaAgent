@@ -11,6 +11,8 @@ import { isEnvTruthy } from '../../utils/envUtils.js'
 import { hasExactErrorMessage } from '../../utils/errors.js'
 import type { CacheSafeParams } from '../../utils/forkedAgent.js'
 import { logError } from '../../utils/log.js'
+import { resolveSessionModelCost } from '../../utils/modelPricing.js'
+import { costCompactPivot, isDeepSeekV4 } from './deepseekCost.js'
 import { tokenCountWithEstimation } from '../../utils/tokens.js'
 import { getFeatureValue_CACHED_MAY_BE_STALE } from '../analytics/growthbook.js'
 import { getMaxOutputTokensForModel } from '../api/claude.js'
@@ -19,6 +21,7 @@ import { setLastSummarizedMessageId } from '../SessionMemory/sessionMemoryUtils.
 import {
   type CompactionResult,
   compactConversation,
+  partialCompactConversation,
   ERROR_MESSAGE_USER_ABORT,
   type RecompactionInfo,
 } from './compact.js'
@@ -165,11 +168,24 @@ export async function shouldAutoCompact(
   messages: Message[],
   model: string,
   querySource?: QuerySource,
+  snipTokensFreed = 0,
+): Promise<boolean> {
+  return (
+    (await compactDecision(messages, model, querySource, snipTokensFreed)) !== false
+  )
+}
+
+// false skips, true uses the existing window-limit path, a pivot preserves
+// the previous task and the new request on an economical early compact.
+async function compactDecision(
+  messages: Message[],
+  model: string,
+  querySource?: QuerySource,
   // Snip removes messages but the surviving assistant's usage still reflects
   // pre-snip context, so tokenCountWithEstimation can't see the savings.
   // Subtract the rough-delta that snip already computed.
   snipTokensFreed = 0,
-): Promise<boolean> {
+): Promise<boolean | number> {
   // Recursion guards. session_memory and compact are forked agents that
   // would deadlock.
   if (querySource === 'session_memory' || querySource === 'compact') {
@@ -245,7 +261,30 @@ export async function shouldAutoCompact(
     `autocompact: tokens=${tokenCount} scope=${scope} scopeTokens=${status.autoCompactScopeTokens} threshold=${threshold} effectiveWindow=${effectiveWindow}${snipTokensFreed > 0 ? ` snipFreed=${snipTokensFreed}` : ''}`,
   )
 
-  return status.tokenLimitReached || status.fullContextWindowLimitReached
+  if (status.tokenLimitReached || status.fullContextWindowLimitReached) return true
+  if (
+    tokenCount < 200_000 ||
+    !isDeepSeekV4(model) ||
+    snipTokensFreed ||
+    !getFeatureValue_CACHED_MAY_BE_STALE('tengu_compact_cache_prefix', true) ||
+    !(querySource?.startsWith('repl_main_thread') || querySource === 'sdk') ||
+    process.env.FLORIA_DEEPSEEK_COST_COMPACT === '0' ||
+    process.env.CLAUDE_CODE_AUTO_COMPACT_WINDOW ||
+    process.env.CLAUDE_AUTOCOMPACT_PCT_OVERRIDE ||
+    scope !== 'total'
+  ) return false
+
+  const now = Date.now()
+  const price = resolveSessionModelCost(
+    model,
+    { input_tokens: tokenCount, output_tokens: 8000 },
+    now,
+  )
+  const pivot = price && costCompactPivot(messages, model, now, price.cost)
+  logForDebugging(
+    `cost compact: model=${model} priced=${!!price} pivot=${pivot ?? 'skip'}`,
+  )
+  return pivot ?? false
 }
 
 export async function autoCompactIfNeeded(
@@ -275,14 +314,17 @@ export async function autoCompactIfNeeded(
   }
 
   const model = toolUseContext.options.mainLoopModel
-  const shouldCompact = await shouldAutoCompact(
+  const shouldCompact = await compactDecision(
     messages,
     model,
     querySource,
     snipTokensFreed,
   )
 
-  if (!shouldCompact) {
+  if (
+    shouldCompact === false ||
+    (typeof shouldCompact === 'number' && toolUseContext.agentId)
+  ) {
     return { wasCompacted: false }
   }
 
@@ -295,11 +337,13 @@ export async function autoCompactIfNeeded(
   }
 
   // EXPERIMENT: Try session memory compaction first
-  const sessionMemoryResult = await trySessionMemoryCompaction(
-    messages,
-    toolUseContext.agentId,
-    recompactionInfo.autoCompactThreshold,
-  )
+  const sessionMemoryResult =
+    shouldCompact === true &&
+    (await trySessionMemoryCompaction(
+      messages,
+      toolUseContext.agentId,
+      recompactionInfo.autoCompactThreshold,
+    ))
   if (sessionMemoryResult) {
     // Reset lastSummarizedMessageId since session memory compaction prunes messages
     // and the old message UUID will no longer exist after the REPL replaces messages
@@ -320,15 +364,25 @@ export async function autoCompactIfNeeded(
   }
 
   try {
-    const compactionResult = await compactConversation(
-      messages,
-      toolUseContext,
-      cacheSafeParams,
-      true, // Suppress user questions for autocompact
-      undefined, // No custom instructions for autocompact
-      true, // isAutoCompact
-      recompactionInfo,
-    )
+    const compactionResult = typeof shouldCompact === 'number'
+      ? await partialCompactConversation(
+          messages,
+          shouldCompact,
+          toolUseContext,
+          cacheSafeParams,
+          undefined,
+          'up_to',
+          true,
+        )
+      : await compactConversation(
+          messages,
+          toolUseContext,
+          cacheSafeParams,
+          true,
+          undefined,
+          true,
+          recompactionInfo,
+        )
 
     // Reset lastSummarizedMessageId since legacy compaction replaces all messages
     // and the old message UUID will no longer exist in the new messages array
