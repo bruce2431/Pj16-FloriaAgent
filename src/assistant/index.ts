@@ -37,6 +37,8 @@ let _assistantForced = false
  */
 export function isAssistantMode(): boolean {
   if (_assistantForced || getKairosActive()) return true
+  // Web launches select the mode per session. Shared settings must not opt in other chats.
+  if (process.env.FLOIRA_GATEWAY && process.env.FLORIA_IN_WT === '1') return false
   return (getInitialSettings() as { assistant?: boolean }).assistant === true
 }
 

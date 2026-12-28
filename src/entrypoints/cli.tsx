@@ -98,6 +98,20 @@ async function waitForTerminalWindow(
 async function main(): Promise<void> {
   const args = process.argv.slice(2);
 
+  if (args[0] === '--usage-calendar') {
+    const { getUsageCalendar } = await import('../utils/usageCalendar.js');
+    const { getPortableRoot } = await import('../utils/envUtils.js');
+    console.log(JSON.stringify(await getUsageCalendar(getPortableRoot())));
+    return;
+  }
+
+  // The launcher must also work without Windows Terminal.
+  if (args[0] === '--gateway') {
+    const { runGateway } = await import('../utils/gatewayHost.js');
+    process.exitCode = await runGateway(args.slice(1));
+    return;
+  }
+
   // 2026-09-07 conhost 宿主自举并入 WT（defterm 解耦收官，根治 web/双击弹「管理员指令框」黑窗）：
   // 系统默认终端委托在 25H2 更新后激活链损坏且委托配置屡遭系统更新重置（08-29/09-02/09-07 三次
   // 实证），CLI 交互会话不再信任宿主——交互式 TTY 且不在 WT 内（无 WT_SESSION）且未自举过
@@ -213,31 +227,6 @@ async function main(): Promise<void> {
       runDaemonWorker
     } = await import('../daemon/workerRegistry.js');
     await runDaemonWorker(args[1]);
-    return;
-  }
-
-  // Fast-path for `--gateway`（2026-08-17 网关独立化）：同一 exe 以「独立网关进程」模式运行。
-  // 只加载内置网关（src/web/localGateway.ts），不初始化 REPL/React/上报——进程长驻提供
-  // HTTP/WS 服务，退出即网关关闭（/server off 经 POST /gateway/shutdown 优雅关闭）。
-  // 由 /server on detached spawn（args = ['--gateway']）或手动启动；端口/host/token 走环境变量，
-  // token 写盘由 startLocalGateway 内部完成（供其它 CLI 进程读取后上报/连接）。
-  if (args[0] === '--gateway') {
-    profileCheckpoint('cli_gateway_path');
-    const {
-      startLocalGateway,
-      stopLocalGateway,
-    } = await import('../web/localGateway.js');
-    const host = process.env.GATEWAY_HOST || '0.0.0.0';
-    const port = Number(process.env.GATEWAY_PORT || 8124);
-    const token = process.env.SERVER_TOKEN || undefined;
-    // node:http server 保持事件循环，进程自然长驻
-    await startLocalGateway({ host, port, token });
-    const shutdown = () => {
-      stopLocalGateway();
-      process.exit(0);
-    };
-    process.on('SIGINT', shutdown);
-    process.on('SIGTERM', shutdown);
     return;
   }
 

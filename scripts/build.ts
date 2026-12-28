@@ -98,7 +98,7 @@ function getVersionChangelog(): string {
 // AGENT_CWD（跨 cwd 组员/子 agent：Agent 工具 cwd 参数 + 会话根覆盖）进默认特性——
 // 组员须与该 cwd 的 peer 行为一致（读目标项目 CLAUDE.md/settings/rules/skills/memory，
 // 转录落目标项目），是 Pj16 多项目协作的基础能力，无需专用 flag 构建即可实测。
-const defaultFeatures = ['AGENT_CWD', 'BUILTIN_EXPLORE_PLAN_AGENTS', 'PRIVATE_GATEWAY', 'REACTIVE_COMPACT', 'SESSION_LINK', 'CARD_API']
+const defaultFeatures = ['AGENT_CWD', 'BUILTIN_EXPLORE_PLAN_AGENTS', 'PRIVATE_GATEWAY', 'REACTIVE_COMPACT', 'SESSION_LINK', 'CARD_API', 'KAIROS']
 const featureSet = new Set(defaultFeatures)
 // 显式 --feature=X 的代号集合：用于输出 exe 以 feature 代号命名（feature 构建不复用默认 cli-dev 名，避免互相覆盖）
 const explicitFeatures = new Set<string>()
@@ -137,7 +137,9 @@ for (let i = 0; i < args.length; i += 1) {
     explicitFeatures.add(f)
   }
 }
-// 显式启用 KAIROS 时一并编入 AGENT_TRIGGERS：常驻助手模式的 durable 定时任务
+// 默认编入助手能力，只有助手会话可接管内置任务。显式 AGENT_TRIGGERS 保留独立调度。
+if (!featureSet.has('AGENT_TRIGGERS')) featureSet.add('ASSISTANT_ONLY_CRON')
+// 启用 KAIROS 时一并编入 AGENT_TRIGGERS：常驻助手模式的 durable 定时任务
 // （catch-up/morning-checkin/dream）依赖 cron 调度器与 Cron* 工具；AGENT_TRIGGERS
 // 自身仍可独立启用，产物命名不受影响（只看 explicitFeatures）。
 if (featureSet.has('KAIROS')) featureSet.add('AGENT_TRIGGERS')
@@ -287,60 +289,55 @@ const defines = {
   ),
 } as const
 
-// 前端 JS 模块拼接：src/web/client/（ESM 模块源码）→ src/web/public/app.js（单 IIFE 产物）。
-// 不用 Bun.build 打包器：其按依赖图重排模块执行序，而各模块顶层立即执行代码（事件绑定/DOM 初始化）依赖
-// 原 IIFE 物理行序（重排 → TDZ 崩溃，2026-09-10 首跑实证），且切割会丢 IIFE 顶部区间外的 `const $` 声明
-// ——故用自写拼接器按切割区间行序拼回（行序=原执行序，语义保真），锚点检索防呆，产物可 diff 等价验证。
-// web/app.js 是生成物勿手改；产物文件名/引用不变（?v= cache-bust、sw CORE、gen-web-assets 全链零改动）。
-const bundleWeb = Bun.spawnSync({
-  cmd: [BUN_BIN, 'scripts/bundle-web-modules.ts'],
-  cwd: process.cwd(),
-  stdout: 'inherit',
-  stderr: 'inherit',
-})
-if (bundleWeb.exitCode !== 0) {
-  console.error('[build] 前端模块拼接失败（bundle-web-modules），终止构建')
-  process.exit(bundleWeb.exitCode ?? 1)
+// SubPj2 owns the service and frontend. The standard package embeds its release binary.
+// --gateway-sidecar co-builds a separate signed-by-digest payload for local comparison.
+const sidecarMode = args.includes('--gateway-sidecar')
+const single = args.includes('--single-exe')
+if (single && (!compile || sidecarMode)) throw new Error('--single-exe requires --compile without --gateway-sidecar')
+async function embedTool(name: string, file: string) {
+  if (!single) return 'export const ' + name + ' = "", ' + name + 'Hash = "";'
+  if (!existsSync(file)) throw new Error('Missing ' + name + ' payload: ' + file)
+  const hash = new Bun.CryptoHasher('sha256').update(await Bun.file(file).arrayBuffer()).digest('hex')
+  console.log('[' + name + '] embed', hash)
+  return 'import ' + name + ' from ' + JSON.stringify(file.replaceAll('\\', '/')) +
+    ' with { type: "file" };export { ' + name + ' };export const ' + name + 'Hash = ' + JSON.stringify(hash) + ';'
+}
+const tools = await embedTool('moli', resolve(process.env.FLORIA_MOLI_PAYLOAD || join(PORTABLE_ROOT, '.tools/moli/moli.exe'))) +
+  await embedTool('claw', resolve(process.env.FLORIA_CLAW_PAYLOAD || join(PROJECT_ROOT, '.tool/build/cli/release/claw.exe')))
+const release = join(PROJECT_ROOT, '.tool/build/gateway/release/floria-gateway.exe')
+const source = process.env.FLORIA_GATEWAY_PAYLOAD
+const gatewayPath = source && !sidecarMode ? resolve(source) : release
+if (sidecarMode || !existsSync(gatewayPath)) {
+  if (source && !sidecarMode) throw new Error('Missing FLORIA_GATEWAY_PAYLOAD')
+  const result = Bun.spawnSync({
+    cmd: ['cargo', 'build', '--release', '--locked', '--offline', '--manifest-path',
+      join(PROJECT_ROOT,'SubPj2-WebConsole/WebInRust/Cargo.toml'), '--target-dir', join(PROJECT_ROOT,'.tool/build/gateway')],
+    stdout: 'inherit', stderr: 'inherit',
+  })
+  if (result.exitCode !== 0) throw new Error('SubPj2 gateway build failed')
+}
+const digest = new Bun.CryptoHasher('sha256').update(await Bun.file(gatewayPath).arrayBuffer()).digest('hex')
+const sibling = sidecarMode ? 'floria-gateway-' + digest + '.exe' : ''
+if (sibling) {
+  const dest = join(dirname(outfile), sibling)
+  if (!existsSync(dest)) await Bun.write(dest, Bun.file(gatewayPath))
+  if (new Bun.CryptoHasher('sha256').update(await Bun.file(dest).arrayBuffer()).digest('hex') !== digest)
+    throw new Error('Sidecar checksum mismatch')
+}
+console.log('[gateway]', sibling || 'embed', digest)
+const gatewayPlugin: BunPlugin = {
+  name: 'subpj2-gateway',
+  setup(builder) {
+    builder.onLoad({ filter: /[\\/]gatewayPayload\.ts$/ }, () => ({
+      contents: (sidecarMode ? 'const payload = "";' :
+        'import payload from ' + JSON.stringify(gatewayPath.replaceAll('\\', '/')) + ' with { type: "file" };') +
+        'export { payload }; export const sha256 = ' + JSON.stringify(digest) +
+        '; export const sidecar = ' + JSON.stringify(sibling) + ';' + tools,
+      loader: 'ts',
+    }))
+  },
 }
 
-// 子代理转录镜像：core/mention-syntax.js 的解析/chip 核心段 → public/browser/.../subagent-render.js。
-// 必须在 gen-web-assets 之前（镜像在 public/ 下，要打进 web-assets）。
-const genMirror = Bun.spawnSync({
-  cmd: [BUN_BIN, 'scripts/gen-subagent-render.ts'],
-  cwd: process.cwd(),
-  stdout: 'inherit',
-  stderr: 'inherit',
-})
-if (genMirror.exitCode !== 0) {
-  console.error('[build] 子代理镜像生成失败（gen-subagent-render），终止构建')
-  process.exit(genMirror.exitCode ?? 1)
-}
-
-// 前端缓存版本戳：每次构建自动 +1 index.html 的 app.js?v 与 sw.js 的 CACHE/FORCE_RELOAD_ONCE，
-// 旧客户端在 SW 激活时整页重载一次防新旧前端混跑。必须在 gen-web-assets 之前。
-const stampWeb = Bun.spawnSync({
-  cmd: [BUN_BIN, 'scripts/stamp-web-version.ts'],
-  cwd: process.cwd(),
-  stdout: 'inherit',
-  stderr: 'inherit',
-})
-if (stampWeb.exitCode !== 0) {
-  console.error('[build] 前端版本戳失败（stamp-web-version），终止构建')
-  process.exit(stampWeb.exitCode ?? 1)
-}
-
-// 前端资源打包：把 src/web/public/ → src/web/gateway/web-assets.generated.ts（内置网关 PRIVATE_GATEWAY 内嵌 serve 用）
-// 生成产物会打进 exe，因此每次构建都自动重跑，保证 exe 内前端为最新。
-const genWeb = Bun.spawnSync({
-  cmd: [BUN_BIN, 'scripts/gen-web-assets.ts'],
-  cwd: process.cwd(),
-  stdout: 'inherit',
-  stderr: 'inherit',
-})
-if (genWeb.exitCode !== 0) {
-  console.error('[build] 前端资源打包失败（gen-web-assets），终止构建')
-  process.exit(genWeb.exitCode ?? 1)
-}
 
 // 2026-09-04：CLI spawn 改 Bun.build() API（旗标经探针验证完整等价，探针留档
 // 20260904202312-sharp-stub-exe修复/）——API 才能挂 onResolve 插件做 sharp stub。
@@ -359,7 +356,7 @@ const result = await Bun.build({
   external: externals,
   define: defines,
   features,
-  plugins: [sharpStubPlugin, ripgrepEmbedPlugin],
+  plugins: [sharpStubPlugin, ripgrepEmbedPlugin, gatewayPlugin],
 })
 
 if (!result.success) {
