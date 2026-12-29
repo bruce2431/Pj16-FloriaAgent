@@ -1,6 +1,7 @@
 import memoize from 'lodash-es/memoize.js'
 import { homedir } from 'os'
 import { isAbsolute, join, normalize, sep } from 'path'
+import { assistantStorage } from '../assistant/storage.js'
 import {
   getIsNonInteractiveSession,
   getProjectRoot,
@@ -220,6 +221,8 @@ export function hasAutoMemPathOverride(): boolean {
  */
 export const getAutoMemPath = memoize(
   (): string => {
+    const assistant = assistantStorage()
+    if (assistant) return join(assistant.sessionDir, AUTO_MEM_DIRNAME) + sep
     const override = getAutoMemPathOverride() ?? getAutoMemPathSetting()
     if (override) {
       return override
@@ -238,7 +241,7 @@ export const getAutoMemPath = memoize(
       ) + sep
     ).normalize('NFC')
   },
-  () => getProjectRoot(),
+  () => assistantStorage()?.sessionDir ?? getProjectRoot(),
 )
 
 /**

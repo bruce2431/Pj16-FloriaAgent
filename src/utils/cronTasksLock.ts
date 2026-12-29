@@ -10,6 +10,7 @@
 
 import { mkdir, readFile, unlink, writeFile } from 'fs/promises'
 import { dirname, join } from 'path'
+import { assistantStorage } from '../assistant/storage.js'
 import { z } from 'zod/v4'
 import { getProjectRoot, getSessionId } from '../bootstrap/state.js'
 import { registerCleanup } from './cleanupRegistry.js'
@@ -47,6 +48,8 @@ let unregisterCleanup: (() => void) | undefined
 let lastBlockedBy: string | undefined
 
 function getLockPath(dir?: string): string {
+  const assistant = assistantStorage()
+  if (assistant) return join(assistant.sessionDir, 'scheduled_tasks.lock')
   return join(dir ?? getProjectRoot(), LOCK_FILE_REL)
 }
 

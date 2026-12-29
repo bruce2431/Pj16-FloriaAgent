@@ -1,5 +1,6 @@
 import { feature } from 'bun:bundle'
 import { isReplBridgeActive } from '../../bootstrap/state.js'
+import { assistantStorage } from '../../assistant/storage.js'
 import { isDeferredToolsDeltaEnabled } from '../../utils/deferredToolsDeltaFlag.js'
 import type { Tool } from '../../Tool.js'
 import { AGENT_TOOL_NAME } from '../AgentTool/constants.js'
@@ -65,6 +66,7 @@ export function isDeferredTool(tool: Tool): boolean {
 
   // Never defer ToolSearch itself — the model needs it to load everything else
   if (tool.name === TOOL_SEARCH_TOOL_NAME) return false
+  if (assistantStorage() && ['CronCreate', 'CronDelete', 'CronList'].includes(tool.name)) return false
 
   // Fork-first experiment: Agent must be available turn 1, not behind ToolSearch.
   // Lazy require: static import of forkSubagent → coordinatorMode creates a cycle

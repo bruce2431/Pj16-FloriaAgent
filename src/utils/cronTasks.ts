@@ -12,7 +12,8 @@
 import { randomUUID } from 'crypto'
 import { readFileSync } from 'fs'
 import { mkdir, writeFile } from 'fs/promises'
-import { join } from 'path'
+import { dirname, join } from 'path'
+import { assistantStorage } from '../assistant/storage.js'
 import {
   addSessionCronTask,
   getProjectRoot,
@@ -79,6 +80,8 @@ const CRON_FILE_REL = join('.claude', 'scheduled_tasks.json')
  * SDK daemon, which has no bootstrap state).
  */
 export function getCronFilePath(dir?: string): string {
+  const assistant = assistantStorage()
+  if (assistant) return join(assistant.sessionDir, 'scheduled_tasks.json')
   return join(dir ?? getProjectRoot(), CRON_FILE_REL)
 }
 
@@ -167,7 +170,7 @@ export async function writeCronTasks(
   dir?: string,
 ): Promise<void> {
   const root = dir ?? getProjectRoot()
-  await mkdir(join(root, '.claude'), { recursive: true })
+  await mkdir(dirname(getCronFilePath(root)), { recursive: true })
   // Strip the runtime-only `durable` flag — everything on disk is durable
   // by definition, and keeping the flag out means readCronTasks() naturally
   // yields durable: undefined without having to set it explicitly.

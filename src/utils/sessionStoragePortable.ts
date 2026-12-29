@@ -11,6 +11,7 @@ import { open as fsOpen, readdir, realpath, stat } from 'fs/promises'
 import { homedir } from 'os'
 import { dirname, join, resolve } from 'path'
 import { getClaudeConfigHomeDir } from './envUtils.js'
+import { assistantStorage, sessionInScope } from '../assistant/storage.js'
 import { getWorktreePathsPortable } from './getWorktreePathsPortable.js'
 import { djb2Hash } from './hash.js'
 
@@ -423,7 +424,7 @@ export function sanitizePath(name: string): string {
 // ---------------------------------------------------------------------------
 
 export function getProjectsDir(): string {
-  return join(getClaudeConfigHomeDir(), 'projects')
+  return assistantStorage()?.projects ?? join(getClaudeConfigHomeDir(), 'projects')
 }
 
 /**
@@ -437,7 +438,7 @@ export function getProjectsDir(): string {
  * longer fragment by the launch directory.
  */
 export function getProjectDir(projectDir: string): string {
-  return join(projectDir, '.claude', 'projects')
+  return assistantStorage()?.projects ?? join(projectDir, '.claude', 'projects')
 }
 
 /**
@@ -452,6 +453,8 @@ export function getProjectDir(projectDir: string): string {
 export async function getSessionProjectsParentsUpToHome(
   cwd: string,
 ): Promise<string[]> {
+  const assistant = assistantStorage()
+  if (assistant) return [assistant.projects]
   const home = resolve(homedir()).normalize('NFC')
   const configHome = getClaudeConfigHomeDir().normalize('NFC')
   const configParent = dirname(configHome).normalize('NFC')
@@ -560,6 +563,7 @@ export async function resolveSessionFilePath(
   | { filePath: string; projectPath: string | undefined; fileSize: number }
   | undefined
 > {
+  if (!sessionInScope(sessionId)) return undefined
   const fileName = `${sessionId}.jsonl`
 
   if (dir) {

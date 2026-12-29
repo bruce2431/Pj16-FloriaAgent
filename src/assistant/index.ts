@@ -5,7 +5,8 @@ import type { AppState } from '../state/AppStateStore.js'
 import { formatAgentId } from '../utils/agentId.js'
 import { getCwd } from '../utils/cwd.js'
 import { getClaudeConfigHomeDir } from '../utils/envUtils.js'
-import { getInitialSettings } from '../utils/settings/settings.js'
+import { assistantStorage } from './storage.js'
+export { initializeAssistantStorage, isAssistantSession } from './storage.js'
 import { TEAM_LEAD_NAME } from '../utils/swarm/constants.js'
 import { setCliTeammateModeOverride } from '../utils/swarm/backends/teammateModeSnapshot.js'
 import {
@@ -32,14 +33,11 @@ let _assistantForced = false
 
 /**
  * Whether the current session is in assistant (KAIROS) daemon mode.
- * True when activated by --assistant, requested via settings, or already
+ * True when activated by --assistant or already
  * activated by bootstrap (kairosActive set in main.tsx after gate check).
  */
 export function isAssistantMode(): boolean {
-  if (_assistantForced || getKairosActive()) return true
-  // Web launches select the mode per session. Shared settings must not opt in other chats.
-  if (process.env.FLOIRA_GATEWAY && process.env.FLORIA_IN_WT === '1') return false
-  return (getInitialSettings() as { assistant?: boolean }).assistant === true
+  return _assistantForced || getKairosActive()
 }
 
 /**
@@ -66,7 +64,7 @@ export async function initializeAssistantTeam(): Promise<
 > {
   setCliTeammateModeOverride('in-process')
 
-  const sessionId = getSessionId()
+  const sessionId = assistantStorage()?.sid ?? getSessionId()
   const teamName = sanitizeName(`assistant-${sessionId.slice(0, 8)}`)
   const leadAgentId = formatAgentId(TEAM_LEAD_NAME, teamName)
   const teamFilePath = getTeamFilePath(teamName)
@@ -124,17 +122,30 @@ export async function initializeAssistantTeam(): Promise<
 }
 
 /**
- * Assistant-specific system prompt addendum loaded from <config>/agents/assistant.md.
- * Returns empty string if the file doesn't exist.
+ * Stable across restores. Keep the user's assistant.md as an optional addendum.
  */
 export function getAssistantSystemPromptAddendum(): string {
+  const profiles = {
+    assistant: '通用助手。把目标拆成可验证的步骤，执行后核对实际结果。遇到阻塞时说明缺少什么和已完成的部分。',
+    followup: '任务跟进。维护本会话的目标、截止时间、依赖与下一检查条件。每次唤醒先核实条件，报告重要变化。完成或取消后结束跟进，清理自己创建的相关提醒。',
+    review: '只读巡检。限定在指定范围内检查，按影响列出异常、证据位置和建议。禁止修改被检查的文件、提交、发布或主动联系他人。',
+  }
+  const base = [
+    '# Floria KAIROS',
+    profiles[assistantStorage()?.preset ?? 'assistant'],
+    '以本会话最近的用户指令为准。恢复后先核对历史中的完成证据、待办和取消记录，避免重复执行或问候。不要推测其他会话的任务。',
+    '仅推进已授权的目标。对外发送、付费、删除或不可逆操作须有明确授权。定时唤醒本身不扩大权限。',
+    '用 SendUserMessage 告知用户关键结果、需决定的问题和最终结论。无新进展时调用 Sleep，避免重复通知。用户新消息优先。',
+    '按当地时间理解提醒，确认日期和时区。用 CronList 去重，按需使用 CronCreate 和 CronDelete。仅在工具确认后报告设置成功，说明进程离线时无法准点执行。',
+  ].join('\n')
   try {
-    return readFileSync(
+    const extra = readFileSync(
       join(getClaudeConfigHomeDir(), 'agents', 'assistant.md'),
       'utf-8',
     )
+    return extra.trim() ? base + '\n\n' + extra : base
   } catch {
-    return ''
+    return base
   }
 }
 

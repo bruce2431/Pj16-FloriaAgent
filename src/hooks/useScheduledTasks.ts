@@ -115,6 +115,7 @@ export function useScheduledTasks({
       },
       isLoading: () => isLoadingRef.current,
       assistantMode,
+      filter: task => assistantMode || !task.permanent,
       getJitterConfig: getCronJitterConfig,
       isKilled: () => !isKairosCronEnabled(),
     })

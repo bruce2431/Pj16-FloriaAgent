@@ -21,6 +21,7 @@ import {
   readSessionLite,
   validateUuid,
 } from './sessionStoragePortable.js'
+import { sessionInScope } from '../assistant/storage.js'
 
 /**
  * Session metadata returned by listSessions.
@@ -179,7 +180,7 @@ export async function listCandidates(
     names.map(async (name): Promise<Candidate | null> => {
       if (!name.endsWith('.jsonl')) return null
       const sessionId = validateUuid(name.slice(0, -6))
-      if (!sessionId) return null
+      if (!sessionId || !sessionInScope(sessionId)) return null
       const filePath = join(projectDir, name)
       if (!doStat) return { sessionId, filePath, mtime: 0, projectPath }
       try {

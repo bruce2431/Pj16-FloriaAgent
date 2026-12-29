@@ -1081,6 +1081,8 @@ async function run(): Promise<CommanderCommand> {
             brief?: boolean;
           };
           opts.brief = true;
+          const restoreId = validateUuid(options.resume);
+          assistantModule.initializeAssistantStorage(restoreId ?? validateUuid(options.sessionId) ?? getSessionId(), !!restoreId);
           setKairosActive(true);
           // Permanent built-in cron tasks (catch-up / morning-checkin / dream).
           // Skipped when scheduled_tasks.json already exists.
@@ -1097,6 +1099,10 @@ async function run(): Promise<CommanderCommand> {
           assistantTeamContext = await assistantModule.initializeAssistantTeam();
         }
       }
+    }
+    if (assistantModule && !kairosEnabled && (assistantModule.isAssistantForced() ||
+        assistantModule.isAssistantSession(validateUuid(options.resume) ?? validateUuid(options.sessionId) ?? ''))) {
+      throw new Error('KAIROS 会话需要在受信任目录中以 --assistant 启动');
     }
     const {
       debug = false,
@@ -2232,7 +2238,7 @@ async function run(): Promise<CommanderCommand> {
     // access and conflict with delegation instructions.
     if ((feature('PROACTIVE') || feature('KAIROS')) && ((options as {
       proactive?: boolean;
-    }).proactive || isEnvTruthy(process.env.CLAUDE_CODE_PROACTIVE)) && !coordinatorModeModule?.isCoordinatorMode()) {
+    }).proactive || isEnvTruthy(process.env.CLAUDE_CODE_PROACTIVE)) && !kairosEnabled && !coordinatorModeModule?.isCoordinatorMode()) {
       /* eslint-disable @typescript-eslint/no-require-imports */
       const briefVisibility = feature('KAIROS') || feature('KAIROS_BRIEF') ? (require('./tools/BriefTool/BriefTool.js') as typeof import('./tools/BriefTool/BriefTool.js')).isBriefEnabled() ? 'Call SendUserMessage at checkpoints to mark where things stand.' : 'The user will see any text you output.' : 'The user will see any text you output.';
       /* eslint-enable @typescript-eslint/no-require-imports */

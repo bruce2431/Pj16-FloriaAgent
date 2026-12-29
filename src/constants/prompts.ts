@@ -5,6 +5,7 @@ import { getIsGit } from '../utils/git.js'
 import { getCwd } from '../utils/cwd.js'
 import { join } from 'path'
 import { getIsNonInteractiveSession, getOriginalCwd } from '../bootstrap/state.js'
+import { assistantStorage } from '../assistant/storage.js'
 import { getCurrentWorktreeSession } from '../utils/worktree.js'
 import { getSessionStartDate } from './common.js'
 import { getInitialSettings } from '../utils/settings/settings.js'
@@ -838,6 +839,12 @@ function getBriefSection(): string | null {
 function getProactiveSection(): string | null {
   if (!(feature('PROACTIVE') || feature('KAIROS'))) return null
   if (!proactiveModule?.isProactiveActive()) return null
+  if (assistantStorage()) {
+    return [
+      '仅按当前 KAIROS 预设和用户授权行动。<tick> 提供本地时间，合并处理最新一次唤醒，不向用户复述。空闲时使用 Sleep，等待期间避免重复查询。',
+      briefToolModule?.isBriefEnabled() ? BRIEF_PROACTIVE_SECTION : null,
+    ].filter(Boolean).join('\n\n')
+  }
 
   return `# Autonomous work
 

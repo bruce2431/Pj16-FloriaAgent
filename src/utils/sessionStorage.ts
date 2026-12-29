@@ -16,6 +16,7 @@ import {
   writeFile,
 } from 'fs/promises'
 import memoize from 'lodash-es/memoize.js'
+import { sessionInScope } from '../assistant/storage.js'
 import { basename, dirname, join } from 'path'
 import {
   ARCHIVE_PLACEHOLDER_PREFIX,
@@ -23,6 +24,8 @@ import {
 } from './renderCap.js'
 import {
   findProjectDir,
+  getProjectDir as portableProjectDir,
+  getProjectsDir as portableProjectsDir,
   getProjectSessionDirsUpToHome,
 } from './sessionStoragePortable.js'
 import {
@@ -78,7 +81,7 @@ import { updateSessionName } from './concurrentSessions.js'
 import { getCwd } from './cwd.js'
 import { logForDebugging } from './debug.js'
 import { logForDiagnosticsNoPII } from './diagLogs.js'
-import { getClaudeConfigHomeDir, isEnvTruthy } from './envUtils.js'
+import { isEnvTruthy } from './envUtils.js'
 import { isFsInaccessible } from './errors.js'
 import type { FileHistorySnapshot } from './fileHistory.js'
 import { formatFileSize } from './format.js'
@@ -209,7 +212,7 @@ export function isEphemeralToolProgress(dataType: unknown): boolean {
 }
 
 export function getProjectsDir(): string {
-  return join(getClaudeConfigHomeDir(), 'projects')
+  return portableProjectsDir()
 }
 
 export function getTranscriptPath(): string {
@@ -441,17 +444,8 @@ export function isCustomTitleEnabled(): boolean {
   return true
 }
 
-// Memoized: called 12+ times per turn via hooks.ts createBaseHookInput
-// (PostToolUse path, 5×/turn) + various save* functions. Input is a cwd
-// string; homedir/env/regex are all session-invariant so the result is
-// stable for a given input. Worktree switches just change the key — no
-// cache clear needed.
-export const getProjectDir = memoize((projectDir: string): string => {
-  // Project-local storage: sessions (flat `*.jsonl`) and auto-memory
-  // (`memory/`) live inside the project's own `.claude/projects/` directly —
-  // no `<sanitized-path>` subdir (see sessionStoragePortable).
-  return join(projectDir, '.claude', 'projects')
-})
+// Resolve after assistant activation, including callers that ran during bootstrap.
+export const getProjectDir = portableProjectDir
 
 let project: Project | null = null
 let cleanupRegistered = false
@@ -3580,6 +3574,8 @@ export async function loadTranscriptFile(
   contextCollapseSnapshot: ContextCollapseSnapshotEntry | undefined
   leafUuids: Set<UUID>
 }> {
+  const transcriptId = validateUuid(basename(filePath, '.jsonl'))
+  if (transcriptId && !sessionInScope(transcriptId)) throw new Error('会话模式不匹配')
   const messages = new Map<UUID, TranscriptMessage>()
   const summaries = new Map<UUID, string>()
   const customTitles = new Map<UUID, string>()
@@ -4628,7 +4624,7 @@ export async function getSessionFilesWithMtime(
   for (const dirent of dirents) {
     if (!dirent.isFile() || !dirent.name.endsWith('.jsonl')) continue
     const sessionId = validateUuid(basename(dirent.name, '.jsonl'))
-    if (!sessionId) continue
+    if (!sessionId || !sessionInScope(sessionId)) continue
     candidates.push({ sessionId, filePath: join(projectDir, dirent.name) })
   }
 

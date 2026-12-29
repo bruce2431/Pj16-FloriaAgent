@@ -26,6 +26,7 @@ import type { BridgePermissionCallbacks, BridgePermissionResponse } from '../bri
 import { getMainLoopModel } from './model/model.js'
 import { enqueue, getCommandQueueSnapshot, subscribeToCommandQueue } from './messageQueueManager.js'
 import { getGatewayToken, loadGatewayPortFromDisk, loadGatewayTokenFromDisk, setGatewayToken } from './gatewayToken.js'
+import { assistantStorage } from '../assistant/storage.js'
 import { readSubagentTranscript, readTeammateTranscriptFromDisk } from './gatewayFilesSnapshot.js'
 import {
   getTeammateProjectDirs,
@@ -1052,7 +1053,10 @@ export async function fetchDirectorySnapshot(): Promise<{
   projects: string[]
 }> {
   const token = getGatewayToken()
-  const url = `${gatewayBaseUrl()}/gateway/sessions${token ? `?token=${encodeURIComponent(token)}` : ''}`
+  const params = new URLSearchParams()
+  if (token) params.set('token', token)
+  if (assistantStorage()) params.set('kairos', 'true')
+  const url = `${gatewayBaseUrl()}/gateway/sessions?${params}`
   const res = await fetch(url, { signal: AbortSignal.timeout(3000) })
   if (!res.ok) throw new Error(`网关会话目录查询失败（HTTP ${res.status}）`)
   const payload = (await res.json()) as { sessions?: unknown; groups?: unknown }

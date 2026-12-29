@@ -7,6 +7,7 @@
 // recurring auto-expiry in cronScheduler).
 
 import { existsSync } from 'fs'
+import { assistantStorage } from './storage.js'
 import { getCronFilePath, writeCronTasks, type CronTask } from '../utils/cronTasks.js'
 
 export const ASSISTANT_TASK_IDS = {
@@ -21,7 +22,7 @@ export function buildAssistantBuiltinTasks(nowMs: number = Date.now()): CronTask
       id: ASSISTANT_TASK_IDS.catchUp,
       cron: '17 * * * *',
       prompt:
-        'Review what changed or arrived in the current workspace since your last check; act on what you can, and report only what needs my follow-up. When the workspace is a code repository, also check new commits, pull requests awaiting my review, and failing CI. Summarize only; do not change workspace files for this check.',
+        '仅复查本会话中用户明确要求跟进的未完成事项。只读核对到期条件，有重要变化才通知。没有任务或变化时休眠。',
       createdAt: nowMs,
       recurring: true,
       permanent: true,
@@ -30,7 +31,7 @@ export function buildAssistantBuiltinTasks(nowMs: number = Date.now()): CronTask
       id: ASSISTANT_TASK_IDS.morningCheckin,
       cron: '0 9 * * 1-5',
       prompt:
-        'Review the last 24 hours of changes in the current workspace and yesterday\'s daily log; list what needs my follow-up and what to do first today. When the workspace is a code repository, also cover new commits, pull requests awaiting my review, and failing CI. Report the brief with SendUserMessage.',
+        '回顾本会话最近一天的记录与今日日程。有待办时以 SendUserMessage 汇总到期事项、阻塞与建议顺序，避免重复提醒。无待办则休眠。',
       createdAt: nowMs,
       recurring: true,
       permanent: true,
@@ -55,6 +56,8 @@ export async function installAssistantCronTasks(
   dir?: string,
 ): Promise<boolean> {
   if (existsSync(getCronFilePath(dir))) return false
-  await writeCronTasks(buildAssistantBuiltinTasks(), dir)
+  const tasks = buildAssistantBuiltinTasks()
+  const review = assistantStorage()?.preset === 'review'
+  await writeCronTasks(review ? tasks.filter(task => task.id !== ASSISTANT_TASK_IDS.dream) : tasks, dir)
   return true
 }

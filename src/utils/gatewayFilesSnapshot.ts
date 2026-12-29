@@ -18,6 +18,7 @@ import { filterConversationForDisplay } from './conversationDisplay.js'
 import { getSessionFileCacheDir } from './fileCache.js'
 import type { FileStateCache } from './fileStateCache.js'
 import { getAgentTranscriptPath, getProjectDir, getTranscriptPath } from './sessionStorage.js'
+import { assistantStorage } from '../assistant/storage.js'
 
 export type FilesStateSubagent = {
   agentId: string
@@ -502,6 +503,7 @@ function collectPastedFiles(cwd: string): string[] {
  *  会话 cwd 可能深于项目根（如 <项目>/Floria/src/...），cwd 相对路径在 web 按项目根解析会越界。 */
 function transcriptProjectRoot(): string | null {
   try {
+    if (assistantStorage()) return getPortableRoot()
     return dirname(dirname(dirname(getTranscriptPath())))
   } catch {
     return null
