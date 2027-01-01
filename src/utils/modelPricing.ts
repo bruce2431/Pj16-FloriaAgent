@@ -34,7 +34,7 @@ import { z } from 'zod/v4'
 import { loadCredentials, getActiveProviderConfig, getSessionProviderName, fillModelContextWindows } from './credentials/pool.js'
 import type { PricingConfig } from './credentials/types.js'
 import { logForDebugging } from './debug.js'
-import { getClaudeConfigHomeDir } from './envUtils.js'
+import { getCacheDir } from './envUtils.js'
 import { safeParseJSON } from './json.js'
 import type { ModelCosts } from './modelCost.js'
 import { jsonStringify } from './slowOperations.js'
@@ -552,7 +552,7 @@ function parseHolidays(text: string): string[] {
 // ── 缓存 ─────────────────────────────────────────────────────────────────────
 
 function cachePath(): string {
-  return join(getClaudeConfigHomeDir(), 'cache', 'model-pricing.json')
+  return join(getCacheDir(), 'model-pricing.json')
 }
 
 let cachedTable: PricingTable | null = null
@@ -577,7 +577,7 @@ function loadTable(): PricingTable | null {
 async function saveTable(table: PricingTable): Promise<void> {
   const path = cachePath()
   const tmp = `${path}.tmp`
-  await mkdir(join(getClaudeConfigHomeDir(), 'cache'), { recursive: true })
+  await mkdir(getCacheDir(), { recursive: true })
   await writeFile(tmp, jsonStringify(table), { encoding: 'utf-8', mode: 0o600 })
   await rename(tmp, path)
   cachedTable = table

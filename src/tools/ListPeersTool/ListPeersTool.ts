@@ -3,7 +3,7 @@
  *
  * 发现按平台择传输：
  *   - 网关在线：GET /gateway/sessions（fetchDirectorySnapshot）→ 本项目最近 10 个会话；
- *   - 网关不在：扫本根转录（listSessionsImpl）+ `.claude/sessions` 注册表，
+ *   - 网关不在：扫本根转录（listSessionsImpl）+ `.claude/runtime/sessions` 注册表，
  *     Linux/mac 的注册表 `messagingSocketPath` 即 UDS 地址。
  * 只读；标题子串过滤；不扫跨项目（跨项目目标由用户 `[@会话:标题|sid]` 令牌给 sid）。
  */
@@ -75,13 +75,13 @@ const stateLabel = (state: string | null | undefined): string =>
 const formatTime = (ts: number | null | undefined): string =>
   typeof ts === 'number' ? new Date(ts).toLocaleString('zh-CN', { hour12: false }) : '未知时间'
 
-/** 会话注册（`.claude/sessions/<pid>.json`）→ sessionId 索引；失败返回空表（纯发现增强，不阻断） */
+/** 会话注册（`.claude/runtime/sessions/<pid>.json`）→ sessionId 索引；失败返回空表（纯发现增强，不阻断） */
 async function readRegistry(): Promise<
   Map<string, { name?: string; status?: string; socketPath?: string }>
 > {
   const map = new Map<string, { name?: string; status?: string; socketPath?: string }>()
   try {
-    const dir = getProjectRuntimeDir('sessions')
+    const dir = getProjectRuntimeDir('runtime/sessions')
     const files = await readdir(dir)
     for (const file of files) {
       if (!/^\d+\.json$/.test(file)) continue

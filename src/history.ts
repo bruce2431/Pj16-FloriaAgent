@@ -1,4 +1,7 @@
-import { appendFile, writeFile } from 'fs/promises'
+import { appendFile, mkdir, readFile, writeFile } from 'fs/promises'
+import { randomUUID } from 'crypto'
+import { dirname, join } from 'path'
+import { publishFile } from './utils/fileCache.js'
 import { getHistoryPath, sessionInScope } from './assistant/storage.js'
 import { getProjectRoot, getSessionId } from './bootstrap/state.js'
 import { registerCleanup } from './utils/cleanupRegistry.js'
@@ -17,7 +20,7 @@ import { sleep } from './utils/sleep.js'
 import { jsonParse, jsonStringify } from './utils/slowOperations.js'
 
 const MAX_HISTORY_ITEMS = 100
-const MAX_PASTED_CONTENT_LENGTH = 1024
+
 
 /**
  * Stored paste content - either inline content or a hash reference to paste store.
@@ -111,13 +114,14 @@ async function* makeLogEntryReader(): AsyncGenerator<LogEntry> {
     yield pendingEntries[i]!
   }
 
-  // Read from global history file (shared across all projects)
+  // A copied project retains both history and attachments.
   const historyPath = getHistoryPath()
 
   try {
     for await (const line of readLinesReverse(historyPath)) {
       try {
         const entry = deserializeLogEntry(line)
+        if (typeof entry.display !== 'string' || (entry.project !== '.' && entry.project !== getProjectRoot())) continue
         if (entry.sessionId && !sessionInScope(entry.sessionId)) continue
         // removeLastFromHistory slow path: entry was flushed before removal,
         // so filter here so both getHistory (Up-arrow) and makeHistoryReader
@@ -161,12 +165,10 @@ export type TimestampedHistoryEntry = {
  * `resolve()` — the picker only reads display+timestamp for the list.
  */
 export async function* getTimestampedHistory(): AsyncGenerator<TimestampedHistoryEntry> {
-  const currentProject = getProjectRoot()
   const seen = new Set<string>()
 
   for await (const entry of makeLogEntryReader()) {
     if (!entry || typeof entry.project !== 'string') continue
-    if (entry.project !== currentProject) continue
     if (seen.has(entry.display)) continue
     seen.add(entry.display)
 
@@ -189,7 +191,6 @@ export async function* getTimestampedHistory(): AsyncGenerator<TimestampedHistor
  * entries are reordered within that window, not beyond it.
  */
 export async function* getHistory(): AsyncGenerator<HistoryEntry> {
-  const currentProject = getProjectRoot()
   const currentSession = getSessionId()
   const otherSessionEntries: LogEntry[] = []
   let yielded = 0
@@ -197,7 +198,6 @@ export async function* getHistory(): AsyncGenerator<HistoryEntry> {
   for await (const entry of makeLogEntryReader()) {
     // Skip malformed entries (corrupted file, old format, or invalid JSON structure)
     if (!entry || typeof entry.project !== 'string') continue
-    if (entry.project !== currentProject) continue
 
     if (entry.sessionId === currentSession) {
       yield await logEntryToHistoryEntry(entry)
@@ -232,7 +232,7 @@ async function resolveStoredPastedContent(
   stored: StoredPastedContent,
 ): Promise<PastedContent | null> {
   // If we have inline content, use it directly
-  if (stored.content) {
+  if (typeof stored.content === 'string') {
     return {
       id: stored.id,
       type: stored.type,
@@ -245,7 +245,7 @@ async function resolveStoredPastedContent(
   // If we have a hash reference, fetch from paste store
   if (stored.contentHash) {
     const content = await retrievePastedText(stored.contentHash)
-    if (content) {
+    if (content !== null) {
       return {
         id: stored.id,
         type: stored.type,
@@ -267,7 +267,8 @@ async function logEntryToHistoryEntry(entry: LogEntry): Promise<HistoryEntry> {
   const pastedContents: Record<number, PastedContent> = {}
 
   for (const [id, stored] of Object.entries(entry.pastedContents || {})) {
-    const resolved = await resolveStoredPastedContent(stored)
+    const text = stored.contentHash && pendingText.get(entry)?.get(stored.contentHash)
+    const resolved = text === undefined ? await resolveStoredPastedContent(stored) : { ...stored, content: text }
     if (resolved) {
       pastedContents[Number(id)] = resolved
     }
@@ -280,6 +281,29 @@ async function logEntryToHistoryEntry(entry: LogEntry): Promise<HistoryEntry> {
 }
 
 let pendingEntries: LogEntry[] = []
+const pendingText = new WeakMap<LogEntry, Map<string, string>>()
+let projectIdentity: { path: string; id: string } | undefined
+
+async function historyProjectId(dir: string): Promise<string> {
+  const path = join(dir, 'project-id')
+  if (projectIdentity?.path === path) return projectIdentity.id
+  const id = await readFile(path, 'utf8').catch(async error => {
+    if (error.code !== 'ENOENT') throw error
+    const value = randomUUID()
+    try {
+      await publishFile(path, Buffer.from(value))
+      return value
+    } catch (e) {
+      if ((e as NodeJS.ErrnoException).code !== 'EEXIST') throw e
+      return readFile(path, 'utf8')
+    }
+  })
+  if (!/^(?:[a-f\d]{32}|[a-f\d]{8}(?:-[a-f\d]{4}){3}-[a-f\d]{12})$/i.test(id.trim())) {
+    throw new Error('invalid project-id')
+  }
+  projectIdentity = { path, id: id.trim() }
+  return projectIdentity.id
+}
 let isWriting = false
 let currentFlushPromise: Promise<void> | null = null
 let cleanupRegistered = false
@@ -299,6 +323,13 @@ async function immediateFlushHistory(): Promise<void> {
   try {
     const historyPath = getHistoryPath()
 
+    const dir = dirname(historyPath)
+    await mkdir(dir, { recursive: true })
+    const projectId = await historyProjectId(dir)
+    const batch = [...pendingEntries]
+    for (const entry of batch) {
+      for (const [hash, text] of pendingText.get(entry) ?? []) await storePastedText(hash, text)
+    }
     // Ensure the file exists before acquiring lock (append mode creates if missing)
     await writeFile(historyPath, '', {
       encoding: 'utf8',
@@ -309,15 +340,16 @@ async function immediateFlushHistory(): Promise<void> {
     release = await lock(historyPath, {
       stale: 10000,
       retries: {
-        retries: 3,
+        retries: 12,
+        maxTimeout: 250,
         minTimeout: 50,
       },
     })
 
-    const jsonLines = pendingEntries.map(entry => jsonStringify(entry) + '\n')
-    pendingEntries = []
-
-    await appendFile(historyPath, jsonLines.join(''), { mode: 0o600 })
+    const writing = new Set(batch.filter(entry => pendingEntries.includes(entry)))
+    const jsonLines = [...writing].map(entry => jsonStringify({ ...entry, projectId }) + '\n')
+    if (jsonLines.length) await appendFile(historyPath, jsonLines.join(''), { mode: 0o600 })
+    pendingEntries = pendingEntries.filter(entry => !writing.has(entry))
   } catch (error) {
     logForDebugging(`Failed to write prompt history: ${error}`)
   } finally {
@@ -332,66 +364,36 @@ async function flushPromptHistory(retries: number): Promise<void> {
     return
   }
 
-  // Stop trying to flush history until the next user prompt
-  if (retries > 5) {
-    return
-  }
-
   isWriting = true
-
   try {
-    await immediateFlushHistory()
+    while (pendingEntries.length && retries <= 5) {
+      await immediateFlushHistory()
+      if (pendingEntries.length) {
+        retries++
+        await sleep(50)
+      }
+    }
   } finally {
     isWriting = false
-
-    if (pendingEntries.length > 0) {
-      // Avoid trying again in a hot loop
-      await sleep(500)
-
-      void flushPromptHistory(retries + 1)
-    }
   }
 }
 
-async function addToPromptHistory(
+function addToPromptHistory(
   command: HistoryEntry | string,
-): Promise<void> {
+): void {
   const entry =
     typeof command === 'string'
       ? { display: command, pastedContents: {} }
       : command
 
   const storedPastedContents: Record<number, StoredPastedContent> = {}
-  if (entry.pastedContents) {
-    for (const [id, content] of Object.entries(entry.pastedContents)) {
-      // Filter out images (they're stored separately in file-cache)
-      if (content.type === 'image') {
-        continue
-      }
-
-      // For small text content, store inline
-      if (content.content.length <= MAX_PASTED_CONTENT_LENGTH) {
-        storedPastedContents[Number(id)] = {
-          id: content.id,
-          type: content.type,
-          content: content.content,
-          mediaType: content.mediaType,
-          filename: content.filename,
-        }
-      } else {
-        // For large text content, compute hash synchronously and store reference
-        // The actual disk write happens async (fire-and-forget)
-        const hash = hashPastedText(content.content)
-        storedPastedContents[Number(id)] = {
-          id: content.id,
-          type: content.type,
-          contentHash: hash,
-          mediaType: content.mediaType,
-          filename: content.filename,
-        }
-        // Fire-and-forget disk write - don't block history entry creation
-        void storePastedText(hash, content.content)
-      }
+  const text = new Map<string, string>()
+  for (const [id, content] of Object.entries(entry.pastedContents || {})) {
+    if (content.type !== 'text') continue
+    const hash = hashPastedText(content.content)
+    text.set(hash, content.content)
+    storedPastedContents[Number(id)] = {
+      id: content.id, type: 'text', contentHash: hash, filename: content.filename,
     }
   }
 
@@ -399,14 +401,14 @@ async function addToPromptHistory(
     ...entry,
     pastedContents: storedPastedContents,
     timestamp: Date.now(),
-    project: getProjectRoot(),
+    project: '.',
     sessionId: getSessionId(),
   }
 
+  pendingText.set(logEntry, text)
   pendingEntries.push(logEntry)
   lastAddedEntry = logEntry
-  currentFlushPromise = flushPromptHistory(0)
-  void currentFlushPromise
+  if (!isWriting) currentFlushPromise = flushPromptHistory(0)
 }
 
 export function addToHistory(command: HistoryEntry | string): void {

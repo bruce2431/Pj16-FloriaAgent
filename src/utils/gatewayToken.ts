@@ -1,7 +1,7 @@
 /**
  * gatewayToken.ts —— 内置网关 token 的共享访问点（2026-08-15 安全加固）。
  *
- * 安全修复后 HTTP 数据接口（/gateway/*、/preview/*）与 WS 升级一致要求 token，而 CLI 侧上报
+ * 安全修复后 HTTP 数据接口（/gateway/*）与 WS 升级一致要求 token，而 CLI 侧上报
  * （conversationDisplay.ts POST /gateway/conversation、/gateway/activity）与 localGateway.ts 同进程。
  * 为避免两模块互相 import 形成循环依赖（localGateway import conversationDisplay 的
  * filterConversationForDisplay），token 存到本小模块，双方各自读写即可。
@@ -38,7 +38,7 @@ export function setGatewayToken(token: string): void {
 /**
  * 网关运行时目录：便携根 `.claude/gateway/`（相对便携根，符合全相对路径红线）。
  * 2026-09-19 定案：网关全部落盘件收拢进本目录——port / token / tickets / devices /
- * websessions.json / turnend.json / gateway.log / backends.json，不再散落 `.claude/` 根。
+ * websessions.json / turnend.json / backends.json，不再散落 `.claude/` 根。
  * 各路径一律经本函数拼装（单一路径源），写盘点各自 mkdirSync 递归建目录。
  */
 export function gatewayDir(): string {

@@ -1590,10 +1590,7 @@ export function REPL({
   // throttle batches rapid updates). Cleared on message arrival (messages.ts)
   // so displayedMessages switches from deferredMessages to messages atomically.
   const [streamingText, setStreamingText] = useState<string | null>(null);
-  // 2026-09-08 流式字符通道（web 状态行流式预览）：onUpdateLength 单路累积引擎流式 delta
-  // （thinking/text 全汇聚于此，signature_delta 不来），100ms 合帧发全文快照；块边界/消息落盘/
-  // 打断清零。与 React streamingText state 解耦（state 语义原样不动）。清除走 notifyStreamText('')
-  // ——web 端暂态必须让位于权威 delta 接管，故立即发不合帧。
+  // Web 暂态预览只消费 onStreamingText 的公开正文，100ms 合帧，块边界立即清零。
   const streamTextRef = useRef('');
   const streamTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
   const streamClear = useCallback(() => {
@@ -1612,14 +1609,15 @@ export function REPL({
   const reducedMotion = useAppState(s => s.settings.prefersReducedMotion) ?? false;
   const showStreamingText = !reducedMotion && !hasCursorUpViewportYankBug();
   const onStreamingText = useCallback((f: (current: string | null) => string | null) => {
-    // 2026-09-08 流式字符通道：块边界探测——messages.ts 调用本回调仅两类，传 () => null 的
-    // （content_block_start 新块开始含 tool_use / 消息落盘）与 text_delta 累积闭包（仅此一处）。
-    // 探测 f(null)：null 型恒返回 null（纯函数无副作用，StrictMode 重放安全），累积型返回
-    // delta 串（非 null 即忽略——delta 由 onUpdateLength 单路累积，避免双计）。
-    if (f(null) === null) streamClear();
+    const text = f(streamTextRef.current);
+    if (text === null) streamClear();
+    else {
+      streamTextRef.current = text.slice(-402);
+      streamSchedule();
+    }
     if (!showStreamingText) return;
     setStreamingText(f);
-  }, [showStreamingText, streamClear]);
+  }, [showStreamingText, streamClear, streamSchedule]);
 
   // Hide the in-progress source line so text streams line-by-line, not
   // char-by-char. lastIndexOf returns -1 when no newline, giving '' → null.
@@ -1662,7 +1660,7 @@ export function REPL({
       // 2026-11-28 用量/上下文快照（网关只做传输）：与 delta 同拍上报，web 底栏 token 胶囊 +
       // 上下文环的唯一数据源；估算带每条消息 WeakMap 缓存，流式只重算末条。
       const usageState = buildUsageState(messages, mainLoopModel, messagesRef.current)
-      // 2026-11-28 摘要浮层快照（与 usage 同拍）：粘贴/上传文件（会话 file-cache 目录）+ send_user_file
+      // 2026-11-28 摘要浮层快照（与 usage 同拍）：粘贴/上传文件（会话 file-ache 目录）+ send_user_file
       // 投递的新建文件。网关只做传输。
       // 2026-12-04 插件列：本回合模型可见的技能/插件命令（SkillTool 清单口径：prompt 命令、非内置、
       // 非仅用户调用），名字原样上报。
@@ -2892,6 +2890,7 @@ export function REPL({
     onBackgroundQuery: handleBackgroundQuery
   });
   const onQueryEvent = useCallback((event: Parameters<typeof handleMessageFromStream>[0]) => {
+    if (event.type === 'stream_event' && event.event.type === 'content_block_stop') streamClear();
     handleMessageFromStream(event, newMessage => {
       if (isCompactBoundaryMessage(newMessage)) {
         // Fullscreen: keep pre-compact messages for scrollback. query.ts
@@ -2953,10 +2952,6 @@ export function REPL({
       // spinner animation) and apiMetricsRef (endResponseLength/lastTokenTime
       // for OTPS). No separate metrics update needed here.
       setResponseLength(length => length + newContent.length);
-      // 2026-09-08 流式字符通道：唯一无重放的 delta 汇聚点（thinking/text 都来，且不在 React
-      // 渲染路径），累积 + 100ms 合帧全文快照（web 状态行流式预览，块边界/落盘/打断清零）。
-      streamTextRef.current += newContent;
-      streamSchedule();
     }, setStreamMode, setStreamingToolUses, tombstonedMessage => {
       setMessages(oldMessages => oldMessages.filter(m => m !== tombstonedMessage));
       void removeTranscriptMessage(tombstonedMessage.uuid);
@@ -2971,7 +2966,7 @@ export function REPL({
         endResponseLength: baseline
       });
     }, onStreamingText);
-  }, [setMessages, setResponseLength, setStreamMode, setStreamingToolUses, setStreamingThinking, onStreamingText, streamSchedule]);
+  }, [setMessages, setResponseLength, setStreamMode, setStreamingToolUses, setStreamingThinking, onStreamingText, streamClear]);
   const onQueryImpl = useCallback(async (messagesIncludingNewMessages: MessageType[], newMessages: MessageType[], abortController: AbortController, shouldQuery: boolean, additionalAllowedTools: string[], mainLoopModelParam: string, effort?: EffortValue) => {
     // Prepare IDE integration for new prompt. Read mcpClients fresh from
     // store — useManageMCPConnections may have populated it since the

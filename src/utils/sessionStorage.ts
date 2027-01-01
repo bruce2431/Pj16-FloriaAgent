@@ -4094,8 +4094,6 @@ export async function loadAllProjectsMessageLogs(
 async function loadAllProjectsMessageLogsFull(
   limit?: number,
 ): Promise<LogOption[]> {
-  // Sessions are project-local (`<project>/.claude/projects/<key>/`), so walk
-  // up from cwd collecting every reachable parent plus the config home.
   const projectDirs = await getProjectSessionDirsUpToHome(getOriginalCwd())
   if (projectDirs.length === 0) return []
 

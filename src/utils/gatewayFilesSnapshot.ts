@@ -1,6 +1,6 @@
 /**
  * web 摘要浮层数据源（与 usage-state 同链：CLI 算、网关只传输）：
- * - pasted = 本会话用户粘贴/上传的文件（<会话根>/.claude/file-cache/<会话 id>/ 下的文件）
+ * - pasted = 本会话用户粘贴/上传的文件（<会话根>/.claude/file-ache/<会话 id>/ 下的文件）
  * - newFiles = 本会话通过 send_user_file 投递给用户的文件（新建文件组）
  * - subagents = 本会话子代理清单（subagents/** 落盘的 .meta.json + 运行中任务）
  * 路径统一转成相对 cwd，web 直接展示。整份快照无状态，重连补发一次即可。
@@ -13,6 +13,7 @@ import { getSessionId } from '../bootstrap/state.js'
 import { SEND_USER_FILE_TOOL_NAME } from '../tools/SendUserFileTool/prompt.js'
 import type { Message } from '../types/message.js'
 import { getCwd } from './cwd.js'
+import { projectStores } from './portableProjects.js'
 import { getPortableRoot } from './envUtils.js'
 import { filterConversationForDisplay } from './conversationDisplay.js'
 import { getSessionFileCacheDir } from './fileCache.js'
@@ -161,12 +162,8 @@ function scanCrossCwdSubagentDirs(sessionId: string): string[] {
   const out: string[] = []
   try {
     const portable = getPortableRoot()
-    const candidates = [join(portable, '.claude', 'projects', sessionId, 'subagents')]
-    for (const ent of readdirSync(portable, { withFileTypes: true })) {
-      if (!ent.isDirectory() || ent.name.startsWith('.')) continue
-      candidates.push(join(portable, ent.name, '.claude', 'projects', sessionId, 'subagents'))
-    }
-    for (const dir of candidates) {
+    for (const store of projectStores(portable)) {
+      const dir = join(store, sessionId, 'subagents')
       if (existsSync(dir)) out.push(dir)
     }
     const key = `${portable}|${sessionId}`
@@ -458,7 +455,7 @@ function fileContentHash(file: string): string | null {
 }
 
 /**
- * 用户粘贴/上传的文件：本会话 file-cache 目录下的文件（粘贴图片 + 上传附件同目录）。
+ * 用户粘贴/上传的文件：本会话 file-ache 目录下的文件（粘贴图片 + 上传附件同目录）。
  * 同一图片会落两份同字节文件（CLI storeImages 的 <id>.<ext> + 网关上传的 <原名>-<时间戳>.<ext>），
  * 摘要按内容哈希去重，只留一份；优先保留原名不是纯数字 id 的那份。
  */

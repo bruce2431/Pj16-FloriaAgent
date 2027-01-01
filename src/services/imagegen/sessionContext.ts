@@ -3,7 +3,7 @@
  * 「继续把刚才那张改成夜景」这类自然多轮改图无需用户重新附图。
  *
  * 存储 = 进程内存 Map + 写透盘 sidecar `<dir>/.imagegen-context.json`（`{ [sid]: entry }`），
- * 后者让 `/resume` 起的新进程仍能续上。`dir` 口径与落盘层一致（`imagesDir()`；探针可覆写）。
+ * 后者让 `/resume` 起的新进程仍能续上。默认保存在本机 runtime（探针可覆写）。
  * 条目存**绝对路径**，`isUsable` 用 `existsSync` 挡陈旧/丢失——cwd/worktree 漂移不致误读。
  *
  * key 一律由调用方显式传入 sessionId（CLI 传 `getSessionId()`；探针传真 sid），
@@ -13,7 +13,7 @@
 import { existsSync, readFileSync } from 'fs'
 import { promises as fs } from 'fs'
 import { join } from 'path'
-import { imagesDir } from './store.js'
+import { getProjectRuntimeDir } from '../../utils/projectConfig.js'
 
 /** 本会话最近生成的一张图。 */
 export interface ImageContextEntry {
@@ -39,7 +39,7 @@ const SIDECAR = '.imagegen-context.json'
 const memory = new Map<string, ImageContextEntry>()
 
 function sidecarPath(dir?: string): string {
-  return join(dir ?? imagesDir(), SIDECAR)
+  return join(dir ?? getProjectRuntimeDir('runtime'), SIDECAR)
 }
 
 /** 惰性读盘：内存未命中时回填（只认结构完整的条目）。 */
@@ -98,7 +98,7 @@ export function clearImageContext(sessionId?: string): void {
 async function persistSidecar(dir?: string): Promise<void> {
   const obj: Record<string, ImageContextEntry> = {}
   for (const [sid, entry] of memory) obj[sid] = entry
-  const target = dir ?? imagesDir()
+  const target = dir ?? getProjectRuntimeDir('runtime')
   await fs.mkdir(target, { recursive: true })
   await fs.writeFile(sidecarPath(dir), JSON.stringify(obj), 'utf8')
 }

@@ -118,7 +118,7 @@ ok('I5 回填走同一注册口（不另写第二套建表逻辑）', hydBody.in
 ok('I5 启动恢复接线（work-mount.js initWork 在 loadWork 之后回填）', /loadWork\(WORK_SLOT_DEF\)[\s\S]{0,400}?hydrateExtCards\(state\.workProj\)/.test(workMountJs))
 ok('I5 切项目回填（work-files.js selectProject 换槽即换卡）', /switchWorkProject\(label\)[\s\S]{0,900}?hydrateExtCards\(label\)/.test(workFilesJs))
 ok('I5 路由直进回填（route.js mgr 分支按 id 里的 label 回填，先于 renderMgr）', /hydrateExtCardId\(r\.mgr\)[\s\S]{0,260}?renderMgr\(\)/.test(routeJs))
-ok('I5 网络权威刷新不落给右栏开关独占（work-files.js syncWorkExtCards 在预览帧不在场时补拉 + ensureWork 补拉链含它）', body(workFilesJs, 'function syncWorkExtCards(').includes('if (state.workProj && !wkFrameNeeded()) syncExtCards(state.workProj)') && /cmtLoad\(state\.workProj\)[\s\S]{0,200}?syncWorkExtCards\(\)/.test(workFilesJs))
+ok('I5 网络权威刷新不落给右栏开关独占（work-files.js syncWorkExtCards 在预览帧不在场时补拉 + ensureWork 补拉链含它）', body(workFilesJs, 'function syncWorkExtCards(').includes('if (state.workProj && !wkFrameNeeded()) syncExtCards(state.workProj)') && body(workFilesJs, 'function ensureWork(').includes('syncWorkExtCards()'))
 ok('I5 帧在场判定 = wkFrameNeeded（work-preview.js：栏在场且无宿主 pane 工具遮挡；帧工具态帧须留场）', body(workPreviewJs, 'function wkFrameNeeded()').includes('return !t || !t.pane'))
 ok('I5 帧工具显隐：宿主 pane 工具才隐预览帧（work-preview.js，帧工具内容归预览页自管）', body(workPreviewJs, 'function applyPvTab()').includes('if (body) body.hidden = !!tool && !!tool.pane'))
 
@@ -201,7 +201,7 @@ ok('B1 bundle-web-modules.ts 收编 views/cards/ext/ext-card.js', bundleTs.inclu
 const rows = [...bundleTs.matchAll(/\{ file: '((?:views|engine|feature)\/[\w/-]+\.js)'/g)].map((m) => m[1])
 // 2026-10-10 分层治理：卡契约下沉 engine/registry.js，且各卡模块顶层 registerCard 自注册 ⇒ registry 必须
 // 物理排在全部第一方卡**之前**（TDZ：registerCard 需 `let CARDS=[]` 已求值），旧「卡在 registry 之前」已翻转。
-// 卡数随卡片化增长（2026-10-24 评论卡加入 ⇒ 6），故只锁「≥4 且逐张在 registry 之后」，不锁死具体张数。
+// 卡数随卡片化增长，故只锁「≥4 且逐张在 registry 之后」，不锁死具体张数。
 const regAt = rows.indexOf('engine/registry.js')
 const cardRows = rows.filter((f) => f.startsWith('views/cards/'))
 ok('B1 契约 registry.js 先于全部第一方卡（engine/registry.js 早于 views/cards/*，自注册可入表）', regAt >= 0 && cardRows.length >= 4 && cardRows.every((f) => rows.indexOf(f) > regAt), rows.join(' < '))

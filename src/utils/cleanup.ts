@@ -4,22 +4,16 @@ import { join } from 'path'
 import { logEvent } from '../services/analytics/index.js'
 import { CACHE_PATHS } from './cachePaths.js'
 import { logForDebugging } from './debug.js'
-import { getClaudeConfigHomeDir } from './envUtils.js'
+import { getClaudeConfigHomeDir, getRuntimeLogsDir } from './envUtils.js'
 import { type FsOperations, getFsImplementation } from './fsOperations.js'
-import { cleanupOldFileCaches } from './fileCache.js'
 import * as lockfile from './lockfile.js'
 import { logError } from './log.js'
 import { cleanupOldVersions } from './nativeInstaller/index.js'
-import { cleanupOldPastes } from './pasteStore.js'
-import { getOriginalCwd } from '../bootstrap/state.js'
-import { getProjectRuntimeDir } from './projectConfig.js'
-import { getProjectSessionDirsUpToHome } from './sessionStoragePortable.js'
 import { getSettingsWithAllErrors } from './settings/allErrors.js'
 import {
   getSettings_DEPRECATED,
   rawSettingsContainsKey,
 } from './settings/settings.js'
-import { TOOL_RESULTS_SUBDIR } from './toolResultStorage.js'
 import { cleanupStaleAgentWorktrees } from './worktree.js'
 
 const DEFAULT_CLEANUP_PERIOD_DAYS = 30
@@ -66,10 +60,8 @@ async function cleanupOldFilesInDirectory(
 
     for (const file of files) {
       try {
-        // Convert filename format where all ':.' were replaced with '-'
-        const timestamp = convertFileNameToDate(file.name)
-        if (timestamp < cutoffDate) {
-          await getFsImplementation().unlink(join(dirPath, file.name))
+        if (!file.isFile() || !/^\d{4}-\d\d-\d\dT\d\d-\d\d-\d\d-\d{3}Z\.jsonl$/.test(file.name)) continue
+        if (await unlinkIfOld(join(dirPath, file.name), cutoffDate, getFsImplementation())) {
           // Increment the appropriate counter
           if (isMessagePath) {
             result.messages++
@@ -154,242 +146,13 @@ async function tryRmdir(dirPath: string, fsImpl: FsOperations): Promise<void> {
   }
 }
 
-export async function cleanupOldSessionFiles(): Promise<CleanupResult> {
-  const cutoffDate = getCutoffDate()
-  const result: CleanupResult = { messages: 0, errors: 0 }
-  const fsImpl = getFsImplementation()
-
-  const projectDirs = await getProjectSessionDirsUpToHome(getOriginalCwd())
-  if (projectDirs.length === 0) return result
-
-  for (const projectDir of projectDirs) {
-    // Single readdir per project directory — partition into files and session dirs
-    let entries
-    try {
-      entries = await fsImpl.readdir(projectDir)
-    } catch {
-      result.errors++
-      continue
-    }
-
-    for (const entry of entries) {
-      if (entry.isFile()) {
-        if (!entry.name.endsWith('.jsonl') && !entry.name.endsWith('.cast')) {
-          continue
-        }
-        try {
-          if (
-            await unlinkIfOld(join(projectDir, entry.name), cutoffDate, fsImpl)
-          ) {
-            result.messages++
-          }
-        } catch {
-          result.errors++
-        }
-      } else if (entry.isDirectory()) {
-        // Session directory — clean up tool-results/<toolDir>/* beneath it
-        const sessionDir = join(projectDir, entry.name)
-        const toolResultsDir = join(sessionDir, TOOL_RESULTS_SUBDIR)
-        let toolDirs
-        try {
-          toolDirs = await fsImpl.readdir(toolResultsDir)
-        } catch {
-          // No tool-results dir — still try to remove an empty session dir
-          await tryRmdir(sessionDir, fsImpl)
-          continue
-        }
-        for (const toolEntry of toolDirs) {
-          if (toolEntry.isFile()) {
-            try {
-              if (
-                await unlinkIfOld(
-                  join(toolResultsDir, toolEntry.name),
-                  cutoffDate,
-                  fsImpl,
-                )
-              ) {
-                result.messages++
-              }
-            } catch {
-              result.errors++
-            }
-          } else if (toolEntry.isDirectory()) {
-            const toolDirPath = join(toolResultsDir, toolEntry.name)
-            let toolFiles
-            try {
-              toolFiles = await fsImpl.readdir(toolDirPath)
-            } catch {
-              continue
-            }
-            for (const tf of toolFiles) {
-              if (!tf.isFile()) continue
-              try {
-                if (
-                  await unlinkIfOld(
-                    join(toolDirPath, tf.name),
-                    cutoffDate,
-                    fsImpl,
-                  )
-                ) {
-                  result.messages++
-                }
-              } catch {
-                result.errors++
-              }
-            }
-            await tryRmdir(toolDirPath, fsImpl)
-          }
-        }
-        await tryRmdir(toolResultsDir, fsImpl)
-        await tryRmdir(sessionDir, fsImpl)
-      }
-    }
-
-    await tryRmdir(projectDir, fsImpl)
-  }
-
-  return result
-}
-
-/**
- * Generic helper for cleaning up old files in a single directory
- * @param dirPath Path to the directory to clean
- * @param extension File extension to filter (e.g., '.md', '.jsonl')
- * @param removeEmptyDir Whether to remove the directory if empty after cleanup
- */
-async function cleanupSingleDirectory(
-  dirPath: string,
-  extension: string,
-  removeEmptyDir: boolean = true,
-): Promise<CleanupResult> {
-  const cutoffDate = getCutoffDate()
-  const result: CleanupResult = { messages: 0, errors: 0 }
-  const fsImpl = getFsImplementation()
-
-  let dirents
-  try {
-    dirents = await fsImpl.readdir(dirPath)
-  } catch {
-    return result
-  }
-
-  for (const dirent of dirents) {
-    if (!dirent.isFile() || !dirent.name.endsWith(extension)) continue
-    try {
-      if (await unlinkIfOld(join(dirPath, dirent.name), cutoffDate, fsImpl)) {
-        result.messages++
-      }
-    } catch {
-      result.errors++
-    }
-  }
-
-  if (removeEmptyDir) {
-    await tryRmdir(dirPath, fsImpl)
-  }
-
-  return result
-}
-
-export function cleanupOldPlanFiles(): Promise<CleanupResult> {
-  const plansDir = getProjectRuntimeDir('plans')
-  return cleanupSingleDirectory(plansDir, '.md')
-}
-
-export async function cleanupOldFileHistoryBackups(): Promise<CleanupResult> {
-  const cutoffDate = getCutoffDate()
-  const result: CleanupResult = { messages: 0, errors: 0 }
-  const fsImpl = getFsImplementation()
-
-  try {
-    const fileHistoryStorageDir = getProjectRuntimeDir('file-history')
-
-    let dirents
-    try {
-      dirents = await fsImpl.readdir(fileHistoryStorageDir)
-    } catch {
-      return result
-    }
-
-    const fileHistorySessionsDirs = dirents
-      .filter(dirent => dirent.isDirectory())
-      .map(dirent => join(fileHistoryStorageDir, dirent.name))
-
-    await Promise.all(
-      fileHistorySessionsDirs.map(async fileHistorySessionDir => {
-        try {
-          const stats = await fsImpl.stat(fileHistorySessionDir)
-          if (stats.mtime < cutoffDate) {
-            await fsImpl.rm(fileHistorySessionDir, {
-              recursive: true,
-              force: true,
-            })
-            result.messages++
-          }
-        } catch {
-          result.errors++
-        }
-      }),
-    )
-
-    await tryRmdir(fileHistoryStorageDir, fsImpl)
-  } catch (error) {
-    logError(error as Error)
-  }
-
-  return result
-}
-
-export async function cleanupOldSessionEnvDirs(): Promise<CleanupResult> {
-  const cutoffDate = getCutoffDate()
-  const result: CleanupResult = { messages: 0, errors: 0 }
-  const fsImpl = getFsImplementation()
-
-  try {
-    const sessionEnvBaseDir = getProjectRuntimeDir('session-env')
-
-    let dirents
-    try {
-      dirents = await fsImpl.readdir(sessionEnvBaseDir)
-    } catch {
-      return result
-    }
-
-    const sessionEnvDirs = dirents
-      .filter(dirent => dirent.isDirectory())
-      .map(dirent => join(sessionEnvBaseDir, dirent.name))
-
-    for (const sessionEnvDir of sessionEnvDirs) {
-      try {
-        const stats = await fsImpl.stat(sessionEnvDir)
-        if (stats.mtime < cutoffDate) {
-          await fsImpl.rm(sessionEnvDir, { recursive: true, force: true })
-          result.messages++
-        }
-      } catch {
-        result.errors++
-      }
-    }
-
-    await tryRmdir(sessionEnvBaseDir, fsImpl)
-  } catch (error) {
-    logError(error as Error)
-  }
-
-  return result
-}
-
-/**
- * Cleans up old debug log files from ~/.claude/debug/
- * Preserves the 'latest' symlink which points to the current session's log.
- * Debug logs can grow very large (especially with the infinite logging loop bug)
- * and accumulate indefinitely without this cleanup.
- */
+// Only session debug logs are eligible. Transcripts, tool results, plans,
+// file history and temp may be the only copies of user work.
 export async function cleanupOldDebugLogs(): Promise<CleanupResult> {
   const cutoffDate = getCutoffDate()
   const result: CleanupResult = { messages: 0, errors: 0 }
   const fsImpl = getFsImplementation()
-  const debugDir = join(getClaudeConfigHomeDir(), 'debug')
+  const debugDir = join(getRuntimeLogsDir(), 'debug')
 
   let dirents
   try {
@@ -402,8 +165,7 @@ export async function cleanupOldDebugLogs(): Promise<CleanupResult> {
     // Preserve the 'latest' symlink
     if (
       !dirent.isFile() ||
-      !dirent.name.endsWith('.txt') ||
-      dirent.name === 'latest'
+      !/^[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}\.txt$/i.test(dirent.name)
     ) {
       continue
     }
@@ -421,40 +183,6 @@ export async function cleanupOldDebugLogs(): Promise<CleanupResult> {
 }
 
 const ONE_DAY_MS = 24 * 60 * 60 * 1000
-
-/**
- * 清理配置根 `temp/` 下超过 24 小时的临时文件（文件/目录整体删除）。
- * 该目录 = 所有 agent 临时产物的唯一落点（全局 CLAUDE 声明的 `.claude/temp` 豁免）；
- * 目录本身保留，避免并发写入时被移除。
- */
-export async function cleanupOldTempFiles(): Promise<CleanupResult> {
-  const cutoff = new Date(Date.now() - ONE_DAY_MS)
-  const result: CleanupResult = { messages: 0, errors: 0 }
-  const fsImpl = getFsImplementation()
-  const tempDir = join(getClaudeConfigHomeDir(), 'temp')
-
-  let dirents
-  try {
-    dirents = await fsImpl.readdir(tempDir)
-  } catch {
-    return result
-  }
-
-  for (const dirent of dirents) {
-    const p = join(tempDir, dirent.name)
-    try {
-      const stats = await fsImpl.stat(p)
-      if (stats.mtime < cutoff) {
-        await fsImpl.rm(p, { recursive: true, force: true })
-        result.messages++
-      }
-    } catch {
-      result.errors++
-    }
-  }
-
-  return result
-}
 
 /**
  * Clean up old npm cache entries for Anthropic packages.
@@ -610,15 +338,9 @@ export async function cleanupOldMessageFilesInBackground(): Promise<void> {
     return
   }
 
+  if (getSettings_DEPRECATED()?.cleanupPeriodDays === 0) return
   await cleanupOldMessageFiles()
-  await cleanupOldSessionFiles()
-  await cleanupOldPlanFiles()
-  await cleanupOldFileHistoryBackups()
-  await cleanupOldSessionEnvDirs()
   await cleanupOldDebugLogs()
-  await cleanupOldFileCaches()
-  await cleanupOldTempFiles()
-  await cleanupOldPastes(getCutoffDate())
   const removedWorktrees = await cleanupStaleAgentWorktrees(getCutoffDate())
   if (removedWorktrees > 0) {
     logEvent('tengu_worktree_cleanup', { removed: removedWorktrees })

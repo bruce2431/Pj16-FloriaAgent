@@ -14,7 +14,7 @@ let sessionEnvScript: string | null | undefined = undefined
 
 export async function getSessionEnvDirPath(): Promise<string> {
   const sessionEnvDir = join(
-    getProjectRuntimeDir('session-env'),
+    getProjectRuntimeDir('runtime/session-env'),
     getSessionId(),
   )
   await mkdir(sessionEnvDir, { recursive: true })

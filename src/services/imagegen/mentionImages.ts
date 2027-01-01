@@ -101,7 +101,7 @@ export function extractImageMentionPaths(prompt: string): string[] {
     try { rel = decodeURI(p) } catch { /* 非法编码原样 */ }
     rel = rel.split('#')[0].split('?')[0]
     // 附件相对地址（file-cache/ 等）基址是会话根，不是工作区根：交给附件链，不在此解析。
-    if (/^(?:file-cache|uploads)\//.test(rel)) return
+    if (/^(?:file-ache|file-cache|uploads)\//.test(rel)) return
     if (!IMAGE_EXT_RE.test(rel) || seen.has(rel)) return
     if (!/^[a-z][a-z0-9+.-]*:/i.test(rel) && !rel.startsWith('//')) {
       seen.add(rel)

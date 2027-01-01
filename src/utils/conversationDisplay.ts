@@ -43,6 +43,8 @@ export type DisplayFileChange = {
 export type DisplayBlock = {
   kind: 'text' | 'thinking' | 'tool_use' | 'tool_result' | 'image'
   text?: string
+  publicSummary?: string
+  toolUseId?: string
   /** 纯文本块（斜杠命令回显）：消费端按字面渲染，不走 markdown。 */
   plain?: boolean
   name?: string
@@ -51,7 +53,7 @@ export type DisplayBlock = {
   /** tool_result 执行失败标记（源块 is_error=true 或原文含 <tool_use_error> 包装） */
   isError?: boolean
   /**
-   * image 块专属（2026-08-30 web 内联渲染）：pastedContents id（= file-cache/<sessionId>/<id>.<ext>
+   * image 块专属（2026-08-30 web 内联渲染）：pastedContents id（= file-ache/<sessionId>/<id>.<ext>
    * 文件名主干，与文本里 `[Image #N]` 占位一一对应）。取自转录 user 记录 / queued_command attachment
    * 记录的 imagePasteIds（按 content 内 image 块顺序对位）。缺省 = 旧记录/无缓存文件，消费端回落占位。
    */
@@ -140,7 +142,7 @@ type SourceMessage = {
   /** system/local_command 记录的内容在顶层字符串（无 message 字段） */
   content?: unknown
   /**
-   * user 记录的图片粘贴 id（processUserInput storeImages 落 file-cache 时的文件名主干）；
+   * user 记录的图片粘贴 id（processUserInput storeImages 落 file-ache 时的文件名主干）；
    * 与 message.content 内 image 块按顺序一一对应（提交链路按 image 块序生成）。
    */
   imagePasteIds?: number[]
@@ -163,7 +165,7 @@ type SourceMessage = {
     role?: string
     /** 该条 assistant 记录的实际请求模型名（模型切换派生提示的数据源） */
     model?: string
-    content?: Array<{ type?: string; text?: string; thinking?: string; name?: string; input?: unknown; content?: unknown }>
+    content?: Array<{ type?: string; text?: string; publicSummary?: string; id?: string; tool_use_id?: string; name?: string; input?: unknown; content?: unknown }>
     stop_reason?: string
     /** 该条 assistant 记录的 token 用量（逐次 API 调用；→ 按回合求和为 DisplayMessage.turnUsage） */
     usage?: TokenUsage
@@ -387,17 +389,19 @@ function toDisplayBlock(
     case 'text':
       return { kind: 'text', text: stripToolErrorWrapper(b.text || '') }
     case 'thinking':
-      return { kind: 'thinking', text: (b.thinking ?? b.text) || '' }
+      return typeof b.publicSummary === 'string' && b.publicSummary.trim()
+        ? { kind: 'thinking', publicSummary: b.publicSummary }
+        : { kind: 'thinking' }
     case 'redacted_thinking':
-      return { kind: 'thinking', text: '（加密思考）' }
+      return { kind: 'thinking' }
     case 'tool_use':
-      return { kind: 'tool_use', name: b.name || 'tool', input: b.input }
+      return { kind: 'tool_use', name: b.name || 'tool', input: b.input, toolUseId: b.id }
     case 'tool_result': {
       const t = b.content
       const rawTxt =
         typeof t === 'string' ? t : Array.isArray(t) ? t.map((x) => (x && typeof x === 'object' && 'text' in x ? String(x.text) : '')).join(' ') : ''
       const txt = stripToolErrorWrapper(rawTxt)
-      const block: DisplayBlock = { kind: 'tool_result', text: txt }
+      const block: DisplayBlock = { kind: 'tool_result', text: txt, toolUseId: b.tool_use_id }
       if ((b as { is_error?: boolean }).is_error === true || /<tool_use_error>/.test(rawTxt)) block.isError = true
       // 文件变更（Edit/Write）：源码侧解析真实增删行数 → 结构化 fileChange，
       // 遥测端「N 个文件已更改」卡片直接消费字段，不再从文本正则反解。
@@ -830,7 +834,7 @@ export function filterConversationForDisplay(
       const blocks: DisplayBlock[] = []
       for (let j = 0; j < content.length; j++) {
         const b = content[j]
-        if (b.type === 'thinking') {
+        if (b.type === 'thinking' && !('publicSummary' in b && typeof b.publicSummary === 'string' && b.publicSummary.trim())) {
           if (!isTranscript && !isTailThink) continue // prompt：不显示完成思考
           const id = `${msg.uuid}:${j}`
           if (isTranscript) {

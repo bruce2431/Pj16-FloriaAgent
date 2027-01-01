@@ -108,8 +108,7 @@ async function main(): Promise<void> {
   // The launcher must also work without Windows Terminal.
   if (args[0] === '--gateway') {
     const { runGateway } = await import('../utils/gatewayHost.js');
-    process.exitCode = await runGateway(args.slice(1));
-    return;
+    process.exit(await runGateway(args.slice(1)));
   }
 
   // 2026-09-07 conhost 宿主自举并入 WT（defterm 解耦收官，根治 web/双击弹「管理员指令框」黑窗）：
@@ -292,7 +291,7 @@ async function main(): Promise<void> {
   }
 
   // Fast-path for `claude ps|logs|attach|kill` and `--bg`/`--background`.
-  // Session management against the ~/.claude/sessions/ registry. Flag
+  // Session management against the ~/.claude/runtime/sessions/ registry. Flag
   // literals are inlined so bg.js only loads when actually dispatching.
   if (feature('BG_SESSIONS') && (args[0] === 'ps' || args[0] === 'logs' || args[0] === 'attach' || args[0] === 'kill' || args.includes('--bg') || args.includes('--background'))) {
     profileCheckpoint('cli_bg_path');

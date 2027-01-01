@@ -3,4 +3,4 @@ export const payload = ''
 export const sha256 = ''
 export const sidecar = ''
 
-export const moli = '', moliHash = '', claw = '', clawHash = ''
+export const moli = '', moliHash = ''

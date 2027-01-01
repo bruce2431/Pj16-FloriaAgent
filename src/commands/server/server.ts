@@ -16,6 +16,7 @@
  */
 import { spawnSync, spawn } from 'child_process'
 import { randomBytes } from 'node:crypto'
+import { getRuntimeLogsDir } from '../../utils/envUtils.js'
 import { existsSync, mkdirSync, openSync, closeSync, statSync, truncateSync } from 'node:fs'
 import { join } from 'node:path'
 import type { LocalCommandCall } from '../../types/command.js'
@@ -24,7 +25,6 @@ import {
   listGatewayTickets,
   addGatewayTicket,
   removeGatewayTicket,
-  gatewayDir,
 } from '../../utils/gatewayToken.js'
 
 const PORT = Number(process.env.GATEWAY_PORT || 8124)
@@ -137,11 +137,11 @@ const sleep = (ms: number) => new Promise<void>((r) => setTimeout(r, ms))
 // 网关进程日志落盘 + spawn 共用（2026-08-28）
 // 此前 /server on spawn 独立网关用 stdio:'ignore'，网关 crash（如系统 commit 内存
 // 耗尽连锁崩溃）无任何痕迹可查——2026-08-28 遥测端断连事故的最大取证盲区。
-// 照 backend 日志先例：stdout/stderr 落盘便携根 .claude/gateway/gateway.log，5MB 截断轮转。
+// 照 backend 日志先例：stdout/stderr 落盘便携根 .claude/runtime/logs/gateway.log，5MB 截断轮转。
 // ============================================================================
 const GATEWAY_LOG_MAX_BYTES = 5 * 1024 * 1024
 function gatewayLogPath(): string {
-  return join(gatewayDir(), 'gateway.log')
+  return join(getRuntimeLogsDir(), 'gateway.log')
 }
 
 function openGatewayLogFd(): number | null {

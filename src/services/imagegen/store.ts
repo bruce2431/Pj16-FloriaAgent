@@ -4,13 +4,14 @@
  * 负责：文件名生成（白名单合规）→ 原子写盘 → 网关 4MB 上限兜底压缩 →
  * 审计日志追加。与厂商无关：任何 adapter 出的 `{bytes, mimeType}` 都走这里。
  *
- * 目录口径与展示链（`/gateway/file`）一致：`getCwd()/.claude/images/`——
+ * 目录口径与展示链（`/gateway/file`）一致：`getProjectRoot()/_assets/`——
  * 项目会话 cwd = 项目根、全局散装会话 cwd = 工作区根。
  */
 
 import { promises as fs } from 'fs'
 import { join } from 'path'
-import { getCwd } from '../../utils/cwd.js'
+import { getProjectRoot } from '../../bootstrap/state.js'
+import { getProjectRuntimeDir } from '../../utils/projectConfig.js'
 import { logForDebugging } from '../../utils/debug.js'
 import { compressImageBuffer } from '../../utils/imageResizer.js'
 
@@ -49,9 +50,9 @@ export function timestampLocal(date: Date = new Date()): string {
   )
 }
 
-/** 生图落盘目录（cwd 相对，与展示链同口径）。 */
+/** 生图落盘目录（项目根相对，与展示链同口径）。 */
 export function imagesDir(): string {
-  return join(getCwd(), '.claude', 'images')
+  return join(getProjectRoot(), '_assets')
 }
 
 /**
@@ -161,7 +162,7 @@ export interface ImageGenAuditEntry {
  */
 export async function appendAuditLog(
   entry: ImageGenAuditEntry,
-  dir: string = imagesDir(),
+  dir: string = getProjectRuntimeDir('runtime/logs'),
 ): Promise<void> {
   try {
     await fs.mkdir(dir, { recursive: true })

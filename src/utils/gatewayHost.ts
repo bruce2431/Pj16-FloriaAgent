@@ -1,10 +1,10 @@
 // CLI adapter only. All HTTP, WS, SSE and session routing lives in SubPj2/WebInRust.
 import { spawn } from 'node:child_process'
 import { createHash, randomUUID } from 'node:crypto'
-import { existsSync, linkSync, mkdirSync, readFileSync, unlinkSync, writeFileSync } from 'node:fs'
+import { existsSync, linkSync, lstatSync, mkdirSync, readFileSync, unlinkSync, writeFileSync } from 'node:fs'
 import { dirname, join, resolve } from 'node:path'
-import { getPortableRoot } from './envUtils.js'
-import { payload, sha256, sidecar, moli, moliHash, claw, clawHash } from './gatewayPayload.js'
+import { gatewayRoot } from './envUtils.js'
+import { payload, sha256, sidecar, moli, moliHash } from './gatewayPayload.js'
 
 function executable(dir: string): string {
   const external = process.env.FLORIA_GATEWAY_EXE?.trim()
@@ -18,6 +18,13 @@ function materialize(dir: string, name: string, source: string, hash: string, si
   const file = sibling
     ? join(dirname(process.execPath), sibling)
     : join(dir, 'bin', hash, name)
+  if (!sibling) {
+    for (const path of [dir, join(dir, 'bin'), dirname(file), file]) {
+      if (lstatSync(path, { throwIfNoEntry: false })?.isSymbolicLink()) {
+        throw new Error('Linked payload cache: ' + path)
+      }
+    }
+  }
   const extract = !sibling && !existsSync(file)
   if (extract) {
     mkdirSync(dirname(file), { recursive: true })
@@ -39,25 +46,22 @@ function materialize(dir: string, name: string, source: string, hash: string, si
 }
 
 export async function runGateway(args: string[]): Promise<number> {
-  const root = getPortableRoot()
+  const root = gatewayRoot()
   const dir = join(root, '.claude', 'gateway')
+  const cache = join(root, '.claude', 'cache')
   const env = { ...process.env }
+  delete env.FLORIA_PORTABLE_ROOT
+  env.CLAUDE_CONFIG_DIR = join(root, '.claude')
   // This process hosts the engine card. Suppress a second source-mode host in the child.
   delete env.FLORIA_HOST_BUN
   delete env.FLORIA_BROWSER_HOST
-  const selector = args.find(a => a.startsWith('--engine='))
-  if (selector) {
-    if (selector === '--engine=rust' && clawHash)
-      env.FLOIRA_CLI_EXE = materialize(dir, 'claw.exe', claw, clawHash)
-    else if (selector === '--engine=ts' && sha256)
-      env.FLOIRA_CLI_EXE = process.execPath
-    else throw new Error('Unsupported or missing embedded CLI engine')
-    args = args.filter(a => a !== selector)
-  }
-  if (sha256 && !env.FLOIRA_CLI_EXE?.trim() && !existsSync(join(dir, 'cli-exe')))
-    env.FLOIRA_CLI_EXE = process.execPath
+  if (args.some(a => a === '--engine' || (a.startsWith('--engine=') && a !== '--engine=ts')))
+    throw new Error('This executable hosts TS. Start claw.exe --gateway for Rust.')
+  env.FLORIA_ENGINE = 'ts'
+  delete env.CLAW_CONFIG_HOME
+  if (sha256) env.FLOIRA_CLI_EXE = process.execPath
   if (sha256 && !env.FLORIA_USAGE_CLI) env.FLORIA_USAGE_CLI = process.execPath
-  const exe = executable(dir)
+  const exe = executable(cache)
   if (resolve(exe).toLowerCase() === process.execPath.toLowerCase())
     throw new Error('FLORIA_GATEWAY_EXE must point to the independent gateway')
   const child = spawn(exe, args, { env, windowsHide: true, stdio: ['ignore', 'pipe', 'inherit'] })
@@ -73,7 +77,7 @@ export async function runGateway(args: string[]): Promise<number> {
     void import('../browser/engineHost.js').then(host => {
       if (child.exitCode !== null || child.signalCode) return
       if (moliHash && !process.env.FLORIA_ENGINE_EXE?.trim())
-        process.env.FLORIA_ENGINE_EXE = materialize(dir, 'moli.exe', moli, moliHash)
+        process.env.FLORIA_ENGINE_EXE = materialize(cache, 'moli.exe', moli, moliHash)
       engine = host
       host.startEngineHost({
         root, port: Number(readFileSync(join(dir, 'port'), 'utf8')),
@@ -87,11 +91,12 @@ export async function runGateway(args: string[]): Promise<number> {
   try {
     return await new Promise<number>((ok, fail) => {
       child.once('error', fail)
-      child.once('close', code => ok(code ?? 1))
+      child.once('exit', code => ok(code ?? 1))
     })
   } finally {
     process.off('SIGTERM', stop)
     process.off('SIGINT', stop)
+    child.stdout.destroy()
     engine?.stopEngineHost()
   }
 }

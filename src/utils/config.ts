@@ -20,12 +20,11 @@ import { getGlobalClaudeFile } from './env.js'
 import {
   getClaudeConfigHomeDir,
   isEnvTruthy,
-  isUnderPortableRoot,
 } from './envUtils.js'
 import { ConfigParseError, getErrnoCode } from './errors.js'
 import { writeFileSyncAndFlush_DEPRECATED } from './file.js'
 import { getFsImplementation } from './fsOperations.js'
-import { findCanonicalGitRoot } from './git.js'
+import { findCanonicalGitRoot, findGitRoot } from './git.js'
 import { safeParseJSON } from './json.js'
 import { getProjectRuntimeDir } from './projectConfig.js'
 import { stripBOM } from './jsonRead.js'
@@ -711,54 +710,11 @@ function computeTrustDialogAccepted(): boolean {
     return true
   }
 
-  // Portable root marker outranks the absolute-path records below. Accepting a
-  // folder writes the marker (maybeInitPortableRoot) AND an absolute-path entry;
-  // only the marker survives a drive-letter / mount / machine change, so trust
-  // must be readable from it. Same precedence as the config-home resolution in
-  // getClaudeConfigHomeDir: explicit marker > path inference.
-  if (isUnderPortableRoot(getCwd())) {
-    return true
-  }
-
-  const config = getGlobalConfig()
-
-  // Always check where trust would be saved (git root or original cwd)
-  // This is the primary location where trust is persisted by saveCurrentProjectConfig
-  const projectPath = getProjectPathForConfig()
-  const projectConfig = config.projects?.[projectPath]
-  if (projectConfig?.hasTrustDialogAccepted) {
-    return true
-  }
-
-  // Now check from current working directory and its parents
-  // Normalize paths for consistent JSON key lookup
-  let currentPath = normalizePathForConfigKey(getCwd())
-
-  // Traverse all parent directories
-  while (true) {
-    const pathConfig = config.projects?.[currentPath]
-    if (pathConfig?.hasTrustDialogAccepted) {
-      return true
-    }
-
-    const parentPath = normalizePathForConfigKey(resolve(currentPath, '..'))
-    // Stop if we've reached the root (when parent is same as current)
-    if (parentPath === currentPath) {
-      break
-    }
-    currentPath = parentPath
-  }
-
-  return false
+  // Group membership and a copied locator are not consent. Save and
+  // verify the same path key, including for a project inside a Git checkout.
+  return getGlobalConfig().projects?.[getProjectPathForConfig()]?.hasTrustDialogAccepted === true
 }
 
-/**
- * Check trust for an arbitrary directory (not the session cwd).
- * Walks up from `dir`, returning true if any ancestor has trust persisted.
- * Unlike checkHasTrustDialogAccepted, this does NOT consult session trust or
- * the memoized project path — use when the target dir differs from cwd (e.g.
- * /assistant installing into a user-typed path).
- */
 /**
  * Agent 工具的 cwd 覆盖校验（跨项目组员/子 agent）：解析绝对路径 →
  * 存在且为目录 → 落在受信任工作区内。与 isolation:'worktree' 互斥
@@ -788,16 +744,19 @@ export function resolveAgentCwd(
   return resolved
 }
 
+function hasProjectStorage(dir: string): boolean {
+  return existsSync(join(dir, '.claude', 'project-id')) || existsSync(join(dir, '.claude', 'projects'))
+}
+
 export function isPathTrusted(dir: string): boolean {
-  // Same marker-over-path precedence as computeTrustDialogAccepted.
-  if (isUnderPortableRoot(resolve(dir))) return true
   const config = getGlobalConfig()
-  let currentPath = normalizePathForConfigKey(resolve(dir))
-  while (true) {
-    if (config.projects?.[currentPath]?.hasTrustDialogAccepted) return true
-    const parentPath = normalizePathForConfigKey(resolve(currentPath, '..'))
-    if (parentPath === currentPath) return false
-    currentPath = parentPath
+  let current = resolve(dir)
+  for (;;) {
+    if (config.projects?.[normalizePathForConfigKey(current)]?.hasTrustDialogAccepted) return true
+    if (hasProjectStorage(current) || existsSync(join(current, '.git'))) return false
+    const parent = resolve(current, '..')
+    if (parent === current) return false
+    current = parent
   }
 }
 
@@ -1627,19 +1586,17 @@ function getConfig<A>(
 
 // Memoized function to get the project path for config lookup
 export const getProjectPathForConfig = memoize((): string => {
-  const originalCwd = getOriginalCwd()
-  const gitRoot = findCanonicalGitRoot(originalCwd)
+  const cwd = resolve(getOriginalCwd())
+  const checkout = findGitRoot(cwd)
+  if (!checkout) return normalizePathForConfigKey(cwd)
 
-  if (gitRoot) {
-    // Normalize for consistent JSON keys (forward slashes on all platforms)
-    // This ensures paths like C:\Users\... and C:/Users/... map to the same key
-    return normalizePathForConfigKey(gitRoot)
+  // Check the physical checkout before resolving a worktree to its main repo.
+  // A nested project's source directory cannot borrow the outer Git trust key.
+  for (let dir = cwd; ; dir = dirname(dir)) {
+    if (hasProjectStorage(dir)) return normalizePathForConfigKey(dir)
+    if (dir.normalize('NFC') === checkout || dirname(dir) === dir) break
   }
-
-  // Not in a git repo
-  return normalizePathForConfigKey(resolve(originalCwd))
-  // Key by effective project root so in-process teammates anchored elsewhere
-  // resolve their own project config entry, not the leader's.
+  return normalizePathForConfigKey(findCanonicalGitRoot(cwd) ?? cwd)
 }, () => resolve(getOriginalCwd()))
 
 export function getCurrentProjectConfig(): ProjectConfig {

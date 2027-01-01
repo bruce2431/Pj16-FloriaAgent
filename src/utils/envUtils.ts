@@ -1,153 +1,64 @@
 import memoize from 'lodash-es/memoize.js'
-import { existsSync, mkdirSync, writeFileSync } from 'fs'
+import { lstatSync } from 'fs'
 import { homedir } from 'os'
-import { dirname, join } from 'path'
+import { basename, dirname, isAbsolute, join, resolve } from 'path'
 
-// Memoized: 150+ callers, many on hot paths. Keyed off CLAUDE_CONFIG_DIR so
-// tests that change the env var get a fresh value without explicit cache.clear.
-// Portable root marker: a file INSIDE the config home itself
-// (e.g. @WrokSpace\.claude\.claude-portable). It moves with the folder, so exe
-// copies run from subdirectories can walk up and land on the same global config
-// home no matter where the folder lives. Relative-only — no absolute paths.
-const PORTABLE_MARKER_FILE = '.claude-portable'
+import { workspace } from './portableProjects.js'
 
-// A config home is recognizable by content, not mere `.claude` existence.
-// Project-local session storage creates `<project>/.claude/projects/` inside
-// each project (see sessionStoragePortable.getProjectDir). That bare structure
-// must NOT be mistaken for a config home — otherwise launching an exe next to
-// it would hijack plugins/memory/credentials into the project folder. Real
-// config homes carry at least one of these markers.
-const CONFIG_HOME_MARKERS = [
-  PORTABLE_MARKER_FILE,
-  '.claude.json',
-  'settings.json',
-  'plugins',
-  'skills',
-  'commands',
-  'credentials.json',
-  'history.jsonl',
-]
-
-function looksLikeConfigHome(dir: string): boolean {
-  return CONFIG_HOME_MARKERS.some(marker => existsSync(join(dir, marker)))
-}
-
-// Portable root = the directory that CONTAINS the global config home. Walk up
-// from the exe; the first `.claude` carrying the `.claude-portable` marker
-// means its PARENT (`dir`) is the portable root (e.g. `@WrokSpace`). Stop there —
-// no further upward search. The `.claude` config-home folder itself is derived
-// from the root by `getClaudeConfigHomeDir`. (Marker lives inside `.claude`,
-// not beside it, so a bare project-local `.claude/projects/` never trips
-// looksLikeConfigHome.)
-function findPortableRoot(startDir: string): string | null {
-  let dir = startDir
-  for (;;) {
-    const home = join(dir, '.claude')
-    if (existsSync(join(home, PORTABLE_MARKER_FILE))) {
-      return dir.normalize('NFC')
-    }
-    const parent = dirname(dir)
-    if (parent === dir) return null // reached filesystem root
-    dir = parent
+function absoluteRoot(value: string): string {
+  if (!isAbsolute(value) || value.split(/[\\/]/).includes('..')) {
+    throw new Error('Expected absolute portable root without ..')
   }
+  return resolve(value)
 }
 
-// Bare-machine bootstrap, called from the TrustDialog "yes" branch: when the
-// exe would otherwise fall through to the home-dir default (no env var, no
-// adjacent `.claude`, no portable marker up the tree), trusting the folder
-// seeds the portable root next to the exe so the config home follows the exe
-// from the next launch onward. Throws on failure (e.g. read-only dir) — the
-// caller reports it without blocking the trust flow. This run keeps using the
-// fallback config home; the marker is picked up on the next launch.
-export function maybeInitPortableRoot(): void {
-  if (process.env.CLAUDE_CONFIG_DIR) return
-  const exeDir = dirname(process.execPath)
-  if (exeDir === homedir()) return
-  if (findPortableRoot(exeDir)) return
-  const configHome = join(exeDir, '.claude')
-  // `.claude` may already exist by the time the user accepts trust: when the
-  // exe is launched from its own folder, startup writes project-local session
-  // storage there (`<cwd>/.claude/projects`). That bare directory is NOT a
-  // config home — and refusing to touch it left the folder with no marker, so
-  // every later launch fell back to the home directory. Seed the marker into
-  // it (the user just designated this folder as the global root).
-  // A directory that already looks like a real config home is left untouched:
-  // it belongs to a project and hijacking it would move plugins/credentials.
-  if (looksLikeConfigHome(configHome)) return
-  mkdirSync(configHome, { recursive: true })
-  writeFileSync(join(configHome, PORTABLE_MARKER_FILE), '')
+function executableRoot(): string {
+  const dir = dirname(process.execPath)
+  // Source-mode tools must never initialize the Bun/Node installation.
+  return /^(bun|node)(\.exe)?$/i.test(basename(process.execPath)) ? homedir() : workspace(dir)
 }
 
-export const getClaudeConfigHomeDir = memoize(
-  (): string => {
-    // 1. Environment variable always wins
-    if (process.env.CLAUDE_CONFIG_DIR) {
-      return process.env.CLAUDE_CONFIG_DIR.normalize('NFC')
-    }
-    let exeDir: string | null = null
-    try {
-      const exePath = process.execPath
-      if (exePath) exeDir = dirname(exePath)
-    } catch {
-      // process.execPath unavailable, ignore
-    }
-    // 2. Portable root marker walk-up: root = parent of `.claude/.claude-portable`;
-    //    the config home is that `.claude` directory itself. The marker exists
-    //    precisely to locate the global config home, so it outranks the content
-    //    heuristic below — the latter cannot tell a config home from a project
-    //    `.claude` (both legitimately carry settings.json / skills / commands /
-    //    plugins), whereas the marker is only ever written into a config home.
-    if (exeDir) {
-      const found = findPortableRoot(exeDir)
-      if (found) return join(found, '.claude').normalize('NFC')
-    }
-    // 3. Portable mode: .claude/ next to the executable. Only reached when no
-    //    portable marker exists anywhere up the tree.
-    if (exeDir) {
-      const portablePath = join(exeDir, '.claude')
-      if (existsSync(portablePath) && looksLikeConfigHome(portablePath)) {
-        return portablePath.normalize('NFC')
-      }
-    }
-    // 4. Default
-    return join(homedir(), '.claude').normalize('NFC')
-  },
-  () => process.env.CLAUDE_CONFIG_DIR,
-)
+const configKey = () => JSON.stringify([process.env.FLORIA_PORTABLE_ROOT, process.env.CLAUDE_CONFIG_DIR])
 
-/**
- * Returns the portable root: the directory that CONTAINS the global `.claude/`
- * config home (the parent of the `.claude/.claude-portable` marker), resolved by
- * walking up from the executable directory. Stops at the first match. Falls back
- * to the home directory when no portable root marker is found.
- */
+export const getClaudeConfigHomeDir = memoize((): string => {
+  const root = process.env.FLORIA_PORTABLE_ROOT
+  if (root) return join(absoluteRoot(root), '.claude')
+  if (process.env.CLAUDE_CONFIG_DIR) return resolve(process.env.CLAUDE_CONFIG_DIR)
+  return join(executableRoot(), '.claude')
+}, configKey)
+
+export function getCacheDir(): string {
+  return join(getClaudeConfigHomeDir(), 'cache')
+}
+
+export function getRuntimeLogsDir(): string {
+  return join(getClaudeConfigHomeDir(), 'runtime', 'logs')
+}
+
 export function getPortableRoot(): string {
-  let exeDir: string | null = null
-  try {
-    const exePath = process.execPath
-    if (exePath) exeDir = dirname(exePath)
-  } catch {
-    // process.execPath unavailable, ignore
-  }
-  const root = exeDir ? findPortableRoot(exeDir) : null
-  return root ?? homedir()
+  const config = getClaudeConfigHomeDir()
+  if (basename(config) === '.claude') return dirname(config)
+  // Legacy standalone CLI tests and tools can use an arbitrary config directory.
+  return executableRoot()
 }
 
-/**
- * Whether `startDir` lives under a portable root — i.e. walking up from it
- * finds a `.claude/.claude-portable` marker.
- *
- * The marker IS the trust record: accepting a folder in the trust dialog calls
- * maybeInitPortableRoot, which designates that folder as the global root and
- * seeds the marker there. Keying trust off this on-disk marker (rather than an
- * absolute-path entry in the global config) keeps it valid when the drive
- * letter, mount point or machine changes — the same reason the config home
- * itself resolves from the marker. Callers pass the directory being trusted
- * (session cwd, or a target path). Unlike `getPortableRoot()`, this reports
- * existence and never falls back to the home directory.
- */
-export function isUnderPortableRoot(startDir: string): boolean {
-  return findPortableRoot(startDir) !== null
+export function gatewayRoot(): string {
+  if (!process.env.FLORIA_PORTABLE_ROOT && process.env.CLAUDE_CONFIG_DIR) {
+    const config = absoluteRoot(process.env.CLAUDE_CONFIG_DIR)
+    if (basename(config) !== '.claude') throw new Error('Expected CLAUDE_CONFIG_DIR=<root>/.claude')
+  }
+  const root = getPortableRoot()
+  if (!process.env.FLORIA_PORTABLE_ROOT && !process.env.CLAUDE_CONFIG_DIR &&
+      (dirname(root) === root || [homedir(), process.env.USERPROFILE, process.env.HOME]
+        .some(path => path && resolve(path).toLowerCase() === root.toLowerCase()))) {
+    throw new Error('Choose a project directory below the volume or home directory')
+  }
+  for (const path of [root, join(root, '.claude'), join(root, '.claude', 'gateway')]) {
+    if (lstatSync(path, { throwIfNoEntry: false })?.isSymbolicLink()) {
+      throw new Error('Linked portable storage: ' + path)
+    }
+  }
+  return root
 }
 
 export function getTeamsDir(): string {

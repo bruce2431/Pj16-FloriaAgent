@@ -482,11 +482,7 @@ function isDangerousFilePathToAutoEdit(path: string): boolean {
       // Special cases: some .claude/ children are structural/content paths or
       // extension sources edited routinely as part of normal work. Skip the
       // .claude segment when it's followed by 'worktrees' (where Claude stores
-      // git worktrees), 'preview' (project preview deliverables — static pages
-      // served by the built-in gateway), 'neturon' (per-project neuron library —
-      // memories, logs and durable deliverables, i.e. content data rather than
-      // harness config), 'images' (AI-generated images served by the built-in
-      // gateway), 'temp' (project scratch/output staging — throwaway content),
+      // git worktrees), 'temp' (project scratch/output staging — throwaway content),
       // 'skills' or 'plugins' (extension sources authored by the agent; their
       // writes still pass deny/ask/allow rules and acceptEdits below).
       // Any nested .claude directories beneath them (not followed by a skipped
@@ -498,9 +494,6 @@ function isDangerousFilePathToAutoEdit(path: string): boolean {
           : undefined
         if (
           normalizedNext === 'worktrees' ||
-          normalizedNext === 'preview' ||
-          normalizedNext === 'neturon' ||
-          normalizedNext === 'images' ||
           normalizedNext === 'temp' ||
           normalizedNext === 'skills' ||
           normalizedNext === 'plugins'
@@ -939,11 +932,7 @@ function patternWithRoot(
       root: homedir().normalize('NFC'),
     }
   } else if (pattern.startsWith(`@${DIR_SEP}`)) {
-    // Patterns starting with @/ resolve relative to the portable root — the
-    // directory whose .claude/ carries the .claude-portable marker (e.g.
-    // @WrokSpace). An absolute-path-free anchor for workspace-root paths so
-    // settings stay portable across machines, usernames and drive letters
-    // (no ~/Desktop/... hard-coding).
+    // @/ follows the selected TS configuration root, independently of trust.
     return {
       relativePattern: pattern.slice(1),
       root: getPortableRoot().normalize('NFC'),
@@ -1860,9 +1849,11 @@ export function checkReadableInternalPath(
 
   // Tasks directory (~/.claude/tasks/) for swarm task coordination
   const tasksDir = getProjectRuntimeDir('tasks') + sep
+  const outputDir = getProjectRuntimeDir('runtime/logs/tasks') + sep
   if (
     normalizedPath === tasksDir.slice(0, -1) ||
-    normalizedPath.startsWith(tasksDir)
+    normalizedPath.startsWith(tasksDir) ||
+    normalizedPath.startsWith(outputDir)
   ) {
     return {
       behavior: 'allow',

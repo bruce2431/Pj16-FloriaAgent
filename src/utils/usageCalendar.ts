@@ -15,6 +15,7 @@ import { join } from 'node:path'
 import { getActiveProviderConfig, getSessionProviderName } from './credentials/pool.js'
 import type { PricingConfig } from './credentials/types.js'
 import { getUsdCnyRate, peakPeriodAt, pricingConfig, resolveModelCost } from './modelPricing.js'
+import { projectStores } from './portableProjects.js'
 import { SYNTHETIC_MODEL } from './messages.js'
 
 
@@ -320,11 +321,7 @@ async function buildAggregate(root: string, cutoffMs: number): Promise<Map<strin
   const files: string[] = []
   const cfg = pricingConfig()
   const cutoffKey = dayKeyOf(new Date(cutoffMs))
-  await collectJsonl(join(root, '.claude', 'projects'), 2, files)
-  for (const entry of await readdir(root, { withFileTypes: true })) {
-    if (!entry.isDirectory() || entry.name.startsWith('.')) continue
-    await collectJsonl(join(root, entry.name, '.claude', 'projects'), 2, files)
-  }
+  for (const store of projectStores(root)) await collectJsonl(store, 2, files)
   const fileSet = new Set(files)
 
   // 全局 message.id 去重：跨转录重复记录只计一次（同 id 取各字段最大值）。

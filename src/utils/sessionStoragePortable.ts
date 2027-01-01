@@ -8,8 +8,7 @@
 
 import type { UUID } from 'crypto'
 import { open as fsOpen, readdir, realpath, stat } from 'fs/promises'
-import { homedir } from 'os'
-import { dirname, join, resolve } from 'path'
+import { join, resolve } from 'path'
 import { getClaudeConfigHomeDir } from './envUtils.js'
 import { assistantStorage, sessionInScope } from '../assistant/storage.js'
 import { getWorktreePathsPortable } from './getWorktreePathsPortable.js'
@@ -441,64 +440,15 @@ export function getProjectDir(projectDir: string): string {
   return assistantStorage()?.projects ?? join(projectDir, '.claude', 'projects')
 }
 
-/**
- * Collects every `<dir>/.claude/projects` parent reachable by walking up from
- * `cwd` toward the config home, plus the config home's own projects dir.
- *
- * Session storage is project-local (each project owns `.claude/projects/`), so
- * there is no single shared parent to scan. This walk-up mirrors
- * getProjectDirsUpToHome's discovery and always includes the config home's
- * projects dir (legacy/global sessions from before the move).
- */
-export async function getSessionProjectsParentsUpToHome(
-  cwd: string,
-): Promise<string[]> {
-  const assistant = assistantStorage()
-  if (assistant) return [assistant.projects]
-  const home = resolve(homedir()).normalize('NFC')
-  const configHome = getClaudeConfigHomeDir().normalize('NFC')
-  const configParent = dirname(configHome).normalize('NFC')
-  const parents: string[] = []
-  let current = resolve(cwd).normalize('NFC')
-  for (;;) {
-    const p = join(current, '.claude', 'projects')
-    try {
-      await stat(p)
-      parents.push(p)
-    } catch {
-      // ancestor has no .claude/projects — skip
-    }
-    if (current === configParent || current === home) break
-    const parent = dirname(current)
-    if (parent === current) break
-    current = parent
+/** Session discovery and cleanup stay inside the current owner. The
+ * gateway provides the grouped view without enrolling ancestors for cleanup. */
+export async function getProjectSessionDirsUpToHome(cwd: string): Promise<string[]> {
+  const dir = getProjectDir(resolve(cwd).normalize('NFC'))
+  try {
+    return (await stat(dir)).isDirectory() ? [dir] : []
+  } catch {
+    return []
   }
-  const configProjects = join(configHome, 'projects')
-  if (!parents.includes(configProjects)) parents.push(configProjects)
-  return parents
-}
-
-/**
- * Returns the per-project session directories, deduplicated.
- *
- * Each `<dir>/.claude/projects/` IS a session store directly (flat layout —
- * session `*.jsonl` live at its top level, per-session subdirs and `memory/`
- * alongside). So this returns the collected `projects/` parents themselves
- * rather than enumerating `<sanitized>` subdirs underneath them.
- */
-export async function getProjectSessionDirsUpToHome(
-  cwd: string,
-): Promise<string[]> {
-  const parents = await getSessionProjectsParentsUpToHome(cwd)
-  const dirs: string[] = []
-  const seen = new Set<string>()
-  for (const pp of parents) {
-    if (!seen.has(pp)) {
-      seen.add(pp)
-      dirs.push(pp)
-    }
-  }
-  return dirs
 }
 
 /**

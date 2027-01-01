@@ -100,7 +100,7 @@ const inputSchema = lazySchema(() =>
     image_path: z
       .string()
       .optional()
-      .describe('可选：工作区相对路径的参考图 / 待改图（如 `.claude/images/x.png`）'),
+      .describe('可选：工作区相对路径的参考图 / 待改图（如 `_assets/x.png`）'),
     aspect_ratio: z
       .string()
       .optional()

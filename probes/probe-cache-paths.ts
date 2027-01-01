@@ -1,14 +1,14 @@
 /**
  * 探针：CLI 缓存/日志路径锚定便携配置根，而非宿主 `%LOCALAPPDATA%`。
  *
- * 不变量：`CACHE_PATHS` 四个基路径都以 `<配置根>/cache` 开头——便携版插到任何
+ * 不变量：`CACHE_PATHS` 四个基路径都以 `<配置根>/runtime/logs/clients` 开头——便携版插到任何
  * 机器上都不在宿主盘留痕，且基路径随盘符 / 挂载点走。（`env-paths` 所返回的
  * `%LOCALAPPDATA%\claude-cli-nodejs\Cache` 会把日志写进宿主用户目录，换盘符还会
  * 再生成一套。）
  *
  * 构造场景：
  *   <tmp>/floria-cache-paths-probe/
- *     .claude/.claude-portable      <- 便携标记（令配置根 = 该 .claude）
+ *     .claude/project-id             <- 顶层项目身份
  *     proj/cli-fake.exe             <- 伪 exe，令 execPath 指向此处
  *
  * 用法：bun probes/probe-cache-paths.ts
@@ -21,7 +21,7 @@ const root = join(tmpdir(), 'floria-cache-paths-probe')
 rmSync(root, { recursive: true, force: true })
 
 mkdirSync(join(root, '.claude'), { recursive: true })
-writeFileSync(join(root, '.claude', '.claude-portable'), '')
+writeFileSync(join(root, '.claude', 'project-id'), 'a'.repeat(32))
 const proj = join(root, 'proj')
 mkdirSync(proj, { recursive: true })
 const fakeExe = join(proj, 'cli-fake.exe')
@@ -36,11 +36,12 @@ try {
   console.log('无法覆写 process.execPath，探针作废:', String(e))
   process.exit(2)
 }
+delete process.env.FLORIA_PORTABLE_ROOT
 delete process.env.CLAUDE_CONFIG_DIR
 
 const { CACHE_PATHS } = await import('../src/utils/cachePaths.js')
 
-const wantRoot = normalize(join(root, '.claude', 'cache')).normalize('NFC')
+const wantRoot = normalize(join(root, '.claude', 'runtime', 'logs', 'clients')).normalize('NFC')
 const results: boolean[] = []
 function check(name: string, ok: boolean, detail: string): void {
   results.push(ok)
@@ -53,11 +54,11 @@ const errors = CACHE_PATHS.errors().normalize('NFC')
 const messages = CACHE_PATHS.messages().normalize('NFC')
 const mcp = CACHE_PATHS.mcpLogs('plugin-github-github').normalize('NFC')
 
-check('A baseLogs 落在 <配置根>/cache 下', base.startsWith(wantRoot), base)
-check('B errors 落在 <配置根>/cache 下', errors.startsWith(wantRoot), errors)
-check('C messages 落在 <配置根>/cache 下', messages.startsWith(wantRoot), messages)
+check('A baseLogs 落在 <配置根>/runtime/logs/clients 下', base.startsWith(wantRoot), base)
+check('B errors 落在 <配置根>/runtime/logs/clients 下', errors.startsWith(wantRoot), errors)
+check('C messages 落在 <配置根>/runtime/logs/clients 下', messages.startsWith(wantRoot), messages)
 check(
-  'D mcpLogs 落在 <配置根>/cache 下且目录名为 mcp-logs-<server>',
+  'D mcpLogs 落在 <配置根>/runtime/logs/clients 下且目录名为 mcp-logs-<server>',
   mcp.startsWith(wantRoot) && mcp.includes('mcp-logs-plugin-github-github'),
   mcp,
 )

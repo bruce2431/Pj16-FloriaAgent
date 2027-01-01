@@ -4,7 +4,7 @@ import { open } from 'fs/promises'
 import { join } from 'path'
 import type { ModelUsage } from '../entrypoints/agentSdkTypes.js'
 import { logForDebugging } from './debug.js'
-import { getClaudeConfigHomeDir } from './envUtils.js'
+import { getCacheDir } from './envUtils.js'
 import { errorMessage } from './errors.js'
 import { getFsImplementation } from './fsOperations.js'
 import { logError } from './log.js'
@@ -75,7 +75,7 @@ export type PersistedStatsCache = {
 }
 
 export function getStatsCachePath(): string {
-  return join(getClaudeConfigHomeDir(), STATS_CACHE_FILENAME)
+  return join(getCacheDir(), STATS_CACHE_FILENAME)
 }
 
 function getEmptyCache(): PersistedStatsCache {
@@ -100,7 +100,7 @@ function getEmptyCache(): PersistedStatsCache {
  * Returns null if the version is unknown or too old to migrate.
  *
  * Preserves historical aggregates that would otherwise be lost when
- * transcript files have already aged out past cleanupPeriodDays.
+ * transcript files have already been archived.
  * Pre-migration days may undercount (e.g. v2 lacked subagent tokens);
  * we accept that rather than drop the history.
  */
@@ -220,7 +220,7 @@ export async function saveStatsCache(
 
   try {
     // Ensure the directory exists
-    const configDir = getClaudeConfigHomeDir()
+    const configDir = getCacheDir()
     try {
       await fs.mkdir(configDir)
     } catch {

@@ -194,7 +194,7 @@ function pastedContentsFromImages(
     if (typeof it.content !== 'string' || !it.content) continue
     // 2026-09-02 图片 id 防撞号：web 前端分配全会话唯一 id（对齐 CLI 本地粘贴 getInitialPasteId
     // 语义）——显式合法 id 直接用（占位 [Image #id] 与之一一对应）；无显式 id（旧版前端）回落
-    // 自造递增。原恒从 1 起，同会话第二条带图消息互覆 file-cache 字节 → 历史图错图。
+    // 自造递增。原恒从 1 起，同会话第二条带图消息互覆 file-ache 字节 → 历史图错图。
     const explicit = it.id
     let id =
       typeof explicit === 'number' && Number.isInteger(explicit) && explicit > 0 ? explicit : 0
@@ -578,6 +578,8 @@ function openSocket(token: string): void {
         // 与本地粘贴图片完全同链路（enqueue → handlePromptSubmit：仅当文本 [Image #N] 占位与
         // 图片 id 匹配才发送、孤儿图片被过滤兜底）。2026-08-31 P3 起 >2MB 图先压缩再入链。
         const pasted = await compressPastedContentsFromImages(msg.images)
+        const { addToHistory } = await import('../history.js')
+        addToHistory(msg.text)
         // 2026-12-05 摘要插件清单带外下行：与 @ 点名同一登记链，不拼进正文。
         const turnPlugins = Array.isArray(msg.plugins)
           ? msg.plugins.filter((n): n is string => typeof n === 'string' && !!n.trim().length)
@@ -893,16 +895,16 @@ function resendFilesState(): void {
 }
 
 /**
- * 2026-09-08 流式字符通道：引擎流式 delta（thinking/text，REPL onUpdateLength 单路累积）经
- * 100ms 合帧 → {type:'stream-text', text} → 网关 SSE 群发 → web 状态行后流式预览。text 为
- * 全文快照（无状态，丢失/乱序无害，尾部截断显示）；空串 = 块边界/消息落盘/打断 → web 清除
+ * 2026-09-08 流式字符通道：公开正文 delta（REPL onStreamingText）经
+ * 100ms 合帧 → {type:'stream-text', public:true, text} → 网关 SSE 群发 → web 状态行后流式预览。text 为
+ * 当前块尾部快照（网关保留最后 200 个字符）；空串 = 块边界/消息落盘/打断 → web 清除
  * 暂态（权威 delta 随后接管）。sid 由 /clients 连接 query 提供（turn-beat 同款）；非关键路径，
  * 失败全静默。
  */
 export function notifyStreamText(text: string): void {
   if (ws && ws.readyState === WebSocket.OPEN) {
     try {
-      ws.send(JSON.stringify({ type: 'stream-text', text }))
+      ws.send(JSON.stringify({ type: 'stream-text', public: true, text }))
     } catch {
       /* 断开忽略 */
     }

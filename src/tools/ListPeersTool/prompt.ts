@@ -10,7 +10,7 @@ export const LIST_PEERS_DESCRIPTION =
 export function getListPeersPrompt(): string {
   return `List peer sessions and return their sids for \`SendMessage\`.
 
-Discovery follows the available transport: with the local gateway connected it reads the gateway session directory; otherwise it scans this root's transcripts (\`.claude/projects\`) plus the live session registry (\`.claude/sessions\`). On Linux/macOS the registry's messaging socket path is the peer address.
+Discovery follows the available transport: with the local gateway connected it reads the gateway session directory; otherwise it scans this root's transcripts (\`.claude/projects\`) plus the live session registry (\`.claude/runtime/sessions\`). On Linux/macOS the registry's messaging socket path is the peer address.
 
 \`query\` is an optional title keyword (case-insensitive substring), not a sentence. Up to 10 most recently updated peers are returned, excluding this session. The receipt lists sid, title, update time and state; send with \`SendMessage({"to": "<sid>", "message": "..."})\`. Cross-session messages are plain text only. Read-only; it performs no external action.`
 }

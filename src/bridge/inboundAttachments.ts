@@ -3,7 +3,7 @@
  *
  * Web composer uploads via cookie-authed /api/{org}/upload, sends file_uuid
  * alongside the message. Here we fetch each via GET /api/oauth/files/{uuid}/content
- * (oauth-authed, same store), write to ~/.claude/uploads/{sessionId}/, and
+ * (oauth-authed, same store), write to <project>/.claude/file-ache/{sessionId}/, and
  * return @path refs to prepend. Claude's Read tool takes it from there.
  *
  * Best-effort: any failure (no token, network, non-2xx, disk) logs debug and
@@ -13,13 +13,12 @@
 import type { ContentBlockParam } from '@anthropic-ai/sdk/resources/messages.mjs'
 import axios from 'axios'
 import { randomUUID } from 'crypto'
-import { mkdir, writeFile } from 'fs/promises'
+import { mkdir } from 'fs/promises'
 import { basename, join } from 'path'
 import { z } from 'zod/v4'
-import { getSessionId } from '../bootstrap/state.js'
 import { logForDebugging } from '../utils/debug.js'
 import { lazySchema } from '../utils/lazySchema.js'
-import { getProjectRuntimeDir } from '../utils/projectConfig.js'
+import { getSessionFileCacheDir, publishFile } from '../utils/fileCache.js'
 import { getBridgeAccessToken, getBridgeBaseUrl } from './bridgeConfig.js'
 
 const DOWNLOAD_TIMEOUT_MS = 30_000
@@ -55,10 +54,6 @@ export function extractInboundAttachments(msg: unknown): InboundAttachment[] {
 function sanitizeFileName(name: string): string {
   const base = basename(name).replace(/[^a-zA-Z0-9._-]/g, '_')
   return base || 'attachment'
-}
-
-function uploadsDir(): string {
-  return join(getProjectRuntimeDir('uploads'), getSessionId())
 }
 
 /**
@@ -101,12 +96,12 @@ async function resolveOne(att: InboundAttachment): Promise<string | undefined> {
   const prefix = (
     att.file_uuid.slice(0, 8) || randomUUID().slice(0, 8)
   ).replace(/[^a-zA-Z0-9_-]/g, '_')
-  const dir = uploadsDir()
+  const dir = getSessionFileCacheDir()
   const outPath = join(dir, `${prefix}-${safeName}`)
 
   try {
     await mkdir(dir, { recursive: true })
-    await writeFile(outPath, data)
+    await publishFile(outPath, data)
   } catch (e) {
     debug(`write ${outPath} failed: ${e}`)
     return undefined

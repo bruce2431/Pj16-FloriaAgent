@@ -6,7 +6,7 @@
  * 新增一家生图供应商 = 实现 ImageGenerationAdapter + registerImageAdapter()，
  * 公共层（选型 / 下载 / 解码 / 落盘 / `![](文件名)` 回填 / 错误 / 审计）不再改。
  *
- * 展示链（落盘 `.claude/images/` + `![](文件名)` + `/gateway/file` + CLI/web 渲染）
+ * 展示链（落盘 `_assets/` + `![](文件名)` + `/gateway/file` + CLI/web 渲染）
  * 与厂商无关，天然复用。
  */
 

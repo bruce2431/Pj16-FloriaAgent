@@ -32,7 +32,7 @@ export const MAX_TASK_OUTPUT_BYTES_DISPLAY = '5GB'
 
 /**
  * Get the task output directory for this session.
- * Lives in the project runtime dir (<projectRoot>/.claude/tasks/<sessionId>/)
+ * Lives in the project runtime dir (<projectRoot>/.claude/runtime/logs/tasks/<sessionId>/)
  * so output files stay inside the project workspace instead of the OS temp
  * dir; reads are auto-allowed by checkReadableInternalPath's tasks-dir rule.
  *
@@ -51,7 +51,7 @@ export const MAX_TASK_OUTPUT_BYTES_DISPLAY = '5GB'
 let _taskOutputDir: string | undefined
 export function getTaskOutputDir(): string {
   if (_taskOutputDir === undefined) {
-    _taskOutputDir = join(getProjectRuntimeDir('tasks'), getSessionId())
+    _taskOutputDir = join(getProjectRuntimeDir('runtime/logs/tasks'), getSessionId())
   }
   return _taskOutputDir
 }

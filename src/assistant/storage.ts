@@ -1,5 +1,6 @@
 import { existsSync, mkdirSync, readFileSync, writeFileSync } from 'fs'
 import { join } from 'path'
+import { getProjectRoot } from '../bootstrap/state.js'
 import { getClaudeConfigHomeDir } from '../utils/envUtils.js'
 import { validateUuid } from '../utils/uuid.js'
 
@@ -53,6 +54,7 @@ export function sessionInScope(sid: string): boolean {
 }
 
 export function getHistoryPath(): string {
-  const config = getClaudeConfigHomeDir()
-  return join(storage ? join(config, 'kairos') : config, 'history.jsonl')
+  return storage
+    ? join(getClaudeConfigHomeDir(), 'kairos', 'history.jsonl')
+    : join(getProjectRoot(), '.claude', 'history.jsonl')
 }

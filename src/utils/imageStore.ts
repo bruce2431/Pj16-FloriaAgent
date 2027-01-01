@@ -1,9 +1,9 @@
 import { join } from 'path'
-import { mkdir, open } from 'fs/promises'
+import { mkdir } from 'fs/promises'
 import { getSessionId } from '../bootstrap/state.js'
 import type { PastedContent } from './config.js'
 import { logForDebugging } from './debug.js'
-import { getSessionFileCacheDir } from './fileCache.js'
+import { getSessionFileCacheDir, publishFile } from './fileCache.js'
 
 const MAX_STORED_IMAGE_PATHS = 200
 
@@ -12,7 +12,7 @@ const storedImagePaths = new Map<number, string>()
 
 /**
  * Get the image store directory for the current session.
- * 2026-10-24：image-cache 升级为 file-cache——粘贴图片与上传附件共用同一会话目录
+ * 2026-10-24：image-cache 升级为 file-ache——粘贴图片与上传附件共用同一会话目录
  * （图片 = <id>.<ext>，附件 = 原名+时间戳），读写/清理只有一套规则。
  */
 function getImageStoreDir(): string {
@@ -31,7 +31,7 @@ async function ensureImageStoreDir(): Promise<void> {
  * Get the file path for an image by ID.
  */
 function getImagePath(imageId: number, mediaType: string): string {
-  const extension = mediaType.split('/')[1] || 'png'
+  const extension = /^image\/(png|jpe?g|gif|webp|avif)$/i.exec(mediaType)?.[1]?.toLowerCase() || 'png'
   return join(getImageStoreDir(), `${imageId}.${extension}`)
 }
 
@@ -61,13 +61,7 @@ export async function storeImage(
   try {
     await ensureImageStoreDir()
     const imagePath = getImagePath(content.id, content.mediaType || 'image/png')
-    const fh = await open(imagePath, 'w', 0o600)
-    try {
-      await fh.writeFile(content.content, { encoding: 'base64' })
-      await fh.datasync()
-    } finally {
-      await fh.close()
-    }
+    await publishFile(imagePath, Buffer.from(content.content, 'base64'))
     evictOldestIfAtCap()
     storedImagePaths.set(content.id, imagePath)
     logForDebugging(`Stored image ${content.id} to ${imagePath}`)

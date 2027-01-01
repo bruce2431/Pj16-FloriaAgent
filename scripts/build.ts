@@ -8,7 +8,7 @@ const pkg = await Bun.file(new URL('../package.json', import.meta.url)).json() a
 }
 
 // 子脚本一律用「当前正在跑的 bun」启动，而非 PATH 里的 `bun`——本机 bun 是便携副本
-// （F:\@WrokSpace\.tools\bun\bun.exe），不在 PATH；裸名会 ENOENT 打断构建。
+// （<便携根>\.tools\bun\bun.exe），不在 PATH；裸名会 ENOENT 打断构建。
 const BUN_BIN = process.execPath
 
 const args = process.argv.slice(2)
@@ -90,7 +90,6 @@ function getVersionChangelog(): string {
 // 无需再显式 --feature=PRIVATE_GATEWAY（build:dev:gateway 显式传入仍按显式代号命名产物）
 // 2026-09-15 用户定案：SESSION_LINK（会话间协作 session_send）进默认特性——工具未暴露任何会话时
 // 完全惰性（isEnabled 恒真但 checkPermissions 无授权目标即拒），进默认收益 = 免专用 flag 构建即可实测。
-// NEURON_RAG（神经元内置检索/记忆）默认关：需显式 --feature=NEURON_RAG 才注册 recall/remember 等工具与名册段。
 // 2026-10-11 用户定案：CARD_API（卡片公开 API 的 agent 侧工具 CardCall）进默认特性——门控点 =
 // tools.ts 登记 + CardCallTool.isEnabled()（feature('CARD_API')）；无浏览器在场时 list 返回空、call 明确报错。
 // VOICE_MODE（/voice 等语音 UI）默认关：voice_stream 后端随 OAuth 移除已不可用，flag 仅剩 UI/按键编排，
@@ -289,7 +288,8 @@ const defines = {
   ),
 } as const
 
-// SubPj2 owns the service and frontend. The standard package embeds its release binary.
+// Refresh the embedded frontend before Cargo checks include_bytes!("../../assets.bin").
+// An explicit payload is a prebuilt gateway supplied by the caller.
 // --gateway-sidecar co-builds a separate signed-by-digest payload for local comparison.
 const sidecarMode = args.includes('--gateway-sidecar')
 const single = args.includes('--single-exe')
@@ -302,13 +302,19 @@ async function embedTool(name: string, file: string) {
   return 'import ' + name + ' from ' + JSON.stringify(file.replaceAll('\\', '/')) +
     ' with { type: "file" };export { ' + name + ' };export const ' + name + 'Hash = ' + JSON.stringify(hash) + ';'
 }
-const tools = await embedTool('moli', resolve(process.env.FLORIA_MOLI_PAYLOAD || join(PORTABLE_ROOT, '.tools/moli/moli.exe'))) +
-  await embedTool('claw', resolve(process.env.FLORIA_CLAW_PAYLOAD || join(PROJECT_ROOT, '.tool/build/cli/release/claw.exe')))
+const tools = await embedTool('moli', resolve(process.env.FLORIA_MOLI_PAYLOAD || join(PORTABLE_ROOT, '.tools/moli/moli.exe')))
 const release = join(PROJECT_ROOT, '.tool/build/gateway/release/floria-gateway.exe')
 const source = process.env.FLORIA_GATEWAY_PAYLOAD
 const gatewayPath = source && !sidecarMode ? resolve(source) : release
-if (sidecarMode || !existsSync(gatewayPath)) {
-  if (source && !sidecarMode) throw new Error('Missing FLORIA_GATEWAY_PAYLOAD')
+if (source && !sidecarMode) {
+  if (!existsSync(gatewayPath)) throw new Error('Missing FLORIA_GATEWAY_PAYLOAD')
+} else {
+  const frontend = Bun.spawnSync({
+    cmd: [BUN_BIN, 'run', 'build'],
+    cwd: join(PROJECT_ROOT, 'SubPj2-WebConsole/frontend'),
+    stdout: 'inherit', stderr: 'inherit',
+  })
+  if (frontend.exitCode !== 0) throw new Error('SubPj2 frontend build failed')
   const result = Bun.spawnSync({
     cmd: ['cargo', 'build', '--release', '--locked', '--offline', '--manifest-path',
       join(PROJECT_ROOT,'SubPj2-WebConsole/WebInRust/Cargo.toml'), '--target-dir', join(PROJECT_ROOT,'.tool/build/gateway')],
@@ -449,7 +455,7 @@ if (dev && !compile && existsSync(builtPath)) {
   const newName = builtPath.replace(/\\/g, '/').split('/').pop()!
   if (holder && holder !== newName) {
     const nextRoot = PROJECT_ROOT
-    const restart = join(nextRoot, '.claude', 'neturon', 'neurons', 'Neuron-Pj16', 'l3.raw', 'files', '20261006192000-restart-gateway.ts')
+    const restart = join(import.meta.dir, 'restart-gateway.ts')
     if (existsSync(restart)) {
       console.log(`[build] 8124 由 ${holder} 持有 → 重启网关为 ${newName}`)
       const r = Bun.spawnSync({

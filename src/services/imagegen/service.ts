@@ -5,7 +5,7 @@
  * 合成 Anthropic 响应（JSON / 伪造 SSE）→ 错误映射 → 审计日志。
  * **零厂商分支**：厂商差异全在 adapters/*.ts（本文件 import 它们仅为触发自注册）。
  *
- * 展示链（`.claude/images/` + `![](文件名)` + `/gateway/file` + CLI/web 渲染）
+ * 展示链（`_assets/` + `![](文件名)` + `/gateway/file` + CLI/web 渲染）
  * 与厂商无关，天然复用、零改动。
  */
 
@@ -326,7 +326,7 @@ export interface ImageGenRunContext {
   /** 发请求手段（探针注入假实现；缺省 globalThis.fetch）。 */
   fetchImpl?: typeof globalThis.fetch
   signal?: AbortSignal
-  /** 落盘目录覆盖（探针）；缺省 `.claude/images/`。 */
+  /** 落盘目录覆盖（探针）；缺省 `_assets/`。 */
   dir?: string
   /** 会话 id——多轮改图上下文（最近生成图）按它存取；缺省 = 不启用上下文回注。 */
   sessionId?: string
