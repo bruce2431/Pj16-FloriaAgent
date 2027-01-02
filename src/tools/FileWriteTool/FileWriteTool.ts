@@ -1,4 +1,5 @@
-import { dirname, sep } from 'path'
+import { prepareAgentFile } from '../../utils/agentFile.js'
+import { sep } from 'path'
 import { logEvent } from 'src/services/analytics/index.js'
 import { z } from 'zod/v4'
 import { getFeatureValue_CACHED_MAY_BE_STALE } from '../../services/analytics/growthbook.js'
@@ -23,10 +24,9 @@ import {
 } from '../../utils/diff.js'
 import { isEnvTruthy } from '../../utils/envUtils.js'
 import { isENOENT } from '../../utils/errors.js'
-import { getFileModificationTime, writeTextContent } from '../../utils/file.js'
+import { getFileModificationTime } from '../../utils/file.js'
 import {
   findFileModifier,
-  recordFileModifier,
 } from '../../utils/fileModifierRegistry.js'
 import {
   fileHistoryEnabled,
@@ -78,6 +78,9 @@ const inputSchema = lazySchema(() =>
         'The absolute path to the file to write (must be absolute, not relative)',
       ),
     content: z.string().describe('The content to write to the file'),
+    restore_version: z.number().int().positive().optional().describe(
+      'Restore a previous version of this file from the current session. Read it first and set content to an empty string. Omit for ordinary writes.',
+    ),
   }),
 )
 type InputSchema = ReturnType<typeof inputSchema>
@@ -174,7 +177,10 @@ export const FileWriteTool = buildTool({
     // shown — phantom. Under-count: tool_use already indexes file_path.
     return ''
   },
-  async validateInput({ file_path, content }, toolUseContext: ToolUseContext) {
+  async validateInput({ file_path, content, restore_version }, toolUseContext: ToolUseContext) {
+    if (restore_version !== undefined && content !== '') {
+      return { result: false, message: 'Use empty content when restoring a version.', errorCode: 3 }
+    }
     const fullFilePath = expandPath(file_path)
 
     // Reject writes to team memory files that contain secrets
@@ -233,13 +239,18 @@ export const FileWriteTool = buildTool({
     return { result: true }
   },
   async call(
-    { file_path, content },
-    { readFileState, updateFileHistoryState, dynamicSkillDirTriggers },
+    { file_path, content: provided, restore_version },
+    { readFileState, updateFileHistoryState, dynamicSkillDirTriggers, fileInvocation },
     _,
     parentMessage,
   ) {
     const fullFilePath = expandPath(file_path)
-    const dir = dirname(fullFilePath)
+    const commit = prepareAgentFile(fullFilePath, fileInvocation)
+    const restore = fileInvocation?.restore
+    if (restore?.version !== restore_version || (restore && provided !== '')) {
+      throw new Error('History request changed during approval')
+    }
+    const content = restore?.content ?? provided
 
     // Discover skills from this file's path (fire-and-forget, non-blocking)
     const cwd = getCwd()
@@ -258,22 +269,6 @@ export const FileWriteTool = buildTool({
 
     await diagnosticTracker.beforeFileEdited(fullFilePath)
 
-    // Ensure parent directory exists before the atomic read-modify-write section.
-    // Must stay OUTSIDE the critical section below (a yield between the staleness
-    // check and writeTextContent lets concurrent edits interleave), and BEFORE the
-    // write (lazy-mkdir-on-ENOENT would fire a spurious tengu_atomic_write_error
-    // inside writeFileSyncAndFlush_DEPRECATED before ENOENT propagates back).
-    await getFsImplementation().mkdir(dir)
-    if (fileHistoryEnabled()) {
-      // Backup captures pre-edit content — safe to call before the staleness
-      // check (idempotent v1 backup keyed on content hash; if staleness fails
-      // later we just have an unused backup, not corrupt state).
-      await fileHistoryTrackEdit(
-        updateFileHistoryState,
-        fullFilePath,
-        parentMessage.uuid,
-      )
-    }
 
     // Load current state and confirm no changes since last read.
     // Please avoid async operations between here and writing to disk to preserve atomicity.
@@ -297,6 +292,7 @@ export const FileWriteTool = buildTool({
       }
       // 行尾/BOM/末尾换行差异不算并发修改；只有内容真变了才走合并。
       if (!readSnapshotMatchesDisk(lastRead.content, meta.content)) {
+        if (restore) throw new Error(FILE_UNEXPECTEDLY_MODIFIED_ERROR)
         const modifier = findFileModifier(fullFilePath, lastRead.timestamp)
         if (!isCompleteReadSnapshot(lastRead)) {
           throw new Error(
@@ -342,7 +338,10 @@ export const FileWriteTool = buildTool({
     // the old file's line endings (or sampled the repo via ripgrep for new
     // files), which silently corrupted e.g. bash scripts with \r on Linux when
     // overwriting a CRLF file or when binaries in cwd poisoned the repo sample.
-    writeTextContent(fullFilePath, finalContent, enc, 'LF')
+    const backup = commit('Write', finalContent, enc, 'LF')
+    if (backup && fileHistoryEnabled()) {
+      await fileHistoryTrackEdit(updateFileHistoryState, fullFilePath, parentMessage.uuid, backup)
+    }
 
     // Notify LSP servers about file modification (didChange) and save (didSave)
     const lspManager = getLspServerManager()
@@ -376,7 +375,6 @@ export const FileWriteTool = buildTool({
       limit: undefined,
       source: 'tool-write',
     })
-    recordFileModifier(fullFilePath)
 
     // Log when writing to CLAUDE.md
     if (fullFilePath.endsWith(`${sep}CLAUDE.md`)) {

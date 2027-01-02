@@ -1,16 +1,14 @@
-import { createHash, type UUID } from 'crypto'
+import type { UUID } from 'crypto'
+import { restoreAgentFile, snapshotAgentFile } from './agentFile.js'
 import { diffLines } from 'diff'
-import type { Stats } from 'fs'
+import { constants, type Stats } from 'fs'
 import {
-  chmod,
   copyFile,
-  link,
   mkdir,
   readFile,
   stat,
-  unlink,
 } from 'fs/promises'
-import { dirname, isAbsolute, join, relative } from 'path'
+import { isAbsolute, join, relative } from 'path'
 import {
   getIsNonInteractiveSession,
   getOriginalCwd,
@@ -90,6 +88,7 @@ export async function fileHistoryTrackEdit(
   ) => void,
   filePath: string,
   messageId: UUID,
+  committedBackup?: FileHistoryBackup,
 ): Promise<void> {
   if (!fileHistoryEnabled()) {
     return
@@ -121,7 +120,7 @@ export async function fileHistoryTrackEdit(
   // Phase 2: async backup.
   let backup: FileHistoryBackup
   try {
-    backup = await createBackup(filePath, 1)
+    backup = committedBackup ?? await createBackup(filePath, 1)
   } catch (error) {
     logError(error)
     logEvent('tengu_file_history_track_edit_failed', {})
@@ -532,61 +531,31 @@ export async function fileHistoryHasAnyChanges(
 }
 
 /**
- * Applies the given file snapshot state to the tracked files (writes/deletes
- * on disk), returning the list of changed file paths. Async IO only.
+ * Restore text only through the same versioned tool as an edit. There is
+ * no Delete capability. Reject rewinds requiring deletion before any writes.
  */
 async function applySnapshot(
   state: FileHistoryState,
   targetSnapshot: FileHistorySnapshot,
 ): Promise<string[]> {
-  const filesChanged: string[] = []
+  const pending: Array<{ filePath: string, backupFileName: string }> = []
   for (const trackingPath of state.trackedFiles) {
-    try {
-      const filePath = maybeExpandFilePath(trackingPath)
-      const targetBackup = targetSnapshot.trackedFileBackups[trackingPath]
-
-      const backupFileName: BackupFileName | undefined = targetBackup
-        ? targetBackup.backupFileName
-        : getBackupFileNameFirstVersion(trackingPath, state)
-
-      if (backupFileName === undefined) {
-        // Error resolving the backup, so don't touch the file
-        logError(
-          new Error('FileHistory: Error finding the backup file to apply'),
-        )
-        logEvent('tengu_file_history_rewind_restore_file_failed', {
-          dryRun: false,
-        })
-        continue
-      }
-
-      if (backupFileName === null) {
-        // File did not exist at the target version; delete it if present.
-        try {
-          await unlink(filePath)
-          logForDebugging(`FileHistory: [Rewind] Deleted ${filePath}`)
-          filesChanged.push(filePath)
-        } catch (e: unknown) {
-          if (!isENOENT(e)) throw e
-          // Already absent; nothing to do.
-        }
-        continue
-      }
-
-      // File should exist at a specific version. Restore only if it differs.
-      if (await checkOriginFileChanged(filePath, backupFileName)) {
-        await restoreBackup(filePath, backupFileName)
-        logForDebugging(
-          `FileHistory: [Rewind] Restored ${filePath} from ${backupFileName}`,
-        )
-        filesChanged.push(filePath)
-      }
-    } catch (error) {
-      logError(error)
-      logEvent('tengu_file_history_rewind_restore_file_failed', {
-        dryRun: false,
-      })
+    const filePath = maybeExpandFilePath(trackingPath)
+    const targetBackup = targetSnapshot.trackedFileBackups[trackingPath]
+    const name = targetBackup
+      ? targetBackup.backupFileName
+      : getBackupFileNameFirstVersion(trackingPath, state)
+    if (name === undefined) throw new Error('Missing file history snapshot')
+    if (name === null) {
+      if (await pathExists(filePath)) throw new Error('This rewind requires file deletion. Your files have been preserved.')
+      continue
     }
+    if (await checkOriginFileChanged(filePath, name)) pending.push({ filePath, backupFileName: name })
+  }
+  const filesChanged: string[] = []
+  for (const { filePath, backupFileName } of pending) {
+    await restoreBackup(filePath, backupFileName)
+    filesChanged.push(filePath)
   }
   return filesChanged
 }
@@ -723,13 +692,6 @@ async function computeDiffStatsForFile(
   }
 }
 
-function getBackupFileName(filePath: string, version: number): string {
-  const fileNameHash = createHash('sha256')
-    .update(filePath)
-    .digest('hex')
-    .slice(0, 16)
-  return `${fileNameHash}@v${version}`
-}
 
 function resolveBackupPath(backupFileName: string, sessionId?: string): string {
   return join(
@@ -752,87 +714,28 @@ async function createBackup(
     return { backupFileName: null, version, backupTime: new Date() }
   }
 
-  const backupFileName = getBackupFileName(filePath, version)
-  const backupPath = resolveBackupPath(backupFileName)
-
-  // Stat first: if the source is missing, record a null backup and skip the
-  // copy. Separates "source missing" from "backup dir missing" cleanly —
-  // sharing a catch for both meant a file deleted between copyFile-success
-  // and stat would leave an orphaned backup with a null state record.
-  let srcStats: Stats
   try {
-    srcStats = await stat(filePath)
-  } catch (e: unknown) {
-    if (isENOENT(e)) {
+    const backup = snapshotAgentFile(filePath, version)
+    return { ...backup, backupTime: new Date() }
+  } catch (err) {
+    if (!await pathExists(filePath)) {
       return { backupFileName: null, version, backupTime: new Date() }
     }
-    throw e
-  }
-
-  // copyFile preserves content and avoids reading the whole file into the JS
-  // heap (which the previous readFileSync+writeFileSync pipeline did, OOMing
-  // on large tracked files). Lazy mkdir: 99% of calls hit the fast path
-  // (directory already exists); on ENOENT, mkdir then retry.
-  try {
-    await copyFile(filePath, backupPath)
-  } catch (e: unknown) {
-    if (!isENOENT(e)) throw e
-    await mkdir(dirname(backupPath), { recursive: true })
-    await copyFile(filePath, backupPath)
-  }
-
-  // Preserve file permissions on the backup.
-  await chmod(backupPath, srcStats.mode)
-
-  logEvent('tengu_file_history_backup_file_created', {
-    version: version,
-    fileSize: srcStats.size,
-  })
-
-  return {
-    backupFileName,
-    version,
-    backupTime: new Date(),
+    throw err
   }
 }
 
 /**
- * Restores a file from its backup path with proper directory creation and permissions.
- * Lazy mkdir: tries copyFile first, creates the directory on ENOENT.
+ * The native adapter resolves the version from the current path and session.
  */
 async function restoreBackup(
   filePath: string,
   backupFileName: string,
 ): Promise<void> {
-  const backupPath = resolveBackupPath(backupFileName)
-
-  // Stat first: if the backup is missing, log and bail before attempting
-  // the copy. Separates "backup missing" from "destination dir missing".
-  let backupStats: Stats
-  try {
-    backupStats = await stat(backupPath)
-  } catch (e: unknown) {
-    if (isENOENT(e)) {
-      logEvent('tengu_file_history_rewind_restore_file_failed', {})
-      logError(
-        new Error(`FileHistory: [Rewind] Backup file not found: ${backupPath}`),
-      )
-      return
-    }
-    throw e
+  if (!/^[0-9a-f]{16}@v[1-9][0-9]*$/.test(backupFileName)) {
+    throw new Error('Invalid file history version')
   }
-
-  // Lazy mkdir: 99% of calls hit the fast path (destination dir exists).
-  try {
-    await copyFile(backupPath, filePath)
-  } catch (e: unknown) {
-    if (!isENOENT(e)) throw e
-    await mkdir(dirname(filePath), { recursive: true })
-    await copyFile(backupPath, filePath)
-  }
-
-  // Restore the file permissions
-  await chmod(filePath, backupStats.mode)
+  restoreAgentFile(filePath, Number(backupFileName.split('@v')[1]))
 }
 
 /**
@@ -971,37 +874,13 @@ export async function copyFileHistoryForResume(log: LogOption): Promise<void> {
             const newBackupPath = join(newBackupDir, backupFileName)
 
             try {
-              await link(oldBackupPath, newBackupPath)
+              await copyFile(oldBackupPath, newBackupPath, constants.COPYFILE_EXCL)
             } catch (e: unknown) {
-              const code = getErrnoCode(e)
-              if (code === 'EEXIST') {
-                // Already migrated, skip
-                return
+              if (getErrnoCode(e) === 'EEXIST') {
+                const [source, dest] = await Promise.all([readFile(oldBackupPath), readFile(newBackupPath)])
+                if (source.equals(dest)) return
               }
-              if (code === 'ENOENT') {
-                logError(
-                  new Error(
-                    `FileHistory: Failed to copy backup ${backupFileName} on restore (backup file does not exist in ${previousSessionId})`,
-                  ),
-                )
-                throw e
-              }
-              logError(
-                new Error(
-                  `FileHistory: Error hard linking backup file from previous session`,
-                ),
-              )
-              // Fallback to copy if hard link fails
-              try {
-                await copyFile(oldBackupPath, newBackupPath)
-              } catch (copyErr) {
-                logError(
-                  new Error(
-                    `FileHistory: Error copying over backup from previous session`,
-                  ),
-                )
-                throw copyErr
-              }
+              throw e
             }
 
             logForDebugging(

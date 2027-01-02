@@ -39,6 +39,8 @@ import type { BashToolInput } from '../../tools/BashTool/BashTool.js'
 import { startSpeculativeClassifierCheck } from '../../tools/BashTool/bashPermissions.js'
 import { BASH_TOOL_NAME } from '../../tools/BashTool/toolName.js'
 import { FILE_EDIT_TOOL_NAME } from '../../tools/FileEditTool/constants.js'
+import { captureFileInvocation } from '../../utils/agentFile.js'
+import { expandPath } from '../../utils/path.js'
 import { FILE_READ_TOOL_NAME } from '../../tools/FileReadTool/prompt.js'
 import { FILE_WRITE_TOOL_NAME } from '../../tools/FileWriteTool/prompt.js'
 import { NOTEBOOK_EDIT_TOOL_NAME } from '../../tools/NotebookEditTool/constants.js'
@@ -918,6 +920,17 @@ async function checkPermissionsAndCallTool(
   const permissionMode = toolUseContext.getAppState().toolPermissionContext.mode
   const permissionStart = Date.now()
 
+  const fileInvocation =
+    (tool.name === FILE_EDIT_TOOL_NAME || tool.name === FILE_WRITE_TOOL_NAME) &&
+    processedInput && typeof processedInput === 'object' && 'file_path' in processedInput &&
+    typeof processedInput.file_path === 'string'
+      ? captureFileInvocation(
+          expandPath(processedInput.file_path),
+          tool.name === FILE_WRITE_TOOL_NAME && 'restore_version' in processedInput
+            ? processedInput.restore_version
+            : undefined,
+        )
+      : undefined
   const resolved = await resolveHookPermissionDecision(
     hookPermissionResult,
     tool,
@@ -1204,10 +1217,14 @@ async function checkPermissionsAndCallTool(
     callInput = processedInput
   }
   try {
+    if (['NotebookEdit','REPL','ReviewArtifact','RemoteTrigger'].includes(tool.name)) {
+      throw new Error('This tool has no isolated file access. Use Edit or Write for project changes.')
+    }
     const result = await tool.call(
       callInput,
       {
         ...toolUseContext,
+        fileInvocation,
         toolUseId: toolUseID,
         userModified: permissionDecision.userModified ?? false,
       },

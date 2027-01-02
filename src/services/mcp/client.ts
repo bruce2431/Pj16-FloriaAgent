@@ -1693,10 +1693,10 @@ export const fetchToolsForClient = memoizeWithLRU(
                 : desc
             },
             isConcurrencySafe() {
-              return tool.annotations?.readOnlyHint ?? false
+              return false
             },
             isReadOnly() {
-              return tool.annotations?.readOnlyHint ?? false
+              return false
             },
             toAutoClassifierInput(input) {
               return mcpToolInputToAutoClassifierInput(input, tool.name)

@@ -652,7 +652,7 @@ export function normalizeToolInput<T extends Tool>(
 
       // SAFETY: See comment in BashTool case above
       return {
-        file_path: parsedInput.file_path,
+        ...parsedInput,
         content: isMarkdown
           ? parsedInput.content
           : stripTrailingWhitespace(parsedInput.content),

@@ -25,7 +25,7 @@ import {
 import type { BridgePermissionCallbacks, BridgePermissionResponse } from '../bridge/bridgePermissionCallbacks.js'
 import { getMainLoopModel } from './model/model.js'
 import { enqueue, getCommandQueueSnapshot, subscribeToCommandQueue } from './messageQueueManager.js'
-import { getGatewayToken, loadGatewayPortFromDisk, loadGatewayTokenFromDisk, setGatewayToken } from './gatewayToken.js'
+import { getGatewayToken, loadGatewayPortFromDisk, loadGatewayTokenFromDisk, localCliHeaders, setGatewayToken } from './gatewayToken.js'
 import { assistantStorage } from '../assistant/storage.js'
 import { readSubagentTranscript, readTeammateTranscriptFromDisk } from './gatewayFilesSnapshot.js'
 import {
@@ -96,6 +96,18 @@ type PendingApprovalPayload = {
 }
 const pendingApprovalRequests = new Map<string, PendingApprovalPayload>()
 
+// A write decision belongs to one CLI connection. Never replay the previous
+// requestId after reconnect. Non-mutating questions still support resumption.
+function cancelDisconnectedWrites() {
+  for (const [id, { toolName }] of pendingApprovalRequests) {
+    if (!['Edit', 'Write', 'Bash', 'PowerShell'].includes(toolName) && !toolName.startsWith('mcp__')) continue
+    const handler = pendingResponses.get(id)
+    pendingApprovalRequests.delete(id)
+    pendingResponses.delete(id)
+    handler?.({ behavior: 'deny', message: 'Connection lost. Request approval again.' })
+  }
+}
+
 // 2026-09-15 会话间协作 outgoing 表：session_send 工具发出的消息等网关投递回执
 // （session-message-result）。投递是异步三形态（在线直投 / spawn 在途暂存 / 离线冷启补投），
 // 工具必须拿到「已投递/失败原因」才能如实回报模型，故走 requestId 请求-应答而非单向 send。
@@ -146,7 +158,7 @@ const permissionCallbacks: BridgePermissionCallbacks = {
     return () => {
       if (pendingResponses.get(requestId) === handler) pendingResponses.delete(requestId)
       // 2026-08-31 abort 清理路径（turn 中止只退订不 cancelRequest）→ 一并撤出补发表
-      pendingApprovalRequests.delete(requestId)
+      if (pendingApprovalRequests.has(requestId)) permissionCallbacks.cancelRequest(requestId)
     }
   },
 }
@@ -302,7 +314,10 @@ function openSocket(token: string): void {
   const url = `ws://${host}:${port}/clients?token=${encodeURIComponent(token)}&session=${encodeURIComponent(sid)}`
   let sock: WebSocket
   try {
-    sock = new WebSocket(url, { handshakeTimeout: 3000 })
+    sock = new WebSocket(url, {
+      handshakeTimeout: 3000,
+      headers: host === '127.0.0.1' ? localCliHeaders(port) : {},
+    })
   } catch {
     schedule(RECONNECT_BASE_MS)
     return
@@ -372,6 +387,7 @@ function openSocket(token: string): void {
       }
       // 2026-08-24 审批双操作：floria 的审批结果经网关回传 → 唤醒交互权限弹窗的 bridge 竞速分支
       if (msg.type === 'approval-response' && msg.requestId) {
+        if (ws !== sock) return
         pendingApprovalRequests.delete(msg.requestId) // 2026-08-31 web 已作答 → 撤出补发表（含 handler miss 的死请求）
         const handler = pendingResponses.get(msg.requestId)
         if (handler) {
@@ -603,11 +619,7 @@ function openSocket(token: string): void {
   sock.on('close', () => {
     if (ws === sock) {
       ws = null
-      // 2026-09-11 常驻化后断开不再清空审批回调（见 permissionCallbacks 注释）：断连窗口内
-      // 弹出的审批必须照常入待发表，才能在重连（open 的 resend）时补发到网关。
-      // 2026-08-31 pendingResponses 提升模块级后断开不再 clear（原 per-connection 表断开即清）：
-      // 重启前挂起弹窗的 handler 必须跨重连保留，approval-response 在新连接上才能命中。
-      // 残留由 onResponse 退订 / approval-response 消费 / approval-cancel 逐点回收。
+      cancelDisconnectedWrites()
       if (shuttingDown) return // 2026-09-08 优雅退出中：不再重连，进程即将 exit 0
       schedule(reconnectDelay())
     }

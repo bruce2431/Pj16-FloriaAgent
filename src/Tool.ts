@@ -156,6 +156,8 @@ export type CompactProgressEvent =
   | { type: 'compact_end' }
 
 export type ToolUseContext = {
+  /** Runtime-only base captured before permission prompts for Edit and Write. */
+  fileInvocation?: ReturnType<typeof import('./utils/agentFile.js').captureFileInvocation>
   options: {
     commands: Command[]
     debug: boolean

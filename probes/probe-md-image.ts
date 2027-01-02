@@ -1,18 +1,10 @@
-/**
- * 探针：AI 生成图 markdown 代号渲染（web 端）
- *
- * 验两件事：
- *  1) `core/markdown.js` 的 mdInline 图片分支——注入 resolver 跑**真身** mdInline，
- *     合法代号出 <img>、非法/无 resolver 保留原文、代号白名单拒路径穿越。
- *  2) `chat/messages.js` 的 resolver 注册接线（项目 label → /gateway/file）。
- *
- * 手法同 probe-quote-ref：按花括号配平剥出真身函数，new Function 注入桩跑，不碰 DOM。
- */
+// 直接运行消息与编辑器共用的 CM6 / Lezer 渲染函数。宿主接线另验。
+import { renderInlineMarkdown } from '../../SubPj4-CodeMirror6开发/src/kernel/inline-markdown.js'
 import { existsSync, readFileSync } from 'fs'
 import { resolve } from 'path'
 
 const ROOT = resolve(import.meta.dir, '..')
-const SRC = resolve(ROOT, 'src/gateway/web-src')
+const SRC = resolve(ROOT, '../SubPj2-WebConsole/frontend/src/web/client')
 
 let pass = 0
 let fail = 0
@@ -20,87 +12,36 @@ const ok = (m: string) => { pass++; console.log(`PASS  ${m}`) }
 const bad = (m: string) => { fail++; console.log(`FAIL  ${m}`) }
 const read = (p: string) => readFileSync(p, 'utf-8').replace(/\r\n/g, '\n')
 
-// 花括号配平剥函数（含 `const f = (...) => {` 形式）
-const fnSlice = (src: string, name: string) => {
-  let i = src.indexOf(`function ${name}(`)
-  if (i < 0) i = src.indexOf(`const ${name} = (`)
-  if (i < 0) return ''
-  let d = 0
-  for (let k = src.indexOf('{', i); k >= 0 && k < src.length; k++) {
-    if (src[k] === '{') d++
-    else if (src[k] === '}') { d--; if (d === 0) return src.slice(i, k + 1) }
-  }
-  return ''
-}
+const md = read(resolve(SRC, 'core/markdown.js'))
+const msg = read(resolve(SRC, 'chat/messages.js'))
+const kernel = read(resolve(ROOT, '../SubPj4-CodeMirror6开发/src/kernel/inline-markdown.js'))
 
-const MD = resolve(SRC, 'core/markdown.js')
-const MSG = resolve(SRC, 'chat/messages.js')
-const md = existsSync(MD) ? read(MD) : ''
-const msg = existsSync(MSG) ? read(MSG) : ''
-
-// ---------- 1. 源码结构 ----------
-if (/const MD_IMG_CODE = \/\^/.test(md)) ok('markdown.js 定义 MD_IMG_CODE 白名单')
-else bad('markdown.js 缺 MD_IMG_CODE')
-
-if (/setImageSrcResolver/.test(md) && /setImageSrcResolver,/.test(md)) ok('markdown.js 导出 setImageSrcResolver')
-else bad('markdown.js 未导出 setImageSrcResolver')
-
-const imgIdx = md.indexOf('!\\[') // 图片分支
-const branchImg = md.indexOf('/!\\[([^\\]]*)\\]\\(([^)\\s]+)\\)/')
-const linkIdx = md.indexOf('/\\[([^\\]]+)\\]\\(([^)\\s]+)\\)/')
-if (branchImg >= 0 && linkIdx >= 0 && branchImg < linkIdx) ok('图片分支排在链接替换之前（否则被拆成 ! + <a>）')
-else bad(`图片分支缺失或未排在链接替换之前（img=${branchImg} link=${linkIdx}）`)
-
-// 入口链 = esc(extractMath(String(src)))：公式抽取须先于 esc（LaTeX 的 < & 原样交 KaTeX），
-// 整体 esc 仍是最后一道（引号不破出属性）。2026-10-06 抽公式前置于 esc，本断言随链更新。
-if (/esc\(extractMath\(String\(src\)\)\)/.test(md)) ok('mdHtml 入口 = esc(extractMath(...))（抽公式先于整体 esc，引号不破出属性）')
-else bad('mdHtml 入口链非 esc(extractMath(String(src)))')
-
-// mdImgResolver 模块级变量
-if (/let mdImgResolver = null/.test(md)) ok('mdImgResolver 模块级单例（默认 null）')
-else bad('mdImgResolver 缺失')
-
-// ---------- 2. 跑真身 mdInline ----------
-const MDIMG = /const MD_IMG_CODE = (\/.*\/)/.exec(md)
-const MD_IMG_CODE = MDIMG ? (new Function(`return ${MDIMG[1]}`)() as RegExp) : null
-if (MD_IMG_CODE) ok(`MD_IMG_CODE 取真身：${MD_IMG_CODE.source}`)
-else bad('无法抽取 MD_IMG_CODE')
-
-const inlineSrc = fnSlice(md, 'mdInline')
-if (!inlineSrc) bad('无法剥出 mdInline')
-
-const MDLINK = /const MD_LINK_OK = (\(u\) => .*)$/m.exec(md)
-const MD_LINK_OK = MDLINK ? (new Function(`return ${MDLINK[1]}`)() as (u: string) => boolean) : (() => false)
-if (MDLINK) ok('MD_LINK_OK 取真身（链接分支依赖）')
-else bad('无法抽取 MD_LINK_OK')
+if (/const imageCode = \/\^/.test(kernel)) ok('CM6 内核定义 imageCode 白名单')
+else bad('CM6 缺 imageCode')
+if (/setImageSrcResolver,/.test(md) && /imageSrc: mdImgResolver/.test(md)) ok('宿主注册并传递同一 resolver')
+else bad('宿主图片 resolver 未接线')
+if (/let mdImgResolver = null/.test(md)) ok('未注册默认无解析器')
+else bad('未注册解析器的默认值有误')
+if (/esc\(extractMath\(rawText\)\)/.test(md)) ok('mdHtml 对 rawText 先抽公式后转义')
+else bad('mdHtml 未先抽公式再转义')
+if (/window\.FloriaCM6\.renderInlineMarkdown\(unesc\(s\)/.test(md)) ok('mdInline 委托共用内核')
+else bad('mdInline 未调用共用内核')
 
 const esc = (s: unknown) =>
   String(s ?? '').replace(/[&<>"']/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c] as string))
+const makeInline = (resolver: ((code: string) => string | null) | null) =>
+  (s: string) => renderInlineMarkdown(s, { esc, imageSrc: resolver, fileIcon: () => '', refChipHtml: () => '', linkOk: (u: string) => /^https?:\/\//.test(u), attachmentSrc: null })
 
-const NEVER = /(?!)/g // 永不匹配（本探针只验图片分支，令牌替换置桩）
-const noopChip = () => ''
-
-type Inline = (s: string) => string
-const makeInline = (resolver: ((code: string) => string | null) | null): Inline => {
-  if (!inlineSrc || !MD_IMG_CODE) return (s: string) => s
-  const body = inlineSrc.replace(/^const mdInline = \(s\) =>/, 'function mdInline(s)')
-  // restoreMath 是 mdInline 收尾调用的公式还原（mathStore 为空即恒等）——本探针只验图片分支，
-  // 注入恒等桩（公式链由 probe-math-render 单测，此处不做）。
-  return new Function(
-    'esc', 'MENTION_PLUGIN_RE', 'MENTION_SESSION_RE', 'MENTION_PATH_RE',
-    'QUOTE_REF_RE', 'QUOTE_REPLY_RE', 'QUOTE_PDF_RE',
-    'mentionChipHtml', 'quoteRefChipHtml', 'quoteReplyChipHtml', 'quotePdfChipHtml',
-    'MD_IMG_CODE', 'mdImgResolver', 'MD_LINK_OK', 'restoreMath',
-    `${body}\nreturn mdInline`,
-  )(
-    esc, NEVER, NEVER, NEVER, NEVER, NEVER, NEVER,
-    noopChip, noopChip, noopChip, noopChip,
-    MD_IMG_CODE, resolver, MD_LINK_OK, (s: string) => s,
-  ) as Inline
-}
+const requested: string[] = []
+const check = makeInline(code => { requested.push(code); return '/asset/' + code })
+const both = check('![图片](yes.png) [链接](https://example.com) ![](../no.png)')
+if (/<img [^>]+>.*<a href=/.test(both) && !both.includes('!<a')) ok('Image 与 Link 节点独立解析')
+else bad('图片与链接未区分')
+if (requested.join() === 'yes.png') ok('只有合法代号能调用 resolver')
+else bad('白名单未在解析器前生效')
 
 const GATEWAY_RESOLVER = (code: string) =>
-  `/gateway/file?label=Floria&path=${encodeURIComponent('.claude/images/' + code)}`
+  `/gateway/file?label=Floria&path=${encodeURIComponent('_assets/' + code)}`
 
 try {
   const run = makeInline(GATEWAY_RESOLVER)
@@ -178,14 +119,14 @@ else bad('resolver 未按 projectLabel 取 label')
 if (/\/gateway\/file\?label=/.test(msg)) ok('resolver 拼 /gateway/file 取图 URL')
 else bad('resolver 未拼 /gateway/file')
 
-if (/\.claude\/images\//.test(msg)) ok('resolver 路径 = .claude/images/<代号>')
-else bad('resolver 路径不含 .claude/images/')
+if (msg.includes('_assets/')) ok('resolver 使用项目 _assets/')
+else bad('resolver 未使用项目 _assets/')
 
 // ---------- 4. 权限豁免 ----------
 const FS = resolve(ROOT, 'src/utils/permissions/filesystem.ts')
 const fsSrc = existsSync(FS) ? read(FS) : ''
-if (/normalizedNext === 'images'/.test(fsSrc)) ok('filesystem.ts .claude/ 豁免含 images')
-else bad('filesystem.ts 未豁免 .claude/images')
+if (fsSrc && !/normalizedNext === 'images'/.test(fsSrc)) ok('私有图片目录没有写豁免')
+else bad('检查私有图片目录豁免')
 
 // ---------- 汇总 ----------
 console.log(`\n${pass} passed, ${fail} failed`)

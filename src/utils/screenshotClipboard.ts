@@ -1,5 +1,6 @@
-import { mkdir, unlink, writeFile } from 'fs/promises'
-import { tmpdir } from 'os'
+import { mkdir } from 'fs/promises'
+import { randomUUID } from 'node:crypto'
+import { getSessionFileCacheDir, publishFile } from './fileCache.js'
 import { join } from 'path'
 import { type AnsiToPngOptions, ansiToPng } from './ansiToPng.js'
 import { execFileNoThrowWithCwd } from './execFileNoThrow.js'
@@ -18,22 +19,11 @@ export async function copyAnsiToClipboard(
   options?: AnsiToPngOptions,
 ): Promise<{ success: boolean; message: string }> {
   try {
-    const tempDir = join(tmpdir(), 'claude-code-screenshots')
-    await mkdir(tempDir, { recursive: true })
-
-    const pngPath = join(tempDir, `screenshot-${Date.now()}.png`)
-    const pngBuffer = ansiToPng(ansiText, options)
-    await writeFile(pngPath, pngBuffer)
-
-    const result = await copyPngToClipboard(pngPath)
-
-    try {
-      await unlink(pngPath)
-    } catch {
-      // Ignore cleanup errors
-    }
-
-    return result
+    const dir = getSessionFileCacheDir()
+    await mkdir(dir, { recursive: true })
+    const pngPath = join(dir, 'screenshot-' + randomUUID() + '.png')
+    await publishFile(pngPath, ansiToPng(ansiText, options))
+    return await copyPngToClipboard(pngPath)
   } catch (error) {
     logError(error)
     return {

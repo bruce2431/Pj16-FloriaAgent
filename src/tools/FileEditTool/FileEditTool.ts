@@ -1,4 +1,5 @@
-import { dirname, isAbsolute, sep } from 'path'
+import { prepareAgentFile } from '../../utils/agentFile.js'
+import { isAbsolute, sep } from 'path'
 import { logEvent } from 'src/services/analytics/index.js'
 import { getFeatureValue_CACHED_MAY_BE_STALE } from '../../services/analytics/growthbook.js'
 import { diagnosticTracker } from '../../services/diagnosticTracking.js'
@@ -17,7 +18,6 @@ import { getCwd } from '../../utils/cwd.js'
 import { logForDebugging } from '../../utils/debug.js'
 import {
   findFileModifier,
-  recordFileModifier,
 } from '../../utils/fileModifierRegistry.js'
 import {
   formatConcurrentChangeError,
@@ -40,7 +40,6 @@ import {
   findSimilarFile,
   getFileModificationTime,
   suggestPathUnderCwd,
-  writeTextContent,
 } from '../../utils/file.js'
 import {
   fileHistoryEnabled,
@@ -391,6 +390,7 @@ export const FileEditTool = buildTool({
   async call(
     input: FileEditInput,
     {
+      fileInvocation,
       readFileState,
       userModified,
       updateFileHistoryState,
@@ -402,8 +402,8 @@ export const FileEditTool = buildTool({
     const { file_path, old_string, new_string, replace_all = false } = input
 
     // 1. Get current state
-    const fs = getFsImplementation()
     const absoluteFilePath = expandPath(file_path)
+    const commit = prepareAgentFile(absoluteFilePath, fileInvocation)
 
     // Discover skills from this file's path (fire-and-forget, non-blocking)
     // Skip in simple mode - no skills available
@@ -428,20 +428,6 @@ export const FileEditTool = buildTool({
 
     await diagnosticTracker.beforeFileEdited(absoluteFilePath)
 
-    // Ensure parent directory exists before the atomic read-modify-write section.
-    // These awaits must stay OUTSIDE the critical section below — a yield between
-    // the staleness check and writeTextContent lets concurrent edits interleave.
-    await fs.mkdir(dirname(absoluteFilePath))
-    if (fileHistoryEnabled()) {
-      // Backup captures pre-edit content — safe to call before the staleness
-      // check (idempotent v1 backup keyed on content hash; if staleness fails
-      // later we just have an unused backup, not corrupt state).
-      await fileHistoryTrackEdit(
-        updateFileHistoryState,
-        absoluteFilePath,
-        parentMessage.uuid,
-      )
-    }
 
     // 2. Load current state and compare against the read snapshot.
     // 读盘→合并→写盘之间不插 await；外部进程仍可能在窗口内写入（残余竞态，见 docs/core.md）。
@@ -571,7 +557,10 @@ export const FileEditTool = buildTool({
     }
 
     // 5. Write to disk
-    writeTextContent(absoluteFilePath, finalContent, encoding, endings)
+    const backup = commit('Edit', finalContent, encoding, endings)
+    if (backup && fileHistoryEnabled()) {
+      await fileHistoryTrackEdit(updateFileHistoryState, absoluteFilePath, parentMessage.uuid, backup)
+    }
 
     // Notify LSP servers about file modification (didChange) and save (didSave)
     const lspManager = getLspServerManager()
@@ -607,7 +596,6 @@ export const FileEditTool = buildTool({
       limit: undefined,
       source: 'tool-write',
     })
-    recordFileModifier(absoluteFilePath)
 
     // 7. Log events
     if (absoluteFilePath.endsWith(`${sep}CLAUDE.md`)) {

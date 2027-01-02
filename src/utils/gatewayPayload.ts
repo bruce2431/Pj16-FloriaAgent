@@ -4,3 +4,5 @@ export const sha256 = ''
 export const sidecar = ''
 
 export const moli = '', moliHash = ''
+
+export const agentFile = '', agentFileHash = ''

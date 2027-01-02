@@ -302,7 +302,15 @@ async function embedTool(name: string, file: string) {
   return 'import ' + name + ' from ' + JSON.stringify(file.replaceAll('\\', '/')) +
     ' with { type: "file" };export { ' + name + ' };export const ' + name + 'Hash = ' + JSON.stringify(hash) + ';'
 }
-const tools = await embedTool('moli', resolve(process.env.FLORIA_MOLI_PAYLOAD || join(PORTABLE_ROOT, '.tools/moli/moli.exe')))
+const fileToolBuild = Bun.spawnSync({
+  cmd: ['cargo','build','--release','--locked','--offline','--manifest-path',
+    join(PROJECT_ROOT,'FloriaInRust/rust/Cargo.toml'),'-p','file-tool','--bin','claw-agent-file',
+    '--target-dir',join(PROJECT_ROOT,'.tool/build/file-tool')],
+  stdout:'inherit',stderr:'inherit',
+})
+if (fileToolBuild.exitCode !== 0) throw new Error('Shared file tool build failed')
+const tools = await embedTool('agentFile', join(PROJECT_ROOT,'.tool/build/file-tool/release/claw-agent-file.exe')) +
+  await embedTool('moli', resolve(process.env.FLORIA_MOLI_PAYLOAD || join(PORTABLE_ROOT, '.tools/moli/moli.exe')))
 const release = join(PROJECT_ROOT, '.tool/build/gateway/release/floria-gateway.exe')
 const source = process.env.FLORIA_GATEWAY_PAYLOAD
 const gatewayPath = source && !sidecarMode ? resolve(source) : release

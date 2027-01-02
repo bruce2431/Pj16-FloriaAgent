@@ -50,6 +50,17 @@ function tokenFilePath(): string {
   return join(gatewayDir(), 'token')
 }
 
+export function localCliHeaders(port: number): Record<string, string> {
+  try {
+    if (port !== loadGatewayPortFromDisk()) return {}
+    const key = readFileSync(join(gatewayDir(), 'cli-' + port + '.key'), 'utf8')
+    if (/^[0-9a-f]{64}$/.test(key)) return { 'x-floria-cli': key }
+  } catch {
+    // Unpaired gateways do not issue a CLI ticket.
+  }
+  return {}
+}
+
 /**
  * 网关进程启动时把 token 写盘，供其它 CLI 进程读取。失败静默（不阻塞网关启动）。
  */

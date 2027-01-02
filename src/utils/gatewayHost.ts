@@ -13,7 +13,7 @@ function executable(dir: string): string {
   return materialize(dir, 'floria-gateway.exe', payload, sha256, sidecar)
 }
 
-function materialize(dir: string, name: string, source: string, hash: string, sibling = ''): string {
+export function materialize(dir: string, name: string, source: string, hash: string, sibling = ''): string {
   const start = performance.now()
   const file = sibling
     ? join(dirname(process.execPath), sibling)
