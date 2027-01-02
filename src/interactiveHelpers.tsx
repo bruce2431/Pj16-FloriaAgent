@@ -106,6 +106,10 @@ export async function renderAndRun(root: Root, element: React.ReactNode): Promis
   await gracefulShutdown(0);
 }
 export async function showSetupScreens(root: Root, permissionMode: PermissionMode, allowDangerouslySkipPermissions: boolean, commands?: Command[], claudeInChrome?: boolean, devChannels?: ChannelEntry[]): Promise<boolean> {
+  // Core 会话 worker（网关内部入口）无交互终端：跳过 onboarding/trust 屏，权限由工具审批链路执行。
+  if (process.env.FLORIA_SESSION_WORKER === '1') {
+    return false;
+  }
   if ("production" === 'test' || isEnvTruthy(false) || process.env.IS_DEMO // Skip onboarding in demo mode
   ) {
     return false;

@@ -15,6 +15,28 @@ const args = process.argv.slice(2)
 const compile = args.includes('--compile')
 const dev = args.includes('--dev')
 
+// 同引擎独立构建目标（TS 用分离入口 + 编译期裁剪）：
+//   cli  → 仅引擎与 TUI（保留 --print，不嵌网关/moli/前端，不自动开浏览器）
+//   web  → 引擎 + 内嵌网关与 Web 前端（双击只开 Web，不弹终端；自身充当会话入口）
+//   gui  → 仅预留构建接口，不产出空壳可执行文件
+function targetArg(): string | null {
+  for (let i = 0; i < args.length; i += 1) {
+    const a = args[i]!
+    if (a.startsWith('--target=')) return a.slice('--target='.length)
+    if (a === '--target' && args[i + 1]) return args[i + 1]!
+  }
+  return null
+}
+const target = targetArg()
+if (target === 'gui') {
+  console.error('[build] GUI 目标仅预留构建接口，不产出空壳可执行文件')
+  process.exit(2)
+}
+if (target !== null && target !== 'cli' && target !== 'web') {
+  console.error(`[build] 未知构建目标: ${target}（可用: cli, web, gui[预留]）`)
+  process.exit(2)
+}
+
 const fullExperimentalFeatures = [
   'AGENT_CWD',
   'AGENT_MEMORY_SNAPSHOT',
@@ -97,7 +119,7 @@ function getVersionChangelog(): string {
 // AGENT_CWD（跨 cwd 组员/子 agent：Agent 工具 cwd 参数 + 会话根覆盖）进默认特性——
 // 组员须与该 cwd 的 peer 行为一致（读目标项目 CLAUDE.md/settings/rules/skills/memory，
 // 转录落目标项目），是 Pj16 多项目协作的基础能力，无需专用 flag 构建即可实测。
-const defaultFeatures = ['AGENT_CWD', 'BUILTIN_EXPLORE_PLAN_AGENTS', 'PRIVATE_GATEWAY', 'REACTIVE_COMPACT', 'SESSION_LINK', 'CARD_API', 'KAIROS']
+const defaultFeatures = ['AGENT_CWD', 'BUILTIN_EXPLORE_PLAN_AGENTS', 'PRIVATE_GATEWAY', 'REACTIVE_COMPACT', 'SESSION_LINK', 'CARD_API', 'KAIROS', 'WEB_CONSOLE']
 const featureSet = new Set(defaultFeatures)
 // 显式 --feature=X 的代号集合：用于输出 exe 以 feature 代号命名（feature 构建不复用默认 cli-dev 名，避免互相覆盖）
 const explicitFeatures = new Set<string>()
@@ -142,6 +164,8 @@ if (!featureSet.has('AGENT_TRIGGERS')) featureSet.add('ASSISTANT_ONLY_CRON')
 // （catch-up/morning-checkin/dream）依赖 cron 调度器与 Cron* 工具；AGENT_TRIGGERS
 // 自身仍可独立启用，产物命名不受影响（只看 explicitFeatures）。
 if (featureSet.has('KAIROS')) featureSet.add('AGENT_TRIGGERS')
+// CLI 目标编译期裁剪 Web 控制台分支（--gateway、/server 拉起、内嵌载荷）。
+if (target === 'cli') featureSet.delete('WEB_CONSOLE')
 const features = [...featureSet]
 
 // 2026-08-25 用户定案：dev 构建（build:dev / build:dev:gateway）产物直接输出到项目根
@@ -165,13 +189,15 @@ const PORTABLE_ROOT = findPortableRoot(PROJECT_ROOT)
 // 产物命名 = <前缀>-<YYYYMMDDHHMMSS>[-<显式 feature 代号>]，Windows 输出 .exe；
 // 时间戳保证不同构建不覆盖，显式 --feature 代号在时间戳后追加（多个用 + 连接）
 // compile（正式发布）仍输出 ./dist/，dev/普通构建直出工作区全局根
-const baseOutfile = compile
-  ? dev
-    ? './dist/cli-dev'
-    : './dist/cli'
-  : dev
-    ? join(PORTABLE_ROOT, 'cli-dev')
-    : join(PORTABLE_ROOT, 'cli')
+const baseOutfile = target
+  ? `./dist/floria-${target}`
+  : compile
+    ? dev
+      ? './dist/cli-dev'
+      : './dist/cli'
+    : dev
+      ? join(PORTABLE_ROOT, 'cli-dev')
+      : join(PORTABLE_ROOT, 'cli')
 const buildTimestamp = getBuildTimestamp()
 const outfile =
   explicitFeatures.size > 0
@@ -294,8 +320,14 @@ const defines = {
 const sidecarMode = args.includes('--gateway-sidecar')
 const single = args.includes('--single-exe')
 if (single && (!compile || sidecarMode)) throw new Error('--single-exe requires --compile without --gateway-sidecar')
-async function embedTool(name: string, file: string) {
-  if (!single) return 'export const ' + name + ' = "", ' + name + 'Hash = "";'
+// 目标裁剪：CLI 目标不嵌入网关/moli；Web 目标嵌入网关与可用时的 moli；默认构建保持原行为。
+const toolsEnabled = target ? compile : single
+const embedGateway = target !== 'cli'
+const embedAgentFile = toolsEnabled
+const moliPath = resolve(process.env.FLORIA_MOLI_PAYLOAD || join(PORTABLE_ROOT, '.tools/moli/moli.exe'))
+const embedMoli = toolsEnabled && target !== 'cli' && (existsSync(moliPath) || target === null)
+async function embedTool(name: string, file: string, enabled: boolean) {
+  if (!enabled) return 'export const ' + name + ' = "", ' + name + 'Hash = "";'
   if (!existsSync(file)) throw new Error('Missing ' + name + ' payload: ' + file)
   const hash = new Bun.CryptoHasher('sha256').update(await Bun.file(file).arrayBuffer()).digest('hex')
   console.log('[' + name + '] embed', hash)
@@ -309,54 +341,69 @@ const fileToolBuild = Bun.spawnSync({
   stdout:'inherit',stderr:'inherit',
 })
 if (fileToolBuild.exitCode !== 0) throw new Error('Shared file tool build failed')
-const tools = await embedTool('agentFile', join(PROJECT_ROOT,'.tool/build/file-tool/release/claw-agent-file.exe')) +
-  await embedTool('moli', resolve(process.env.FLORIA_MOLI_PAYLOAD || join(PORTABLE_ROOT, '.tools/moli/moli.exe')))
-const release = join(PROJECT_ROOT, '.tool/build/gateway/release/floria-gateway.exe')
-const source = process.env.FLORIA_GATEWAY_PAYLOAD
-const gatewayPath = source && !sidecarMode ? resolve(source) : release
-if (source && !sidecarMode) {
-  if (!existsSync(gatewayPath)) throw new Error('Missing FLORIA_GATEWAY_PAYLOAD')
+const tools = await embedTool('agentFile', join(PROJECT_ROOT,'.tool/build/file-tool/release/claw-agent-file.exe'), embedAgentFile) +
+  await embedTool('moli', moliPath, embedMoli)
+let gatewayPlugin: BunPlugin
+if (!embedGateway) {
+  console.log('[gateway] stubbed (target=' + target + ')')
+  gatewayPlugin = {
+    name: 'subpj2-gateway',
+    setup(builder) {
+      builder.onLoad({ filter: /[\\/]gatewayPayload\.ts$/ }, () => ({
+        contents: 'export const payload = ""; export const sha256 = ""; export const sidecar = "";' + tools,
+        loader: 'ts',
+      }))
+    },
+  }
 } else {
-  const frontend = Bun.spawnSync({
-    cmd: [BUN_BIN, 'run', 'build'],
-    cwd: join(PROJECT_ROOT, 'SubPj2-WebConsole/frontend'),
-    stdout: 'inherit', stderr: 'inherit',
-  })
-  if (frontend.exitCode !== 0) throw new Error('SubPj2 frontend build failed')
-  const result = Bun.spawnSync({
-    cmd: ['cargo', 'build', '--release', '--locked', '--offline', '--manifest-path',
-      join(PROJECT_ROOT,'SubPj2-WebConsole/WebInRust/Cargo.toml'), '--target-dir', join(PROJECT_ROOT,'.tool/build/gateway')],
-    stdout: 'inherit', stderr: 'inherit',
-  })
-  if (result.exitCode !== 0) throw new Error('SubPj2 gateway build failed')
-}
-const digest = new Bun.CryptoHasher('sha256').update(await Bun.file(gatewayPath).arrayBuffer()).digest('hex')
-const sibling = sidecarMode ? 'floria-gateway-' + digest + '.exe' : ''
-if (sibling) {
-  const dest = join(dirname(outfile), sibling)
-  if (!existsSync(dest)) await Bun.write(dest, Bun.file(gatewayPath))
-  if (new Bun.CryptoHasher('sha256').update(await Bun.file(dest).arrayBuffer()).digest('hex') !== digest)
-    throw new Error('Sidecar checksum mismatch')
-}
-console.log('[gateway]', sibling || 'embed', digest)
-const gatewayPlugin: BunPlugin = {
-  name: 'subpj2-gateway',
-  setup(builder) {
-    builder.onLoad({ filter: /[\\/]gatewayPayload\.ts$/ }, () => ({
-      contents: (sidecarMode ? 'const payload = "";' :
-        'import payload from ' + JSON.stringify(gatewayPath.replaceAll('\\', '/')) + ' with { type: "file" };') +
-        'export { payload }; export const sha256 = ' + JSON.stringify(digest) +
-        '; export const sidecar = ' + JSON.stringify(sibling) + ';' + tools,
-      loader: 'ts',
-    }))
-  },
+  const release = join(PROJECT_ROOT, '.tool/build/gateway/release/floria-gateway.exe')
+  const source = process.env.FLORIA_GATEWAY_PAYLOAD
+  const gatewayPath = source && !sidecarMode ? resolve(source) : release
+  if (source && !sidecarMode) {
+    if (!existsSync(gatewayPath)) throw new Error('Missing FLORIA_GATEWAY_PAYLOAD')
+  } else {
+    const frontend = Bun.spawnSync({
+      cmd: [BUN_BIN, 'run', 'build'],
+      cwd: join(PROJECT_ROOT, 'SubPj2-WebConsole/frontend'),
+      stdout: 'inherit', stderr: 'inherit',
+    })
+    if (frontend.exitCode !== 0) throw new Error('SubPj2 frontend build failed')
+    const result = Bun.spawnSync({
+      cmd: ['cargo', 'build', '--release', '--locked', '--offline', '--manifest-path',
+        join(PROJECT_ROOT,'SubPj2-WebConsole/WebInRust/Cargo.toml'), '--target-dir', join(PROJECT_ROOT,'.tool/build/gateway')],
+      stdout: 'inherit', stderr: 'inherit',
+    })
+    if (result.exitCode !== 0) throw new Error('SubPj2 gateway build failed')
+  }
+  const digest = new Bun.CryptoHasher('sha256').update(await Bun.file(gatewayPath).arrayBuffer()).digest('hex')
+  const sibling = sidecarMode ? 'floria-gateway-' + digest + '.exe' : ''
+  if (sibling) {
+    const dest = join(dirname(outfile), sibling)
+    if (!existsSync(dest)) await Bun.write(dest, Bun.file(gatewayPath))
+    if (new Bun.CryptoHasher('sha256').update(await Bun.file(dest).arrayBuffer()).digest('hex') !== digest)
+      throw new Error('Sidecar checksum mismatch')
+  }
+  console.log('[gateway]', sibling || 'embed', digest)
+  gatewayPlugin = {
+    name: 'subpj2-gateway',
+    setup(builder) {
+      builder.onLoad({ filter: /[\\/]gatewayPayload\.ts$/ }, () => ({
+        contents: (sidecarMode ? 'const payload = "";' :
+          'import payload from ' + JSON.stringify(gatewayPath.replaceAll('\\', '/')) + ' with { type: "file" };') +
+          'export { payload }; export const sha256 = ' + JSON.stringify(digest) +
+          '; export const sidecar = ' + JSON.stringify(sibling) + ';' + tools,
+        loader: 'ts',
+      }))
+    },
+  }
 }
 
 
 // 2026-09-04：CLI spawn 改 Bun.build() API（旗标经探针验证完整等价，探针留档
 // 20260904202312-sharp-stub-exe修复/）——API 才能挂 onResolve 插件做 sharp stub。
+const entrypoint = target === 'web' ? './src/entrypoints/web.tsx' : './src/entrypoints/cli.tsx'
 const result = await Bun.build({
-  entrypoints: ['./src/entrypoints/cli.tsx'],
+  entrypoints: [entrypoint],
   target: 'bun',
   format: 'esm',
   minify: true,
@@ -433,7 +480,7 @@ function pruneGlobalExes(keep: number): void {
   }
 }
 
-if (!compile && existsSync(builtPath)) {
+if (!target && !compile && existsSync(builtPath)) {
   pruneGlobalExes(2)
 }
 
@@ -458,7 +505,7 @@ function portHolderName(port: number): string | null {
   return name ? name.trim() : null
 }
 
-if (dev && !compile && existsSync(builtPath)) {
+if (dev && !compile && !target && existsSync(builtPath)) {
   const holder = portHolderName(8124)
   const newName = builtPath.replace(/\\/g, '/').split('/').pop()!
   if (holder && holder !== newName) {

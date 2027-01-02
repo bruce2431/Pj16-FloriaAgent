@@ -1,9 +1,9 @@
 // CLI adapter only. All HTTP, WS, SSE and session routing lives in SubPj2/WebInRust.
 import { spawn } from 'node:child_process'
 import { createHash, randomUUID } from 'node:crypto'
-import { existsSync, linkSync, lstatSync, mkdirSync, readFileSync, unlinkSync, writeFileSync } from 'node:fs'
+import { existsSync, linkSync, lstatSync, mkdirSync, openSync, closeSync, readFileSync, statSync, truncateSync, unlinkSync, writeFileSync, writeSync } from 'node:fs'
 import { dirname, join, resolve } from 'node:path'
-import { gatewayRoot } from './envUtils.js'
+import { gatewayRoot, getRuntimeLogsDir } from './envUtils.js'
 import { payload, sha256, sidecar, moli, moliHash } from './gatewayPayload.js'
 
 function executable(dir: string): string {
@@ -45,7 +45,7 @@ export function materialize(dir: string, name: string, source: string, hash: str
   return file
 }
 
-export async function runGateway(args: string[]): Promise<number> {
+export async function runGateway(args: string[], opts: { quiet?: boolean } = {}): Promise<number> {
   const root = gatewayRoot()
   const dir = join(root, '.claude', 'gateway')
   const cache = join(root, '.claude', 'cache')
@@ -59,17 +59,36 @@ export async function runGateway(args: string[]): Promise<number> {
     throw new Error('This executable hosts TS. Start claw.exe --gateway for Rust.')
   env.FLORIA_ENGINE = 'ts'
   delete env.CLAW_CONFIG_HOME
-  if (sha256) env.FLOIRA_CLI_EXE = process.execPath
+  // 网关显式持有会话宿主与启动模式：本 Web 宿主的 --session-worker 内部执行入口。
+  env.FLORIA_SESSION_HOST = process.execPath
+  env.FLORIA_SESSION_MODE = 'worker'
   if (sha256 && !env.FLORIA_USAGE_CLI) env.FLORIA_USAGE_CLI = process.execPath
   const exe = executable(cache)
   if (resolve(exe).toLowerCase() === process.execPath.toLowerCase())
     throw new Error('FLORIA_GATEWAY_EXE must point to the independent gateway')
-  const child = spawn(exe, args, { env, windowsHide: true, stdio: ['ignore', 'pipe', 'inherit'] })
+  let logFd: number | null = null
+  if (opts.quiet) {
+    try {
+      const p = join(getRuntimeLogsDir(), 'gateway.log')
+      mkdirSync(dirname(p), { recursive: true })
+      const old = statSync(p, { throwIfNoEntry: false })
+      if (old && old.size > 5 * 1024 * 1024) truncateSync(p, 0)
+      logFd = openSync(p, 'a')
+    } catch {
+      logFd = null
+    }
+  }
+  const child = spawn(exe, args, {
+    env, windowsHide: true,
+    stdio: ['ignore', 'pipe', opts.quiet ? (logFd ?? 'ignore') : 'inherit'],
+  })
   let engine: typeof import('../browser/engineHost.js') | undefined
   let output = ''
   let listening = false
   child.stdout.on('data', (chunk: Buffer) => {
-    process.stdout.write(chunk)
+    if (opts.quiet) {
+      if (logFd !== null) try { writeSync(logFd, chunk) } catch { /* ignore */ }
+    } else process.stdout.write(chunk)
     if (listening || env.FLORIA_ENGINE_HOST === '0') return
     output += chunk.toString('utf8')
     if (!output.includes('本机入口')) return
@@ -83,7 +102,7 @@ export async function runGateway(args: string[]): Promise<number> {
         root, port: Number(readFileSync(join(dir, 'port'), 'utf8')),
         token: readFileSync(join(dir, 'token'), 'utf8').trim(),
       })
-    }).catch(error => console.error('Browser host unavailable', error?.message))
+    }).catch(error => { if (!opts.quiet) console.error('Browser host unavailable', error?.message) })
   })
   const stop = () => { if (child.exitCode === null) child.kill() }
   process.once('SIGTERM', stop)
@@ -98,5 +117,6 @@ export async function runGateway(args: string[]): Promise<number> {
     process.off('SIGINT', stop)
     child.stdout.destroy()
     engine?.stopEngineHost()
+    if (logFd !== null) try { closeSync(logFd) } catch { /* ignore */ }
   }
 }

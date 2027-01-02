@@ -15,6 +15,7 @@
  * 环境变量：GATEWAY_PORT(默认8124)、GATEWAY_HOST(默认0.0.0.0=局域网)、SERVER_TOKEN(指定 token，默认随机)、GATEWAY_IDLE_MINUTES(空闲回收阈值分钟)
  */
 import { spawnSync, spawn } from 'child_process'
+import { feature } from 'bun:bundle'
 import { randomBytes } from 'node:crypto'
 import { getRuntimeLogsDir } from '../../utils/envUtils.js'
 import { existsSync, mkdirSync, openSync, closeSync, statSync, truncateSync } from 'node:fs'
@@ -194,6 +195,7 @@ function spawnGatewayProcess(token: string, port: number): number | undefined {
 // 占用时静默放弃留给用户手动 /server on；spawn 后不等待就绪（gatewayClient 周期探测自然接续）。
 let lastAutoStartAt = 0
 export async function ensureGatewayAutoStart(): Promise<boolean> {
+  if (!feature('WEB_CONSOLE')) return false
   if (Date.now() - lastAutoStartAt < 60_000) return false // 节流：60s 内不重复尝试
   lastAutoStartAt = Date.now()
   if (await isGatewayUp()) return false
@@ -223,6 +225,7 @@ async function doStatus(): Promise<string> {
 }
 
 async function doOn(tokenOverride?: string): Promise<string> {
+  if (!feature('WEB_CONSOLE')) return '当前为纯引擎 CLI 构建，未内嵌 Web 网关；请启动 Web.exe 使用浏览器控制台'
   if (await isGatewayUp()) {
     return `内置网关已在运行（独立进程）\n${describeDefaultUrl(PORT)}\n停止: /server off`
   }

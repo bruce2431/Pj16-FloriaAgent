@@ -106,9 +106,12 @@ async function main(): Promise<void> {
   }
 
   // The launcher must also work without Windows Terminal.
-  if (args[0] === '--gateway') {
-    const { runGateway } = await import('../utils/gatewayHost.js');
-    process.exit(await runGateway(args.slice(1)));
+  // WEB_CONSOLE is a compile-time feature: CLI-only builds prune gatewayHost and all Web payloads.
+  if (feature('WEB_CONSOLE')) {
+    if (args[0] === '--gateway') {
+      const { runGateway } = await import('../utils/gatewayHost.js');
+      process.exit(await runGateway(args.slice(1)));
+    }
   }
 
   // 2026-09-07 conhost 宿主自举并入 WT（defterm 解耦收官，根治 web/双击弹「管理员指令框」黑窗）：
