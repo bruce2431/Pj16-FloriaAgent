@@ -174,7 +174,7 @@ export const ImageGenerationTool = buildTool({
     return `生成或编辑图片。prompt 写清画面内容；若用户提供了工作区内的图片（如上一轮生成图、\`@文件\` 引用），用 image_path 传入作为参考 / 待改图。
 结果文本里会给出 \`![](文件名)\` 行——**你必须在最终回复中原样输出这些行**，用户才能看到图片。`
   },
-  async call({ prompt, image_path, aspect_ratio }) {
+  async call({ prompt, image_path, aspect_ratio }, context) {
     const r = resolveImageTarget()
     if (!r) {
       return {
@@ -213,6 +213,7 @@ export const ImageGenerationTool = buildTool({
       apiKey: r.apiKey,
       capabilities: r.target.capabilities,
       sessionId: getSessionId(),
+      ...(context?.abortController ? { signal: context.abortController.signal } : {}),
     }
 
     try {

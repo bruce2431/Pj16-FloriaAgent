@@ -208,6 +208,7 @@ function isRetryable(e: unknown, userAborted: boolean): boolean {
 async function generateWithRetry(
   req: ImageGenerationRequest,
   ctx: ImageGenerationContext,
+  timeoutMs: number = GENERATE_TIMEOUT_MS,
 ): Promise<ImageGenerationResult> {
   const adapter = selectImageAdapter(ctx)
   if (!adapter) {
@@ -222,12 +223,22 @@ async function generateWithRetry(
     const ac = new AbortController()
     const onAbort = () => ac.abort()
     ctx.signal?.addEventListener('abort', onAbort)
-    const timer = setTimeout(() => ac.abort(), GENERATE_TIMEOUT_MS)
+    if (ctx.signal?.aborted) ac.abort()
+    let timedOut = false
+    const timer = setTimeout(() => {
+      timedOut = true
+      ac.abort()
+    }, timeoutMs)
     try {
       return await adapter.generate(req, { ...ctx, signal: ac.signal })
     } catch (e) {
       lastErr = e
-      if (attempt === 1 || !isRetryable(e, ctx.signal?.aborted === true)) throw e
+      if (attempt === 1 || !isRetryable(e, ctx.signal?.aborted === true)) {
+        if (timedOut && ctx.signal?.aborted !== true) {
+          throw new ImageGenerationError('TIMEOUT', `生图超时（${timeoutMs}ms）`)
+        }
+        throw e
+      }
     } finally {
       clearTimeout(timer)
       ctx.signal?.removeEventListener('abort', onAbort)
@@ -332,6 +343,8 @@ export interface ImageGenRunContext {
   sessionId?: string
   /** `@文件:图片` 令牌的解析根（缺省 `getPortableRoot()`；探针注入临时根）。 */
   mentionRoot?: string
+  /** 单次生成超时毫秒（缺省 180000；探针注入短超时验证超时分支）。 */
+  timeoutMs?: number
 }
 
 /** 生图核心产物（**结构化**，不夹带 Anthropic 响应形态）。 */
@@ -430,15 +443,19 @@ export async function generateImages(
     result = await generateWithRetry(
       { model: rc.model, prompt, images: inputImages, ...(req.options ? { options: req.options } : {}) },
       ctx,
+      rc.timeoutMs ?? GENERATE_TIMEOUT_MS,
     )
     if (result.images.length === 0) {
       throw new ImageGenerationError('EMPTY_RESPONSE', result.text || '模型未返回图片')
     }
   } catch (e) {
+    const aborted = rc.signal?.aborted === true
     const err =
       e instanceof ImageGenerationError
         ? e
-        : new ImageGenerationError('UNKNOWN', e instanceof Error ? e.message : String(e))
+        : aborted
+          ? new ImageGenerationError('ABORTED', '已取消')
+          : new ImageGenerationError('UNKNOWN', e instanceof Error ? e.message : String(e))
     logForDebugging(`[imagegen] failed: ${err.code} ${err.message}`)
     await audit([], 'error', `${err.code}: ${err.message}`)
     throw err

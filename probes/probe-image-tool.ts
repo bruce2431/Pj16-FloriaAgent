@@ -19,11 +19,12 @@
  * 离线，不触网、不动全局凭据池（门控段用临时 CLAUDE_CONFIG_DIR；核心调用注入假
  * fetch + 临时目录，落盘经 runWithCwdOverride 隔离到 tmp，不污染工作区 images/）。
  */
-import { mkdtempSync, readFileSync, writeFileSync } from 'node:fs'
+import { existsSync, mkdtempSync, readdirSync, readFileSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 
-import { setMainLoopModelOverride } from '../src/bootstrap/state.js'
+import { runWithSessionRoot, setMainLoopModelOverride } from '../src/bootstrap/state.js'
+
 import { resolveRealWithinRoot } from '../src/services/imagegen/mentionImages.js'
 import { registerImageAdapter } from '../src/services/imagegen/registry.js'
 import {
@@ -40,7 +41,6 @@ import {
   isToolBoundModel,
   setSessionProviderOverride,
 } from '../src/utils/credentials/pool.js'
-import { runWithCwdOverride } from '../src/utils/cwd.js'
 import { detectImageFormatFromBuffer } from '../src/utils/imageResizer.js'
 import { getMainLoopModel } from '../src/utils/model/model.js'
 
@@ -328,6 +328,7 @@ async function run() {
       name: 'probe',
       supports: ctx => ctx.provider === 'probe-text',
       async generate(_req, ctx) {
+        if (ctx.signal?.aborted) throw new DOMException('The operation was aborted', 'AbortError')
         capturedModel = ctx.model
         capturedProvider = ctx.provider
         return {
@@ -337,11 +338,13 @@ async function run() {
       },
     })
 
-    const res = await runWithCwdOverride(root, () =>
-      (ImageGenerationTool as any).call(
-        { prompt: '画一只猫' },
-        { abortController: new AbortController() },
-      ),
+    const res = await runWithSessionRoot(
+      { cwd: root, originalCwd: root, projectRoot: root },
+      () =>
+        (ImageGenerationTool as any).call(
+          { prompt: '画一只猫' },
+          { abortController: new AbortController() },
+        ),
     )
     ok(capturedModel === 'img-model', `adapter ctx.model === imageModel (got ${capturedModel})`)
     ok(capturedModel !== getMainLoopModel(), 'adapter model ≠ session model (text)')
@@ -349,6 +352,23 @@ async function run() {
     ok(capturedProvider === 'probe-text', 'adapter ctx.provider = session provider')
     ok(res?.data?.ok === true, 'tool call succeeds via imageModel')
     ok(String(res?.data?.text).includes('![]('), 'tool result carries a ![](文件名) line for the model to echo')
+    ok(readdirSync(join(root, '_assets')).some(f => f.endsWith('.png')), 'generated asset saved under <projectRoot>/_assets')
+    ok(!existsSync(join(root, 'images')), 'no global images dir created')
+
+    // 工具把 abortController.signal 传入生图核心；已取消 → 可见失败文本、不新增资产
+    const before = readdirSync(join(root, '_assets')).length
+    const aborted = new AbortController()
+    aborted.abort()
+    const resAbort = await runWithSessionRoot(
+      { cwd: root, originalCwd: root, projectRoot: root },
+      () =>
+        (ImageGenerationTool as any).call(
+          { prompt: '画一只猫' },
+          { abortController: aborted },
+        ),
+    )
+    ok(resAbort?.data?.ok === false && String(resAbort.data.text).includes('已取消'), 'tool forwards abort signal → visible cancel result')
+    ok(readdirSync(join(root, '_assets')).length === before, 'aborted tool call writes no extra asset')
   }
 
   // ── 回落：会话 provider 无生图能力 → 凭据池 tools.image 接管（端点/钥匙随它） ──
@@ -454,7 +474,7 @@ async function run() {
     })
 
     const callTool = () =>
-      runWithCwdOverride(root, () =>
+      runWithSessionRoot({ cwd: root, originalCwd: root, projectRoot: root }, () =>
         (ImageGenerationTool as any).call({ prompt: '画只猫' }, { abortController: new AbortController() }),
       )
     const res = await callTool()

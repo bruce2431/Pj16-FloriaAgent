@@ -626,6 +626,81 @@ async function run() {
     }
   }
 
+  // ── Test P: 取消/超时（用户中断不重试，超时至多重试一次） ────────────
+  console.log('Test P: cancel + timeout')
+  {
+    const pdir = mkdtempSync(join(tmpdir(), 'floria-imagegen-p-'))
+
+    // P1: 已中止的信号 → 立即失败、不重试、不落盘
+    {
+      let calls = 0
+      const controller = new AbortController()
+      controller.abort()
+      const fetchImpl = (async (_input: RequestInfo | URL, init?: RequestInit) => {
+        calls++
+        const sig = init?.signal
+        await new Promise((_resolve, reject) => {
+          if (sig?.aborted) reject(new DOMException('The operation was aborted', 'AbortError'))
+          else sig?.addEventListener('abort', () => reject(new DOMException('The operation was aborted', 'AbortError')))
+        })
+        return json({})
+      }) as typeof globalThis.fetch
+      const resp = await runImageGeneration(
+        { model: 'gemini-3.1-flash-image', messages: [{ role: 'user', content: '画一只猫' }] },
+        { ...rc(fetchImpl, pdir), signal: controller.signal },
+      )
+      const jp = await resp.json()
+      ok(calls === 1, `pre-aborted signal → no retry (calls=${calls})`)
+      ok(jp.content[0].text.includes('[生图失败]') && jp.content[0].text.includes('已取消'), 'abort surfaces visible cancel text')
+      ok(readdirSync(pdir).filter(f => !f.startsWith('.')).length === 0, 'abort writes no image')
+    }
+
+    // P2: 超时 → 至多两次尝试，报明确超时，不落盘
+    {
+      let calls = 0
+      const fetchImpl = (async (_input: RequestInfo | URL, init?: RequestInit) => {
+        calls++
+        const sig = init?.signal
+        await new Promise((_resolve, reject) => {
+          if (sig?.aborted) reject(new DOMException('The operation was aborted', 'AbortError'))
+          else sig?.addEventListener('abort', () => reject(new DOMException('The operation was aborted', 'AbortError')))
+        })
+        return json({})
+      }) as typeof globalThis.fetch
+      const resp = await runImageGeneration(
+        { model: 'gemini-3.1-flash-image', messages: [{ role: 'user', content: '画一只猫' }] },
+        { ...rc(fetchImpl, pdir), timeoutMs: 25 },
+      )
+      const jt = await resp.json()
+      ok(calls === 2, `timeout retries at most once (calls=${calls})`)
+      ok(jt.content[0].text.includes('[生图失败]') && jt.content[0].text.includes('生图超时'), 'timeout surfaces explicit timeout text')
+      ok(readdirSync(pdir).filter(f => !f.startsWith('.')).length === 0, 'timeout writes no image')
+    }
+
+    // P3: 进行中取消 → 不重试、报已取消
+    {
+      let calls = 0
+      const controller = new AbortController()
+      const fetchImpl = (async (_input: RequestInfo | URL, init?: RequestInit) => {
+        calls++
+        controller.abort()
+        const sig = init?.signal
+        await new Promise((_resolve, reject) => {
+          if (sig?.aborted) reject(new DOMException('The operation was aborted', 'AbortError'))
+          else sig?.addEventListener('abort', () => reject(new DOMException('The operation was aborted', 'AbortError')))
+        })
+        return json({})
+      }) as typeof globalThis.fetch
+      const resp = await runImageGeneration(
+        { model: 'gemini-3.1-flash-image', messages: [{ role: 'user', content: '画一只猫' }] },
+        { ...rc(fetchImpl, pdir), signal: controller.signal },
+      )
+      const jc = await resp.json()
+      ok(calls === 1, `mid-flight cancel → no retry (calls=${calls})`)
+      ok(jc.content[0].text.includes('已取消'), 'mid-flight cancel surfaces visible cancel text')
+    }
+  }
+
   if (process.argv.includes('--live')) await live()
 
   console.log(`\n${pass} passed, ${fail} failed`)
